@@ -22,6 +22,7 @@ import {
   originOf,
   remoteLifecycleMessage,
   remoteStateLabel,
+  remoteModelInfoKey,
   remoteStateUsable,
   rocmRuntimeMissingReason,
   setHfTokenProvider,
@@ -1075,10 +1076,9 @@ export function activate(context: vscode.ExtensionContext): void {
     })
   );
   let seenRemoteModel = store.getServerPreferences().lastRemoteModelId;
-  // What Copilot's model picker shows. Slot load and server tok/s also fire
-  // remote changes; re-announcing the model on those made VS Code re-query
-  // /v1/models and /props every few seconds while a shared server was busy.
-  let remoteModelInfoKey = "";
+  // What Copilot's model picker shows, including the router catalog. Slot load
+  // and server tok/s also fire remote changes but leave this key alone.
+  let announcedRemoteKey = "";
   context.subscriptions.push(
     processManager.remote.onDidChange((info) => {
       if (info.modelId && seenRemoteModel && info.modelId !== seenRemoteModel) {
@@ -1088,24 +1088,9 @@ export function activate(context: vscode.ExtensionContext): void {
         seenRemoteModel = info.modelId;
         void store.setLastRemoteModelId(info.modelId);
       }
-      const key = [
-        info.url,
-        remoteStateUsable(info.state),
-        info.modelId,
-        // The served label carries the model family (e.g. Qwen3.8-Flash-Next),
-        // which decides the picker's thinking modes.
-        info.modelName,
-        info.modelAlias,
-        info.modelPath,
-        JSON.stringify(info.modelAliases),
-        info.slotContext,
-        info.servedContext,
-        info.lastKnownModel,
-        info.vision,
-        info.isLlamaCpp,
-      ].join("|");
-      if (key !== remoteModelInfoKey) {
-        remoteModelInfoKey = key;
+      const key = remoteModelInfoKey(info);
+      if (key !== announcedRemoteKey) {
+        announcedRemoteKey = key;
         chatProvider?.notifyChanged();
         void settingsView.pushState();
       } else {

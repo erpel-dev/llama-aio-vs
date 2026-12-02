@@ -77,6 +77,8 @@ let expectedApiKey;
 let tokenizerTokens;
 let lastTemplateBody;
 let templateDelay;
+/** When set, scoped /props behaves like a router: autoload=false fails for a model that is not loaded, otherwise it loads it. */
+let routerLoads;
 let seenRequests = [];
 let controlCalls = [];
 let controlStatus;
@@ -105,7 +107,17 @@ before(async () => {
         return;
       }
       if (req.url === "/props" || req.url.startsWith("/props?model=")) {
-        const model = new URL(req.url, "http://127.0.0.1").searchParams.get("model");
+        const query = new URL(req.url, "http://127.0.0.1").searchParams;
+        const model = query.get("model");
+        const entry = routerLoads && model ? servedModels?.data?.find(m => m.id === model) : undefined;
+        if (entry && entry.status.value !== "loaded") {
+          if (query.get("autoload") === "false") {
+            res.writeHead(400, { "Content-Type": "application/json" });
+            res.end(JSON.stringify({ error: { message: "model is not loaded" } }));
+            return;
+          }
+          entry.status = { value: "loaded" };
+        }
         const props = scopedProps?.get(model) ?? servedProps;
         res.writeHead(propsStatus || 200, { "Content-Type": "application/json" });
         res.end(JSON.stringify({ default_generation_settings: { n_ctx: 32768 }, total_slots: 1, ...props }));
@@ -241,6 +253,7 @@ describe("LlamaAioChatProvider requests", () => {
     tokenizerTokens = undefined;
     lastTemplateBody = undefined;
     templateDelay = undefined;
+    routerLoads = undefined;
     seenRequests = [];
     controlCalls = [];
     controlStatus = undefined;
@@ -397,7 +410,8 @@ describe("LlamaAioChatProvider requests", () => {
     assert.deepEqual(models.map(model => model.id), ["loaded", "second model"]);
     assert.equal(models[1].capabilities.imageInput, true);
     assert.ok(models[1].maxInputTokens > models[0].maxInputTokens);
-    assert.ok(!seenRequests.some(r => r.url.startsWith("/props?")));
+    assert.deepEqual(seenRequests.filter(r => r.url.startsWith("/props?")).map(r => r.url),
+      ["/props?model=loaded&autoload=false"], "only a loaded model is asked for its slot context");
     await provider.provideLanguageModelChatResponse(models[1], [msg(Role.User,
       new TextPart("Hello"))], {}, { report() {} }, token);
     assert.equal(lastBody.model, "second model");
@@ -448,6 +462,65 @@ describe("LlamaAioChatProvider requests", () => {
     }
   });
 
+  it("offers router models with their per-slot context, not the whole context", async () => {
+    servedModels = { data: [
+      { id: "loaded", owned_by: "llamacpp", status: { value: "loaded" }, meta: { n_ctx: 65536 } },
+      { id: "unloaded", owned_by: "llamacpp", status: { value: "unloaded" }, meta: { n_ctx: 32768 } },
+    ] };
+    // Four slots share the loaded model's 65536 tokens.
+    scopedProps = new Map([["loaded", { default_generation_settings: { n_ctx: 16384 }, total_slots: 4 }]]);
+    const { provider } = setup({ remote: true, showRouterModels: true });
+    const models = await provider.provideLanguageModelChatInformation({}, cancelToken().token);
+    assert.deepEqual(models.map(m => [m.id, m.maxInputTokens + m.maxOutputTokens]),
+      [["loaded", 16384], ["unloaded", 8192]], "an unloaded model gets the same slot share as the loaded one");
+  });
+
+  it("rechecks the context and reply clamp after a request makes the router load its model", async () => {
+    routerLoads = true;
+    servedModels = { data: [
+      { id: "small", owned_by: "llamacpp", status: { value: "unloaded" }, meta: { n_ctx: 262144 } },
+    ] };
+    // The catalog says 262144; loaded with 4 slots each gets 8192.
+    scopedProps = new Map([["small", { default_generation_settings: { n_ctx: 8192 }, total_slots: 4 }]]);
+    tokenizerTokens = 7000;
+    const { provider, perfCalls, state } = setup({ remote: true, showRouterModels: true,
+      remoteInfo: { isLlamaCpp: true, isLlamaRouter: true } });
+    state.requestSettings.maxTokens = 32768;
+    const token = cancelToken().token;
+    const [model] = await provider.provideLanguageModelChatInformation({}, token);
+    await provider.provideLanguageModelChatResponse(model, [msg(Role.User, new TextPart("x".repeat(20000)))],
+      {}, { report() {} }, token);
+    assert.ok(seenRequests.some(r => r.url === "/props?model=small"), "the request waited for the load");
+    assert.equal(lastBody.model, "small");
+    assert.equal(lastBody.max_tokens, 8192 - 7000, "the reply is clamped to the loaded slot");
+    const begin = perfCalls.find(([name]) => name === "begin");
+    assert.equal(begin[1][0].contextLimit, 8192);
+
+    servedModels.data[0].status = { value: "unloaded" };
+    tokenizerTokens = 9000;
+    await assert.rejects(provider.provideLanguageModelChatResponse(model,
+      [msg(Role.User, new TextPart("x".repeat(20000)))], {}, { report() {} }, token),
+    error => error instanceof LanguageModelError && /9000 tokens.*8192 per slot/.test(error.message));
+  });
+
+  it("changes the remote picker key when the router catalog changes", async () => {
+    servedModels = { data: [
+      { id: "A", owned_by: "llamacpp", status: { value: "loaded" } },
+      { id: "B", owned_by: "llamacpp", status: { value: "unloaded" } },
+    ] };
+    const probe = () => core.probeRemoteServer(endpoint);
+    const first = core.remoteModelInfoKey(await probe());
+    assert.equal(core.remoteModelInfoKey(await probe()), first, "an unchanged catalog keeps the key");
+    servedModels.data.push({ id: "C", owned_by: "llamacpp", status: { value: "unloaded" } });
+    const added = core.remoteModelInfoKey(await probe());
+    assert.notEqual(added, first, "a model added");
+    servedModels.data[1].status = { value: "loaded" };
+    const loaded = core.remoteModelInfoKey(await probe());
+    assert.notEqual(loaded, added, "a model loaded");
+    servedModels.data.pop();
+    assert.notEqual(core.remoteModelInfoKey(await probe()), loaded, "a model removed");
+  });
+
   it("keeps router models listed while the router swaps them", async () => {
     servedModels = { data: [
       { id: "A", owned_by: "llamacpp", status: { value: "loaded" }, meta: { n_ctx: 16384 } },
@@ -486,6 +559,7 @@ describe("LlamaAioChatProvider requests", () => {
       { id: "A", owned_by: "llamacpp", status: { value: "loaded" }, memory: { effective: { n_ctx: 8192 } } },
       { id: "B", owned_by: "llamacpp", status: { value: "unloaded" } },
     ] };
+    scopedProps = new Map([["A", { default_generation_settings: { n_ctx: 8192 } }]]);
     provider.notifyChanged();
     // Count only what the list refresh announces (notifyChanged above fires once by itself).
     const announcements = [];

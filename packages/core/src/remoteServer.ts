@@ -98,6 +98,11 @@ export interface RemoteServerInfo {
   audio?: boolean;
   /** The model list contains llama.cpp router lifecycle information. */
   isLlamaRouter?: boolean;
+  /**
+   * Router catalog state: each listed model's id and lifecycle status. Copilot's
+   * model picker lists these models, so a change must re-announce them.
+   */
+  routerCatalog?: string;
   probes: RemoteProbeRow[];
 }
 
@@ -624,7 +629,13 @@ export async function probeRemoteServer(
       timeoutMs: REMOTE_PROPS_TIMEOUT_MS,
     });
     const first = pickServedModel(models.data);
-    if (Array.isArray(models.data) && models.data.some(m => m?.owned_by === "llamacpp" && isLlamaRouterModel(m))) info.isLlamaRouter = true;
+    const routerEntries = Array.isArray(models.data)
+      ? models.data.filter(m => m?.owned_by === "llamacpp" && isLlamaRouterModel(m)) : [];
+    if (routerEntries.length) {
+      info.isLlamaRouter = true;
+      info.routerCatalog = JSON.stringify(routerEntries.map(m =>
+        [m.id, String((m.status as { value?: unknown }).value)]));
+    }
     modelsEmpty = Array.isArray(models.data) && models.data.length === 0;
     strataModel = first?.owned_by === "strata";
     strataInstanceId = typeof first?.meta?.instanceId === "string" ? first.meta.instanceId : undefined;
@@ -748,6 +759,32 @@ export const LIMITED_SERVER_DEFAULT_CONTEXT = 32768;
 /** Per-request context the remote allows. llama.cpp: slot size; others: served or default. */
 export function remoteSlotContext(info: RemoteServerInfo | undefined): number {
   return info?.slotContext || info?.servedContext || LIMITED_SERVER_DEFAULT_CONTEXT;
+}
+
+/**
+ * What Copilot's model picker shows for a remote server. A change re-announces
+ * the models. Slot load and throughput are left out: re-announcing on those
+ * made VS Code re-query /v1/models and /props every few seconds.
+ */
+export function remoteModelInfoKey(info: RemoteServerInfo): string {
+  return [
+    info.url,
+    remoteStateUsable(info.state),
+    info.modelId,
+    // The served label carries the model family (e.g. Qwen3.8-Flash-Next),
+    // which decides the picker's thinking modes.
+    info.modelName,
+    info.modelAlias,
+    info.modelPath,
+    JSON.stringify(info.modelAliases),
+    info.slotContext,
+    info.servedContext,
+    info.lastKnownModel,
+    info.vision,
+    info.isLlamaCpp,
+    // Router models added, removed, loaded or unloaded change the picker.
+    info.routerCatalog,
+  ].join("|");
 }
 
 /** Chat can be sent in these states. Busy still accepts requests; the server queues them. */
@@ -915,6 +952,7 @@ export class RemoteServerMonitor {
       prev.servedContext !== next.servedContext ||
       prev.lastKnownModel !== next.lastKnownModel ||
       prev.vision !== next.vision ||
+      prev.routerCatalog !== next.routerCatalog ||
       prev.slotsBusy !== next.slotsBusy ||
       prev.slotsTotal !== next.slotsTotal ||
       prev.requestsDeferred !== next.requestsDeferred ||

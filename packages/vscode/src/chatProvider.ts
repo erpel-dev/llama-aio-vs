@@ -75,7 +75,8 @@ interface OpenAiModel {
   status?: unknown;
 }
 
-type RouterModel = OpenAiModel & { imageInput?: boolean };
+/** `slotContext`: per-slot context from the loaded model's props, or estimated from a loaded sibling. */
+type RouterModel = OpenAiModel & { imageInput?: boolean; slotContext?: number };
 
 interface OpenAiModelsResponse {
   data?: OpenAiModel[];
@@ -113,6 +114,15 @@ type OpenAiToolCall = {
 type StatsEvent = ChatStreamStats;
 
 /** Chat error text for a failed request: HTTP bodies are parsed, network errors get one hint. */
+function positiveNumber(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : undefined;
+}
+
+/** A router catalog entry's context: the whole model instance, shared by all its slots. */
+function catalogContext(model: OpenAiModel): number | undefined {
+  return [model.memory?.effective?.n_ctx, model.max_model_len, model.meta?.n_ctx].map(positiveNumber).find(n => n);
+}
+
 function describeRequestError(
   err: unknown,
   endpoint: string,
@@ -442,6 +452,8 @@ export class LlamaAioChatProvider implements vscode.LanguageModelChatProvider {
   private warnedSmallSlot = false;
   /** Successful /health, /props, and /v1/models probes shared across one chat turn. */
   private static readonly PROBE_TTL_MS = 2_000;
+  /** A request waits this long for the router to load its model; the chat itself would wait as long. */
+  private static readonly ROUTER_LOAD_TIMEOUT_MS = 300_000;
   private readyProbe: { endpoint: string; at: number } | undefined;
   private propsProbe: { endpoint: string; at: number; props: ServerProps } | undefined;
   private modelProbe: { endpoint: string; at: number; modelId: string; modelName?: string; modelAlias?: string; modelAliases?: string[] } | undefined;
@@ -544,6 +556,23 @@ export class LlamaAioChatProvider implements vscode.LanguageModelChatProvider {
       return props;
     } catch {
       return undefined;
+    }
+  }
+
+  /** Props of a router model, loading it first. Undefined when the router cannot load it (e.g. no autoload). */
+  private async loadRouterModelProps(routerModel: string, token: vscode.CancellationToken): Promise<ServerProps | undefined> {
+    const abort = new AbortController();
+    const sub = token.onCancellationRequested(() => abort.abort());
+    if (token.isCancellationRequested) abort.abort();
+    const url = new URL(joinServerUrl(this.store.getEndpoint(), "/props"));
+    url.searchParams.set("model", routerModel);
+    try {
+      return await serverJson<ServerProps>(url.toString(), {
+        timeoutMs: LlamaAioChatProvider.ROUTER_LOAD_TIMEOUT_MS, signal: abort.signal });
+    } catch {
+      return undefined;
+    } finally {
+      sub.dispose();
     }
   }
 
@@ -750,12 +779,23 @@ export class LlamaAioChatProvider implements vscode.LanguageModelChatProvider {
       const models = await Promise.all([...byId.values()].map(async (model): Promise<RouterModel> => {
         const modalities = model.architecture?.input_modalities;
         let imageInput = Array.isArray(modalities) ? modalities.includes("image") : undefined;
-        if (imageInput === undefined && (model.status as { value?: string }).value === "loaded") {
+        let slotContext: number | undefined;
+        if ((model.status as { value?: string }).value === "loaded") {
+          // The catalog's n_ctx is the whole context; Copilot needs one slot's share.
           const props = await this.fetchServerProps(model.id, endpoint);
-          imageInput = props?.modalities?.vision ?? (remote?.modelId === model.id && remote.vision === true ? true : undefined);
+          slotContext = positiveNumber(props?.default_generation_settings?.n_ctx);
+          imageInput ??= props?.modalities?.vision ?? (remote?.modelId === model.id && remote.vision === true ? true : undefined);
         }
-        return { ...model, imageInput: imageInput ?? knownVision.get(model.id) };
+        return { ...model, imageInput: imageInput ?? knownVision.get(model.id), slotContext };
       }));
+      // An unloaded model has no props. The router starts it with the same
+      // slot settings as a loaded one, so reuse that model's slots-per-context share.
+      const sibling = models.find(model => model.slotContext && catalogContext(model));
+      const slots = sibling ? Math.max(1, Math.round(catalogContext(sibling)! / sibling.slotContext!)) : 1;
+      for (const model of models) {
+        const total = catalogContext(model);
+        if (!model.slotContext && total) model.slotContext = Math.floor(total / slots);
+      }
       if (this.routerEndpoint() !== endpoint || this.routerCatalogRevision !== revision) return fallback();
       this.routerCatalog = { endpoint, at: Date.now(), models };
       return models;
@@ -764,10 +804,10 @@ export class LlamaAioChatProvider implements vscode.LanguageModelChatProvider {
     }
   }
 
-  private routerContext(model: OpenAiModel, props?: ServerProps): number {
+  /** Per-slot context of a router model, as `slotContext` is for a single model. */
+  private routerContext(model: RouterModel, props?: ServerProps): number {
     const remote = this.remoteInfo();
-    const context = [props?.default_generation_settings?.n_ctx, model.memory?.effective?.n_ctx, model.max_model_len, model.meta?.n_ctx]
-      .find(n => typeof n === "number" && Number.isFinite(n) && n > 0);
+    const context = positiveNumber(props?.default_generation_settings?.n_ctx) ?? model.slotContext ?? catalogContext(model);
     if (context) return context;
     const fallback = remoteSlotContext(remote?.modelId === model.id ? remote : undefined);
     return typeof model.context_length === "number" && Number.isFinite(model.context_length) && model.context_length > 0
@@ -946,7 +986,14 @@ export class LlamaAioChatProvider implements vscode.LanguageModelChatProvider {
     const remoteInfo = this.remoteInfo();
     const serverLabel = this.store.getServerTarget().label;
     const routerModel = (await this.routerModels()).find(entry => entry.id === model.id);
-    const props = await this.fetchServerProps(routerModel?.id);
+    let props = await this.fetchServerProps(routerModel?.id);
+    if (routerModel && !positiveNumber(props?.default_generation_settings?.n_ctx)) {
+      // The model is not loaded and this request makes the router load it.
+      // Wait for that load so the context check and the reply clamp below use
+      // the loaded model's slot context instead of a catalog estimate.
+      props = await this.loadRouterModelProps(routerModel.id, token) ?? props;
+      if (token.isCancellationRequested) return;
+    }
     const slotCtx = routerModel ? this.routerContext(routerModel, props) : this.slotContext(props);
 
     const convertedRaw = toOpenAiMessages(messages);
