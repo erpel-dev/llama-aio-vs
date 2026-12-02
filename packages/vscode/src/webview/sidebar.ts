@@ -1724,7 +1724,11 @@ function renderContextStack(perf) {
   const legend = $('ctxLegend');
   if (legend) {
     legend.textContent = '';
-    for (const seg of used.slice().sort((x, y) => y.tokens - x.tokens)) {
+    const sorted = used.slice().sort((x, y) => y.tokens - x.tokens);
+    const full = sorted.map((seg) => (seg.label || seg.key) + ' ' + fmtTokK(seg.tokens)).join(' · ');
+    legend.title = full;
+    legend.setAttribute('aria-label', full ? 'Context breakdown: ' + full : 'Context breakdown');
+    for (const seg of sorted) {
       const span = document.createElement('span');
       const swatch = document.createElement('i');
       swatch.className = 'seg-' + seg.key;
@@ -1732,13 +1736,56 @@ function renderContextStack(perf) {
       span.appendChild(document.createTextNode((seg.label || seg.key) + ' ' + fmtTokK(seg.tokens)));
       legend.appendChild(span);
     }
+    syncLegendClip(legend);
   }
+}
+
+/**
+ * The legend keeps one line. When entries are cut off it becomes focusable,
+ * and hover or focus opens the full list over the cards below.
+ */
+function syncLegendClip(legend: HTMLElement) {
+  // Against the fixed one-line slot, not the legend's own height, which grows
+  // while it is open on hover or focus.
+  const slot = legend.parentElement;
+  const clipped = !!slot && slot.clientHeight > 0 && legend.scrollHeight > slot.clientHeight + 1;
+  legend.classList.toggle('clipped', clipped);
+  if (clipped) legend.tabIndex = 0;
+  else legend.removeAttribute('tabindex');
+}
+// Also when it first becomes visible (it is measured as 0 while hidden) or the sidebar width changes.
+if (typeof ResizeObserver === 'function' && $('ctxLegend')) {
+  new ResizeObserver(function () { syncLegendClip($('ctxLegend')); }).observe($('ctxLegend'));
 }
 
 /** Last perf payload, re-rendered each second while a request waits. */
 let lastPerf = null;
 let lastPerfLines = [];
 let perfTicker = null;
+
+/**
+ * The Performance status line always has the same three rows (head, bar, prompt
+ * size), whatever the request state, so the sidebar below it never jumps when a
+ * request starts, progresses or ends. Long heads are cut with an ellipsis; the
+ * full text is on hover.
+ */
+function statusSlotHtml(headHtml, headTitle, barHtml, sizeHtml) {
+  return '<div class="stage-line">' +
+    '<div class="stage-head" title="' + escAttr(headTitle || '') + '">' + (headHtml || '&nbsp;') + '</div>' +
+    (barHtml || '<div class="stage-bar idle" aria-hidden="true"><span></span></div>') +
+    (sizeHtml || '<div class="muted stage-size">&nbsp;</div>') +
+    '</div>';
+}
+
+/** "Prompt 58k of 108k window · 16k kept for the reply", or '' when unknown. */
+function promptSizeHtml(p) {
+  if (!(typeof p.promptTokens === 'number' && typeof p.contextLimit === 'number' && p.contextLimit > 0)) return '';
+  const reserve = typeof p.replyReserve === 'number' && p.replyReserve > 0 ? p.replyReserve : 0;
+  const text = 'Prompt ' + (p.contextEstimated ? '≈' : '') + fmtTokK(p.promptTokens) + ' of ' + fmtTokK(p.contextLimit) + ' window' +
+    (reserve ? ' · ' + fmtTokK(reserve) + ' kept for the reply' : '');
+  return '<div class="muted stage-size" title="' + escAttr(text + ' · ' + (p.contextEstimated ? 'Client estimate until the server counts the prompt' : 'Counted by the server')) + '">' +
+    escText(text) + '</div>';
+}
 
 /**
  * In-flight request line: the observed stage, elapsed time, and server-measured
@@ -1749,6 +1796,7 @@ function requestStageHtml(p) {
   const secs = elapsed >= 60 ? Math.floor(elapsed / 60) + ' min ' + (elapsed % 60) + ' s' : elapsed + ' s';
   const pp = p.promptProgress;
   let head = '';
+  let full = '';
   let bar = '';
   if (p.stage === 'prompt' && pp && pp.total > 0) {
     const pct = Math.min(100, Math.floor((pp.processed / pp.total) * 100));
@@ -1759,24 +1807,19 @@ function requestStageHtml(p) {
     const L = lastPayload && !remoteMode ? (lastPayload.launchedSettings || (lastPayload.state && lastPayload.state.loadSettings) || {}) : {};
     const batch = Number(L.evalBatchSize) || 0;
     const firstBatch = fresh === 0 && pp.total - pp.cache > 0;
-    head = 'Processing prompt · ' + fmtNum(pp.processed) + ' / ' + fmtNum(pp.total) + ' tok · ' + pct + '%' +
-      (pp.cache > 0 ? ' · ' + fmtTokK(pp.cache) + ' from cache' : '') +
+    // Most useful first, so a narrow sidebar cuts the least useful parts.
+    head = 'Processing prompt · ' + pct + '%' +
       (left > 0 && pct < 100 ? ' · ~' + left + ' s left' : '') + ' · ' + secs +
-      (firstBatch ? ' · the server reports after each ' + (batch ? fmtNum(Math.min(batch, pp.total - pp.cache)) + '-token ' : '') + 'batch' : '');
+      (pp.cache > 0 ? ' · ' + fmtTokK(pp.cache) + ' from cache' : '') +
+      ' · ' + fmtNum(pp.processed) + ' / ' + fmtNum(pp.total) + ' tok';
+    full = head + (firstBatch ? ' · the server reports after each ' + (batch ? fmtNum(Math.min(batch, pp.total - pp.cache)) + '-token ' : '') + 'batch' : '');
     bar = '<div class="stage-bar" role="progressbar" aria-label="Prompt processing" aria-valuemin="0" aria-valuemax="100" aria-valuenow="' + pct + '"><span style="width:' + pct + '%"></span></div>';
   } else {
-    head = (p.progressRequested ? 'Waiting for the server' : 'Waiting for the first token') + ' · ' + secs +
-      (!p.progressRequested && elapsed >= 3 ? ' · this server does not report prompt progress' : '');
+    head = (p.progressRequested ? 'Waiting for the server' : 'Waiting for the first token') + ' · ' + secs;
+    full = head + (!p.progressRequested && elapsed >= 3 ? ' · this server does not report prompt progress' : '');
     bar = elapsed >= 1 ? '<div class="stage-bar indeterminate" role="progressbar" aria-label="Waiting for the server"><span></span></div>' : '';
   }
-  let size = '';
-  if (typeof p.promptTokens === 'number' && typeof p.contextLimit === 'number' && p.contextLimit > 0) {
-    const reserve = typeof p.replyReserve === 'number' && p.replyReserve > 0 ? p.replyReserve : 0;
-    size = '<div class="muted stage-size" title="' + (p.contextEstimated ? 'Client estimate until the server counts the prompt' : 'Counted by the server') + '">Prompt ' +
-      (p.contextEstimated ? '≈' : '') + fmtTokK(p.promptTokens) + ' of ' + fmtTokK(p.contextLimit) + ' window' +
-      (reserve ? ' · ' + fmtTokK(reserve) + ' kept for the reply' : '') + '</div>';
-  }
-  return '<div class="stage-line"><span class="ok">● ' + escText(head) + '</span>' + bar + size + '</div>';
+  return statusSlotHtml('<span class="ok">● ' + escText(head) + '</span>', full, bar, promptSizeHtml(p));
 }
 
 function syncPerfTicker(p) {
@@ -1887,11 +1930,13 @@ function renderPerfStats(perf, perfLines) {
   // what the strip lacks: the draft acceptance as one line.
   const specLine = $('perfSpecLine');
   if (specLine) {
-    const acc = specOn && typeof draftAcceptancePct === 'number' ? Math.round(draftAcceptancePct) + '%' : '';
-    specLine.innerHTML = acc
+    // Shown whenever speculative decoding is on, with "—" until measured, so
+    // the line does not appear and vanish between requests.
+    const acc = typeof draftAcceptancePct === 'number' ? Math.round(draftAcceptancePct) + '%' : '—';
+    specLine.innerHTML = specOn
       ? '<span class="muted">' + escText(specAcceptLabel(p.speculativeMode)) + ' accept</span> ' + acc
       : '';
-    specLine.classList.toggle('hidden', !acc);
+    specLine.classList.toggle('hidden', !specOn);
   }
   const windowEl = $('perfWindow');
   if (windowEl) {
@@ -1903,14 +1948,15 @@ function renderPerfStats(perf, perfLines) {
   const histSum = $('perfHistSum');
   if (histSum) histSum.textContent = rows.length ? rows.length + ' request' + (rows.length === 1 ? '' : 's') : 'per-request table';
 
-  const bits = [];
+  let status = '';
   if (p.generating) {
     const hasTokens = typeof p.completionTokens === 'number' && p.completionTokens > 0;
     if (hasTokens || p.stage === 'generating') {
       const live = hasTokens && !stale ? fmtRate(p.genTokPerSec) : '';
-      bits.push('<span class="ok">● Generating…' + (live ? ' ' + live + ' tok/s' : '') + '</span>');
+      const text = 'Generating…' + (live ? ' ' + live + ' tok/s' : '');
+      status = statusSlotHtml('<span class="ok">● ' + escText(text) + '</span>', text, '', promptSizeHtml(p));
     } else {
-      bits.push(requestStageHtml(p));
+      status = requestStageHtml(p);
     }
   }
   if (!p.generating && ended) {
@@ -1918,21 +1964,25 @@ function renderPerfStats(perf, perfLines) {
     const out = typeof completionTokens === 'number' && completionTokens > 0
       ? ' · ' + fmtNum(completionTokens) + ' tok received'
       : ' · no output';
-    bits.push('<span class="muted">Last request ' + (p.outcome === 'failed' ? 'failed' : 'cancelled') + dur + out +
-      (p.showingPreviousCall ? '. Rates above are from the previous reply.' : '') + '</span>');
+    const text = 'Last request ' + (p.outcome === 'failed' ? 'failed' : 'cancelled') + dur + out +
+      (p.showingPreviousCall ? '. Rates above are from the previous reply.' : '');
+    status = statusSlotHtml('<span class="muted">' + escText(text) + '</span>', text, '', promptSizeHtml(p));
   } else if (!p.generating && typeof completionTokens === 'number') {
     const dur = typeof durationMs === 'number' && durationMs > 0
       ? ' in ' + (durationMs / 1000).toFixed(1) + ' s'
       : '';
     const think = own && p.thinking ? ' incl. thinking' : '';
-    bits.push('<span class="muted" title="' + (think ? 'llama.cpp counts reasoning and answer tokens together' : '') + '">Last reply: ' + fmtNum(completionTokens) + ' tok' + think + dur + '</span>');
+    const text = 'Last reply: ' + fmtNum(completionTokens) + ' tok' + think + dur;
+    status = statusSlotHtml('<span class="muted">' + escText(text) + '</span>',
+      text + (think ? ' · llama.cpp counts reasoning and answer tokens together' : ''), '', own ? promptSizeHtml(p) : '');
   }
   // Nothing measured yet on this server: one sentence instead of four "—"
   // tiles, an empty bar and an empty history.
   const empty = !rows.length && !p.generating && !p.startedAt;
   document.body.classList.toggle('perf-empty', empty);
   if (metricsEl) {
-    metricsEl.innerHTML = bits.length ? bits.join('') : (rows.length ? ''
+    // The empty sentence shows once per server; every later state keeps the slot's height.
+    metricsEl.innerHTML = status || (rows.length ? statusSlotHtml('', '', '', '')
       : '<span class="muted">No requests yet. Speed, prompt reuse and context use appear after the first reply' + (remoteMode ? ' (measured from this window, network included).' : '.') + '</span>');
     metricsEl.title = Array.isArray(perfLines) ? perfLines.join('\n') : '';
   }

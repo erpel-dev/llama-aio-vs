@@ -205,6 +205,23 @@ h2:first-child { margin-top: 4px; }
   font-size: 10px;
   color: var(--muted);
 }
+/* Exactly one line: entries that would wrap (the smallest, as the list is
+   largest first) are clipped whole instead of growing the card; the full
+   list is in the tooltip. */
+/* The slot holds one line; the legend inside it opens over the cards below
+   on hover or keyboard focus, so the full list is reachable without moving
+   anything. */
+.ctx-legend-slot { position: relative; height: 14px; margin-top: 6px; }
+#ctxLegend {
+  position: absolute; top: 0; left: 0; right: 0; margin: 0;
+  line-height: 14px; height: 14px; overflow: hidden; border-radius: 3px;
+}
+#ctxLegend > span { white-space: nowrap; }
+#ctxLegend.clipped:hover, #ctxLegend.clipped:focus {
+  height: auto; overflow: visible; z-index: 20;
+  background: var(--input-bg); box-shadow: 0 0 0 4px var(--input-bg), 0 4px 10px 4px rgba(0, 0, 0, 0.3);
+}
+#ctxLegend:focus-visible { outline: 1px solid var(--vscode-focusBorder, #3794ff); outline-offset: 2px; }
 .ctx-legend.tight { gap: 6px 8px; font-size: 9.5px; margin-top: 4px; }
 .ctx-legend i {
   display: inline-block;
@@ -490,7 +507,12 @@ input:disabled, select:disabled { opacity: 0.5; }
 body.onboarding #perfCard,
 body.onboarding #copilotCard { display: none; }
 body.no-model #memCard > :not(.card-head):not(#memVerdict) { display: none; }
+/* Fixed three-row slot (head, bar, size): same height in every request state,
+   so the cards below never move. */
+#perfMetrics { display: block; }
 .stage-line { display: block; }
+.stage-head, .stage-size { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 1.45; }
+.stage-bar.idle { visibility: hidden; }
 .profile-line { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin-top: 4px; font-size: 11px; }
 .profile-chip {
   background: color-mix(in srgb, var(--ok) 14%, transparent); color: var(--fg);
@@ -545,7 +567,7 @@ body.remote-mode #backendCard { display: none; }
 body.perf-empty #perfKpis,
 body.perf-empty #perfCard .ctx-chart-title,
 body.perf-empty #ctxStack,
-body.perf-empty #ctxLegend,
+body.perf-empty #ctxLegendSlot,
 body.perf-empty #perfMore,
 body.perf-empty #perfSpecLine,
 body.perf-empty #srvLive { display: none !important; }
@@ -1194,7 +1216,17 @@ body:not(.layout-running) #perfSpecLine { display: none; }
 
 /* ---- Header live strip ---- */
 .srv-live { margin-top: 7px; }
-.chat-thinking { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-top: 8px; padding-top: 7px; border-top: 1px solid var(--border); }
+/* Anchor for the Finish-thinking overlay, above the cards that follow. */
+#serverCard:not(.sticky-head) { position: relative; z-index: 30; }
+/* Floats just below the server card instead of growing it, so the
+   sidebar does not shift while a reply is thinking. */
+.chat-thinking {
+  position: absolute; top: calc(100% + 4px); left: -1px; right: -1px;
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px;
+  padding: 7px 10px; background: var(--input-bg);
+  border: 1px solid color-mix(in srgb, var(--starting) 45%, var(--border)); border-radius: 6px;
+  box-shadow: 0 4px 10px rgba(0, 0, 0, 0.3);
+}
 .chat-thinking-status { flex: 1 1 120px; min-width: 0; overflow-wrap: anywhere; }
 .chat-thinking-status .hint { margin-top: 2px; }
 .live-tiles { display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px; }
