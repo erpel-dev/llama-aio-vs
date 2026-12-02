@@ -4302,10 +4302,12 @@ $('libraryDialog').addEventListener('click', function (e) {
     if (checked) companions.push(c.path);
   });
   const filePath = lib.dialogPath;
+  // Exactly what the dialog listed: the host asks again if the folder changed.
+  const shards = Array.isArray(found.quant.shardPaths) && found.quant.shardPaths.length ? found.quant.shardPaths : [filePath];
   lib.dialogPath = '';
   lib.dialogChecks = {};
   renderLibraryDialog();
-  vscode.postMessage({ type: 'removeLibraryQuant', path: filePath, companionPaths: companions });
+  vscode.postMessage({ type: 'removeLibraryQuant', path: filePath, companionPaths: companions, confirmedPaths: shards.concat(companions) });
 });
 
 const finishChatThinking = $('finishChatThinking');

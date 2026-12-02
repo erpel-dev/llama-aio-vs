@@ -115,7 +115,7 @@ describe("removal through a symlinked models directory", () => {
           getState: () => state, setState: async patch => { state = { ...state, ...patch }; } },
         processManager: { getStatus: () => ({ running: true, modelPath: state.selectedModelPath }),
           stop: async force => { assert.equal(force, true); events.push("stop"); } },
-        trashOwnedFile: async file => { events.push("delete"); fs.unlinkSync(file); },
+        deleteOwnedFile: async file => { events.push("delete"); fs.unlinkSync(file); },
         removeEmptyOwnedDir: async () => undefined, pushState: async () => undefined,
       }, selected, []);
       assert.deepEqual(events, ["stop", "delete"]);
@@ -130,6 +130,88 @@ describe("removal through a symlinked models directory", () => {
       }
     });
   }
+});
+
+describe("model removal", () => {
+  it("deletes the files permanently instead of moving them to the trash", async (t) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "llama-remove-permanent-"));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const target = path.join(dir, "model.gguf");
+    fs.writeFileSync(target, "GGUF");
+    const trashCalls = [];
+    const vscode = require("vscode");
+    const priorFs = vscode.workspace && vscode.workspace.fs;
+    if (vscode.workspace) vscode.workspace.fs = { delete: async (...a) => { trashCalls.push(a); } };
+    t.after(() => { if (vscode.workspace) vscode.workspace.fs = priorFs; });
+    let state = { selectedModelPath: "/other/model.gguf", loadSettings: { ...core.DEFAULT_LOAD_SETTINGS } };
+    await SettingsViewProvider.prototype.removeOwnedQuant.call({
+      store: { getConfig: () => ({ get: key => key === "modelsDir" ? dir : undefined }),
+        getState: () => state, setState: async patch => { state = { ...state, ...patch }; } },
+      processManager: { getStatus: () => ({ running: false }), stop: async () => undefined },
+      deleteOwnedFile: SettingsViewProvider.prototype.deleteOwnedFile,
+      removeEmptyOwnedDir: async () => undefined, pushState: async () => undefined,
+    }, target, []);
+    assert.equal(fs.existsSync(target), false);
+    assert.deepEqual(trashCalls, []);
+  });
+});
+
+describe("deleting only what was confirmed", () => {
+  // Review scenario: shard 2 finishes downloading while the confirmation for
+  // shard 1 alone is open. Nothing unconfirmed may be deleted.
+  const setup = (t, answers) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "llama-remove-confirm-"));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const first = path.join(dir, "test-model-00001-of-00002.gguf");
+    const second = path.join(dir, "test-model-00002-of-00002.gguf");
+    fs.writeFileSync(first, "GGUF");
+    const window = require("vscode").window;
+    const prior = window.showWarningMessage;
+    const prompts = [];
+    window.showWarningMessage = async (msg, _opts, ...buttons) => {
+      prompts.push(msg);
+      if (prompts.length === 1) fs.writeFileSync(second, "GGUF");
+      const answer = answers[prompts.length - 1];
+      return typeof answer === "function" ? answer(buttons) : answer;
+    };
+    t.after(() => { window.showWarningMessage = prior; });
+    let state = { selectedModelPath: first, loadSettings: { ...core.DEFAULT_LOAD_SETTINGS } };
+    const host = {
+      store: { getConfig: () => ({ get: key => key === "modelsDir" ? dir : undefined }),
+        getState: () => state, setState: async patch => { state = { ...state, ...patch }; } },
+      processManager: { getStatus: () => ({ running: false }), stop: async () => undefined },
+      deleteOwnedFile: SettingsViewProvider.prototype.deleteOwnedFile,
+      removeEmptyOwnedDir: async () => undefined, pushState: async () => undefined,
+    };
+    host.removeOwnedQuant = SettingsViewProvider.prototype.removeOwnedQuant;
+    return { first, second, prompts, host };
+  };
+
+  it("asks again and keeps every file when the new set is declined", async (t) => {
+    const { first, second, prompts, host } = setup(t, ["Delete", undefined]);
+    await SettingsViewProvider.prototype.removeSelectedModel.call(host);
+    assert.equal(prompts.length, 2);
+    assert.match(prompts[1], /changed while you were confirming.*test-model-00002-of-00002\.gguf/);
+    assert.equal(fs.existsSync(first), true);
+    assert.equal(fs.existsSync(second), true);
+  });
+
+  it("deletes the new set once it is confirmed", async (t) => {
+    const { first, second, prompts, host } = setup(t, ["Delete", (buttons) => buttons[0]]);
+    await SettingsViewProvider.prototype.removeSelectedModel.call(host);
+    assert.equal(prompts.length, 2);
+    assert.equal(fs.existsSync(first), false);
+    assert.equal(fs.existsSync(second), false);
+  });
+
+  it("deletes without asking again when the library dialog listed every shard", async (t) => {
+    const { first, second, prompts, host } = setup(t, []);
+    fs.writeFileSync(second, "GGUF");
+    await host.removeOwnedQuant(first, [], [first, second]);
+    assert.equal(prompts.length, 0);
+    assert.equal(fs.existsSync(first), false);
+    assert.equal(fs.existsSync(second), false);
+  });
 });
 
 describe("partial download cleanup", () => {
@@ -173,7 +255,7 @@ describe("partial download cleanup", () => {
       });
       await SettingsViewProvider.prototype.cleanPartialDownloads.call({
         store: { getConfig: () => ({ get: key => key === "modelsDir" ? dir : undefined }) },
-        trashOwnedFile: async file => { removed.push(file); await fs.promises.rm(file); },
+        deleteOwnedFile: async file => { removed.push(file); await fs.promises.rm(file); },
         pushState: async () => undefined,
       });
       assert.deepEqual(removed, startDuringConfirmation ? [] : [orphan]);

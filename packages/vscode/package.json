@@ -139,7 +139,7 @@
       },
       {
         "command": "llamaAio.removeSelectedModel",
-        "title": "Llama AIO: Remove Selected Model…"
+        "title": "Llama AIO: Delete Selected Model…"
       },
       {
         "command": "llamaAio.hideModel",

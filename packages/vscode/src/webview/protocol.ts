@@ -80,7 +80,7 @@ export type ToHostMessage =
   | { type: "revealInOs"; path: string }
   | { type: "hideLibraryModel"; path: string }
   | { type: "unhideLibraryModel"; path: string }
-  | { type: "removeLibraryQuant"; path: string; companionPaths: string[] }
+  | { type: "removeLibraryQuant"; path: string; companionPaths: string[]; confirmedPaths?: string[] }
   | { type: "cleanPartialDownloads" }
   | { type: "resumePartialDownloads" }
   | { type: "openWebUi" }

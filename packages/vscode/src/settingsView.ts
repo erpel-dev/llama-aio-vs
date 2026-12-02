@@ -170,6 +170,12 @@ function draftKeyForOrigin(apiKey: string, keyOrigin: string | undefined, origin
   return origin && keyOrigin === origin ? apiKey.trim() : "";
 }
 
+/** Every file in `files` is one of `confirmed` (canonical paths, any order). */
+function allConfirmed(files: readonly string[], confirmed: readonly string[]): boolean {
+  const shown = new Set(confirmed.map((filePath) => canonicalModelPath(filePath) || filePath));
+  return files.every((filePath) => shown.has(canonicalModelPath(filePath) || filePath));
+}
+
 export class SettingsViewProvider implements vscode.WebviewViewProvider {
   public static readonly viewType = "llamaAio.settingsView";
 
@@ -733,7 +739,10 @@ export class SettingsViewProvider implements vscode.WebviewViewProvider {
             const companions = Array.isArray(msg.companionPaths)
               ? msg.companionPaths.filter((p: unknown): p is string => typeof p === "string")
               : [];
-            await this.removeOwnedQuant(quantPath, companions);
+            const confirmed = Array.isArray(msg.confirmedPaths)
+              ? msg.confirmedPaths.filter((p: unknown): p is string => typeof p === "string")
+              : undefined;
+            await this.removeOwnedQuant(quantPath, companions, confirmed);
             break;
           }
           case "cleanPartialDownloads":
@@ -1973,6 +1982,9 @@ export class SettingsViewProvider implements vscode.WebviewViewProvider {
           sizeBytes: quant.sizeBytes,
           sizeLabel: formatModelSize(quant.sizeBytes),
           shardCount: quant.shardCount,
+          // The exact files a delete confirmation shows, so the host can tell
+          // when the folder changed under the dialog.
+          shardPaths: quant.shardPaths,
           source: quant.source,
           owned: quant.owned,
           current: sameModelFile(quant.path, selectedPath),
@@ -2256,13 +2268,12 @@ export class SettingsViewProvider implements vscode.WebviewViewProvider {
     }
   }
 
-  private async trashOwnedFile(filePath: string): Promise<void> {
-    const uri = vscode.Uri.file(filePath);
-    try {
-      await vscode.workspace.fs.delete(uri, { useTrash: true });
-    } catch {
-      await fs.promises.rm(filePath, { force: true });
-    }
+  /**
+   * Deletes for good. Model files are tens of GB: the trash only moved them
+   * to a folder on the same disk, so removing a model freed no space.
+   */
+  private async deleteOwnedFile(filePath: string): Promise<void> {
+    await fs.promises.rm(filePath, { force: true });
   }
 
   private async removeEmptyOwnedDir(dir: string, modelsDir: string): Promise<void> {
@@ -2329,20 +2340,50 @@ export class SettingsViewProvider implements vscode.WebviewViewProvider {
    * dialog is the prompt; this re-checks every path and stops the server when
    * a mapped file is in the set.
    */
-  async removeOwnedQuant(quantPath: string, companionPaths: string[]): Promise<void> {
+  /**
+   * Deletes a quant's shards and the chosen companions, permanently.
+   * `confirmedPaths` are the files the user was shown when confirming: the
+   * folder is scanned again here, and if a shard appeared or vanished since
+   * (a download finishing while the dialog was open), the new set is
+   * confirmed before anything is deleted.
+   */
+  async removeOwnedQuant(quantPath: string, companionPaths: string[], confirmedPaths?: readonly string[]): Promise<void> {
     const trimmed = quantPath.trim();
     if (!trimmed) {
       return;
     }
     const modelsDir = getModelsDir(this.store.getConfig());
-    const plan = removalPathsForQuant(trimmed, modelsDir, companionPaths);
-    const shardSet = new Set(listShardPaths(trimmed).map((filePath) => canonicalModelPath(filePath)));
-    const shardRejected = plan.rejected.some((filePath) => shardSet.has(canonicalModelPath(filePath)));
-    if (shardRejected || !plan.files.some((filePath) => shardSet.has(filePath))) {
-      vscode.window.showWarningMessage(
-        "Llama AIO only removes files inside its own models folder. Use Hide for models found in other apps, or delete them in your file manager."
+    let plan = removalPathsForQuant(trimmed, modelsDir, companionPaths);
+    for (let attempt = 0; ; attempt++) {
+      const shardSet = new Set(listShardPaths(trimmed).map((filePath) => canonicalModelPath(filePath)));
+      const shardRejected = plan.rejected.some((filePath) => shardSet.has(canonicalModelPath(filePath)));
+      if (shardRejected || !plan.files.some((filePath) => shardSet.has(filePath))) {
+        vscode.window.showWarningMessage(
+          "Llama AIO only removes files inside its own models folder. Use Hide for models found in other apps, or delete them in your file manager."
+        );
+        return;
+      }
+      // Fewer files than confirmed (a shard went away) is fine; an unconfirmed one is not.
+      if (!confirmedPaths || allConfirmed(plan.files, confirmedPaths)) {
+        break;
+      }
+      if (attempt >= 2) {
+        vscode.window.showWarningMessage("Llama AIO: the model's files keep changing. Wait for its downloads to finish, then delete it.");
+        return;
+      }
+      const names = plan.files.map((filePath) => path.basename(filePath));
+      const shown = names.length > 6 ? names.slice(0, 6).join(", ") + `, and ${names.length - 6} more` : names.join(", ");
+      const label = `Delete ${names.length} file${names.length === 1 ? "" : "s"}`;
+      const choice = await vscode.window.showWarningMessage(
+        `The files of ${path.basename(trimmed)} changed while you were confirming. Delete all ${names.length} file${names.length === 1 ? "" : "s"} permanently? ${shown}`,
+        { modal: true },
+        label
       );
-      return;
+      if (choice !== label) {
+        return;
+      }
+      confirmedPaths = plan.files;
+      plan = removalPathsForQuant(trimmed, modelsDir, companionPaths);
     }
     const status = this.processManager.getStatus();
     if (status.starting) {
@@ -2368,7 +2409,7 @@ export class SettingsViewProvider implements vscode.WebviewViewProvider {
       await this.processManager.stop(true);
     }
     for (const filePath of plan.files) {
-      await this.trashOwnedFile(filePath);
+      await this.deleteOwnedFile(filePath);
     }
     await this.removeEmptyOwnedDir(path.dirname(plan.files[0] || trimmed), modelsDir);
     if (clearModel || clearMm || clearDraft) {
@@ -2410,14 +2451,14 @@ export class SettingsViewProvider implements vscode.WebviewViewProvider {
         (!status.modelPath && sameModelFile(state.selectedModelPath, selected)));
     const extra = plan.files.length > 1 ? ` and ${plan.files.length - 1} other shard${plan.files.length > 2 ? "s" : ""}` : "";
     const choice = await vscode.window.showWarningMessage(
-      `Remove ${path.basename(selected)}${extra}? Files go to the trash when the system allows it.`,
+      `Delete ${path.basename(selected)}${extra}? The files are deleted permanently and cannot be restored.`,
       { modal: true },
-      loaded ? "Stop and remove" : "Remove"
+      loaded ? "Stop and delete" : "Delete"
     );
-    if (choice !== "Remove" && choice !== "Stop and remove") {
+    if (choice !== "Delete" && choice !== "Stop and delete") {
       return;
     }
-    await this.removeOwnedQuant(selected, []);
+    await this.removeOwnedQuant(selected, [], plan.files);
   }
 
   /**
@@ -2701,7 +2742,7 @@ export class SettingsViewProvider implements vscode.WebviewViewProvider {
     }
     const bytes = partials.reduce((sum, file) => sum + file.sizeBytes, 0);
     const choice = await vscode.window.showWarningMessage(
-      `Remove ${partials.length} incomplete download${partials.length === 1 ? "" : "s"} (${formatModelSize(bytes)})? They go to the trash when the system allows it.`,
+      `Remove ${partials.length} incomplete download${partials.length === 1 ? "" : "s"} (${formatModelSize(bytes)})? They are deleted permanently.`,
       { modal: true },
       "Clean"
     );
@@ -2711,7 +2752,7 @@ export class SettingsViewProvider implements vscode.WebviewViewProvider {
     for (const file of partials) {
       await downloadManager.removePartialIfIdle(file.path, async () => {
         // Ownership and job activity may have changed while confirmation was open.
-        if (isOwnedModelPath(file.path, modelsDir)) await this.trashOwnedFile(file.path);
+        if (isOwnedModelPath(file.path, modelsDir)) await this.deleteOwnedFile(file.path);
       });
     }
     invalidateModelLibraryCache();

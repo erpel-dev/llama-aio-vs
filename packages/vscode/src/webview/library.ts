@@ -403,7 +403,7 @@ export function renderLibraryList() {
             html += '<button type="button" role="menuitem" data-act="copy-path" data-path="' + escAttr(quant.path) + '">Copy path</button>';
             html += '<button type="button" role="menuitem" data-act="' + (g.hidden ? 'unhide' : 'hide') + '" data-path="' + escAttr(quant.path) + '">' + (g.hidden ? 'Unhide' : 'Hide from library') + '</button>';
             if (quant.owned) {
-              html += '<div class="menu-sep"></div><button type="button" role="menuitem" class="danger-item" data-act="remove" data-path="' + escAttr(quant.path) + '">Remove from disk…</button>';
+              html += '<div class="menu-sep"></div><button type="button" role="menuitem" class="danger-item" data-act="remove" data-path="' + escAttr(quant.path) + '">Delete from disk…</button>';
             }
             html += '</div>';
           }
@@ -442,7 +442,7 @@ export function renderLibraryPartials() {
   const resumable = (lib.payload.partials || []).some(function (p) { return p && p.resumable; });
   el.innerHTML = '<span>' + n + ' interrupted download' + (n === 1 ? '' : 's') + (label ? ' · ' + escText(label) : '') + '</span><span class="lib-actions" style="padding:0">' +
     (resumable ? '<button type="button" class="secondary small" data-act="resume-partials" title="Continue from where the download stopped">Resume</button>' : '') +
-    '<button type="button" class="secondary small" data-act="clean-partials" title="Move the incomplete files to the trash">Clean</button></span>';
+    '<button type="button" class="secondary small" data-act="clean-partials" title="Delete the incomplete files permanently">Clean</button></span>';
 }
 
 export function renderLibraryDialog() {
@@ -457,22 +457,24 @@ export function renderLibraryDialog() {
   }
   const quant = found.quant;
   const companions = found.group.companions || [];
-  let html = '<div class="lib-dialog-title">' + (quant.loaded ? 'Stop and remove' : 'Remove') + ' ' + escText(quant.label) + '</div>';
+  let html = '<div class="lib-dialog-title">' + (quant.loaded ? 'Stop and delete' : 'Delete') + ' ' + escText(quant.label) + '</div>';
   if (lib.payload.serverStarting) {
-    html += '<div class="hint">The server is still starting. Wait, then remove this model.</div>';
+    html += '<div class="hint">The server is still starting. Wait, then delete this model.</div>';
   } else if (quant.loaded) {
-    html += '<div class="hint">The server has this file mapped. It will stop before the files are removed.</div>';
+    html += '<div class="hint">The server has this file mapped. It will stop before the files are deleted.</div>';
   } else {
-    html += '<div class="hint">Removes this quant from the Llama AIO models folder.</div>';
+    html += '<div class="hint">Deletes this quant from the Llama AIO models folder.</div>';
   }
-  html += '<div class="hint">Files go to the trash when the system allows it.</div>';
+  const shardTotal = Array.isArray(quant.shardPaths) ? quant.shardPaths.length : 1;
+  if (shardTotal > 1) html += '<div class="hint">Deletes all ' + shardTotal + ' shard files of this quant.</div>';
+  html += '<div class="hint">The files are deleted permanently and cannot be restored.</div>';
   companions.forEach(function (c) {
     const checked = Object.prototype.hasOwnProperty.call(lib.dialogChecks, c.path) ? lib.dialogChecks[c.path] : !c.shared;
     html += '<label class="lib-check"><input type="checkbox" data-companion="' + escAttr(c.path) + '"' + (checked ? ' checked' : '') + ' /> ';
     html += escText(c.name) + ' · ' + escText(c.sizeLabel || '') + (c.shared ? ' · still used by other quants' : '') + '</label>';
   });
   html += '<div class="lib-actions"><button type="button" class="secondary small" data-act="cancel-remove">Cancel</button>';
-  html += '<button type="button" class="danger small" data-act="confirm-remove"' + (lib.payload.serverStarting ? ' disabled' : '') + '>' + (quant.loaded ? 'Stop and remove' : 'Remove') + '</button></div>';
+  html += '<button type="button" class="danger small" data-act="confirm-remove"' + (lib.payload.serverStarting ? ' disabled' : '') + '>' + (quant.loaded ? 'Stop and delete' : 'Delete') + '</button></div>';
   el.classList.remove('hidden');
   el.innerHTML = html;
 }
