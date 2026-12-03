@@ -12,7 +12,10 @@ const bin = path.join(home, "bin");
 process.env.HOME = home;
 process.env.USERPROFILE = home;
 
+// The module object itself (not a namespace copy), so spawn can be wrapped.
+import childProcess from "node:child_process";
 import { ConfigFile } from "../src/config";
+import { getLockPath } from "../src/paths";
 import { isPidAlive } from "../src/processIdentity";
 import { LaunchCancelledError, ProcessManager, readLogTail } from "../src/processManager";
 import { SettingsStore } from "../src/settings";
@@ -84,6 +87,46 @@ describe("ProcessManager stop during start", { skip: process.platform === "win32
     assert.ok(result instanceof LaunchCancelledError, `expected cancel, got ${String(result)}`);
     assert.equal(isPidAlive(pid), false);
     assert.equal(pm.getStatus().starting, false, "launch lock released");
+  });
+
+  it("reaps a child when Stop lands before the provisional lock exists", async () => {
+    // Press Stop on the child's `spawn` event: the launch has a child but has
+    // not yet recorded its pid or written the lock, and nothing listens yet.
+    const original = childProcess.spawn;
+    let childPid: number | undefined;
+    let lockExistedAtStop: boolean | undefined;
+    let stopping: Promise<void> | undefined;
+    (childProcess as { spawn: unknown }).spawn = (...args: Parameters<typeof original>) => {
+      const child = original(...args);
+      const opts = args[2] as { detached?: boolean } | undefined;
+      if (opts?.detached) {
+        childPid = child.pid;
+        child.once("spawn", () => {
+          lockExistedAtStop = fs.existsSync(getLockPath());
+          stopping = pm.stop(true);
+        });
+      }
+      return child;
+    };
+    try {
+      const result = await pm.start().then(
+        () => "resolved",
+        (e: unknown) => e
+      );
+      await stopping;
+      assert.ok(result instanceof LaunchCancelledError, `expected cancel, got ${String(result)}`);
+      assert.ok(childPid, "launch spawned a child");
+      assert.equal(lockExistedAtStop, false, "Stop ran before the provisional lock was written");
+      await new Promise((r) => setTimeout(r, 300));
+      assert.equal(isPidAlive(childPid), false, "cancelled launch left its child running");
+      assert.equal(fs.existsSync(getLockPath()), false, "no stale lock after cancel");
+      assert.equal(pm.getStatus().starting, false, "launch lock released");
+    } finally {
+      (childProcess as { spawn: unknown }).spawn = original;
+      if (childPid && isPidAlive(childPid)) {
+        process.kill(childPid, "SIGKILL");
+      }
+    }
   });
 
   it("a later start is not affected by the earlier cancel", async () => {

@@ -88,7 +88,7 @@ describe("collapseLocalModelEntries (B-38)", () => {
     assert.equal(split.path, `${dir}/Foo-Q4_K_M-00001-of-00003.gguf`);
     assert.equal(split.sizeBytes, 600);
     assert.equal(out.filter((e) => e.path.endsWith("plain-Q4_K_M.gguf")).length, 1);
-    assert.equal(localShardGroupKey(`${dir}/Foo-Q4_K_M-00002-of-00003.gguf`), `${dir}/foo-q4_k_m`);
+    assert.equal(localShardGroupKey(`${dir}/Foo-Q4_K_M-00002-of-00003.gguf`), `${dir}/foo-q4_k_m-of-00003`);
   });
 });
 

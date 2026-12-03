@@ -47,3 +47,35 @@ it('stopping the same local server keeps its last numbers', () => {
   syncPerfTarget(perf, store, pm);
   assert.equal(perf.get().genTokPerSec, 9);
 });
+
+it('a new remote endpoint does not inherit the previous remote\'s numbers', () => {
+  const perf = new core.PerfStats();
+  const endpoint = { value: 'http://a:8766' };
+  let modelId = 'model-a';
+  const store = { isRemote: () => true, getEndpoint: () => endpoint.value };
+  const pm = { getLaunchedConfig: () => undefined, remote: { current: () => (modelId ? { modelId } : undefined) } };
+  syncPerfTarget(perf, store, pm);
+  const id = perf.begin();
+  perf.complete({ completionTokens: 5, genTokPerSec: 10, source: 'server' }, id);
+  assert.equal(perf.get().genTokPerSec, 10);
+  // Switch to remote B while it is offline / loading (no model id yet).
+  endpoint.value = 'http://b:8766';
+  modelId = undefined;
+  syncPerfTarget(perf, store, pm);
+  assert.ok(!String(perf.getTarget()).includes('http://a:8766'), `target still names A: ${perf.getTarget()}`);
+  assert.equal(perf.get().genTokPerSec, undefined);
+  assert.deepEqual(perf.get().history, []);
+});
+
+it('the same remote going offline keeps its last numbers', () => {
+  const perf = new core.PerfStats();
+  let modelId = 'model-a';
+  const store = { isRemote: () => true, getEndpoint: () => 'http://a:8766' };
+  const pm = { getLaunchedConfig: () => undefined, remote: { current: () => (modelId ? { modelId } : undefined) } };
+  syncPerfTarget(perf, store, pm);
+  const id = perf.begin();
+  perf.complete({ completionTokens: 5, genTokPerSec: 10, source: 'server' }, id);
+  modelId = undefined;
+  syncPerfTarget(perf, store, pm);
+  assert.equal(perf.get().genTokPerSec, 10);
+});

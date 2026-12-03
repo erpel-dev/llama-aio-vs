@@ -860,13 +860,9 @@ function walkGgufs(
 
 const SHARD_NAME_RE = /^(.*)-(\d{5})-of-(\d{5})\.gguf$/i;
 
-/**
- * Group key for a split GGUF on disk (`Foo-00002-of-00005.gguf` → dirname + stem).
- * Same idea as Hugging Face `splitGgufGroupKey`, but for OS paths.
- */
-export function localShardGroupKey(filePath: string): string | undefined {
-  const base = listingBaseName(filePath);
-  const m = SHARD_NAME_RE.exec(base);
+/** Stem and declared part count of a split GGUF name, or undefined. */
+function parseShardName(name: string): { stem: string; total: number } | undefined {
+  const m = SHARD_NAME_RE.exec(listingBaseName(name));
   if (!m) {
     return undefined;
   }
@@ -874,7 +870,21 @@ export function localShardGroupKey(filePath: string): string | undefined {
   if (!Number.isFinite(total) || total < 1 || total > 999) {
     return undefined;
   }
-  return path.join(path.dirname(filePath), m[1]!.toLowerCase());
+  return { stem: m[1]!.toLowerCase(), total };
+}
+
+/**
+ * Group key for a split GGUF on disk (`Foo-00002-of-00005.gguf` → dirname +
+ * stem + declared total). The total is part of the identity: a two-part and a
+ * three-part copy with the same stem are different models, not one five-part
+ * set. Same idea as Hugging Face `splitGgufGroupKey`, but for OS paths.
+ */
+export function localShardGroupKey(filePath: string): string | undefined {
+  const parsed = parseShardName(filePath);
+  if (!parsed) {
+    return undefined;
+  }
+  return path.join(path.dirname(filePath), `${parsed.stem}-of-${String(parsed.total).padStart(5, "0")}`);
 }
 
 /** Drop `-00001-of-00005` so a split set shows as one model name. */
@@ -1258,22 +1268,23 @@ export function withoutHiddenModels(
 
 /** Every shard file for a split GGUF, or just `filePath` when it is not split. */
 export function listShardPaths(filePath: string): string[] {
-  const key = localShardGroupKey(filePath);
-  if (!key) {
+  const wanted = parseShardName(filePath);
+  if (!wanted) {
     return [filePath];
   }
   const dir = path.dirname(filePath);
-  const stem = path.basename(key);
   let names: string[];
   try {
     names = fs.readdirSync(dir);
   } catch {
     return [filePath];
   }
+  // Match the declared total too: `X-00001-of-00002` and `X-00001-of-00003`
+  // are two different copies, and deleting one must not take the other.
   const shards = names
     .filter((name) => {
-      const match = SHARD_NAME_RE.exec(name);
-      return !!match && match[1]!.toLowerCase() === stem;
+      const parsed = parseShardName(name);
+      return !!parsed && parsed.stem === wanted.stem && parsed.total === wanted.total;
     })
     .sort()
     .map((name) => path.join(dir, name));
@@ -1452,6 +1463,15 @@ function buildLibraryGroupsFromInventory(
         owned: owned(entry.path) && shardPaths.every(owned),
       };
     });
+    // Two copies of one quant split differently (2 vs 3 parts) share a label;
+    // name the part count so the picker rows can be told apart.
+    const labelCounts = new Map<string, number>();
+    for (const quant of quants) labelCounts.set(quant.label, (labelCounts.get(quant.label) || 0) + 1);
+    for (const quant of quants) {
+      if ((labelCounts.get(quant.label) || 0) > 1 && quant.shardCount > 1) {
+        quant.label = `${quant.label} · ${quant.shardCount} parts`;
+      }
+    }
     const companions: LibraryCompanion[] = [];
     const indexed = directory(dir);
     const mmproj = indexed.mmprojs.map(({ dir: parent, files }) =>

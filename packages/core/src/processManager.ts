@@ -325,6 +325,12 @@ export class ProcessManager {
   /** Set by {@link stop} while a launch is in flight; checked between start steps. */
   private launchCancelled = false;
   private nextLaunchId = 1;
+  /**
+   * Child spawned by the launch in flight, recorded the moment spawn returns —
+   * before any await and before the provisional lock exists — so a Stop that
+   * lands in that window can still find and reap it.
+   */
+  private launchChildPid: number | undefined;
 
   /**
    * PIDs this ProcessManager spawned itself (launchers / servers). They are
@@ -368,6 +374,32 @@ export class ProcessManager {
 
   constructor(private readonly store: SettingsStore) {
     this.remote = new RemoteServerMonitor(() => (this.store.isRemote() ? this.store.getEndpoint() : undefined));
+  }
+
+  /**
+   * Model id to send to a remote server: what its monitor last saw, else the
+   * id last recorded for this endpoint. Undefined in local mode, where
+   * llama-server accepts any id.
+   */
+  remoteModelId(): string | undefined {
+    if (!this.store.isRemote()) {
+      return undefined;
+    }
+    return this.remote.current()?.modelId || this.store.getServerPreferences().lastRemoteModelId || undefined;
+  }
+
+  /**
+   * Probe the remote server (no-op in local mode) and remember the model id it
+   * serves, for frontends that have no other poller of {@link remote}.
+   */
+  async refreshRemote(force = false): Promise<void> {
+    if (!this.store.isRemote()) {
+      return;
+    }
+    const info = await this.remote.refresh(force).catch(() => undefined);
+    if (info?.modelId && this.store.isRemote()) {
+      await this.store.setLastRemoteModelId(info.modelId).catch(() => undefined);
+    }
   }
 
   /** Lifecycle calls refuse in remote mode: the server belongs to another machine. */
@@ -866,7 +898,13 @@ export class ProcessManager {
       const status = await this.startInner(modelPath, report);
       await this.applyLoraScalesOrStop();
       return status;
+    } catch (e) {
+      if (this.launchChildPid) {
+        await this.reapLaunchChild();
+      }
+      throw e;
     } finally {
+      this.launchChildPid = undefined;
       fileLock?.release();
       this.releaseLaunch(owned);
     }
@@ -1049,6 +1087,7 @@ export class ProcessManager {
         prefixArgs: launch.method === "direct" ? undefined : launch.prefixArgs,
       });
       launched = child;
+      this.launchChildPid = child.pid;
       await sleep(0);
       launcherPid = child.pid;
       const failed = childSpawnError(child);
@@ -1072,6 +1111,7 @@ export class ProcessManager {
         })
       );
       launched = child;
+      this.launchChildPid = child.pid;
       fs.closeSync(logFd);
       await sleep(0);
       launcherPid = child.pid;
@@ -1150,6 +1190,8 @@ export class ProcessManager {
           serverFeatures: features,
         };
         this.writeLock(finalLock);
+        // Ready: the lock owns the server from here on, not the launch.
+        this.launchChildPid = undefined;
         // We just watched this pid answer on our port — no need to re-inspect it.
         this.pidIdentity.set(pid, { startedAt: finalLock.startedAt, ours: true });
         return {
@@ -1286,6 +1328,25 @@ export class ProcessManager {
     await this.stopServer(force);
   }
 
+  /**
+   * A launch that failed or was cancelled before the server became ready must
+   * not leave its child running — Stop may have run before the child had a
+   * lock or a listening socket to be found by.
+   */
+  private async reapLaunchChild(): Promise<void> {
+    const pid = this.launchChildPid;
+    this.launchChildPid = undefined;
+    if (!pid) {
+      return;
+    }
+    if (isPidAlive(pid)) {
+      await stopProcessTree(pid, true).catch(() => undefined);
+    }
+    if (this.readLock()?.pid === pid) {
+      this.clearLock();
+    }
+  }
+
   private throwIfCancelled(): void {
     if (this.launchCancelled) {
       throw new LaunchCancelledError();
@@ -1306,6 +1367,12 @@ export class ProcessManager {
           `Llama AIO: lock pid ${lock.pid} is no longer llama-server (pid reused) — not killing it.`
         );
       }
+    }
+    // The launch in flight may have spawned its child before publishing any
+    // lock or opening the port; that child is ours by construction.
+    const launching = this.launchChildPid;
+    if (launching && isPidAlive(launching)) {
+      pids.add(launching);
     }
     // Also clean up stale llama-servers holding our port (missed locks, crashed
     // launchers). Anything else on the port belongs to another application and
@@ -1444,7 +1511,13 @@ export class ProcessManager {
       const status = await this.startInner(undefined, report);
       await this.applyLoraScalesOrStop();
       return status;
+    } catch (e) {
+      if (this.launchChildPid) {
+        await this.reapLaunchChild();
+      }
+      throw e;
     } finally {
+      this.launchChildPid = undefined;
       fileLock?.release();
       this.releaseLaunch(owned);
     }

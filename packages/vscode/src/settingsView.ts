@@ -48,6 +48,7 @@ import {
   hfSourceForPartial,
   withRecentExternalModels,
   listShardPaths,
+  splitGgufGroupKey,
   findSiblingMtpDraft,
   invalidateModelLibraryCache,
   isMtpSidecarFile,
@@ -2725,7 +2726,20 @@ export class SettingsViewProvider implements vscode.WebviewViewProvider {
     }
     const isCompanion = (file: string) => /mmproj|[-_.]mtp[-_.]|draft/i.test(path.basename(file));
     const reposWithModel = new Set(sources.filter((s) => !isCompanion(s.filePath)).map((s) => s.modelId));
-    const todo = sources.filter((s) => !(isCompanion(s.filePath) && reposWithModel.has(s.modelId)));
+    // Any interrupted shard resumes its whole model (the download maps it to
+    // the owning set), so several partials of one split GGUF are one run.
+    const seen = new Set<string>();
+    const todo = sources.filter((s) => {
+      if (isCompanion(s.filePath) && reposWithModel.has(s.modelId)) {
+        return false;
+      }
+      const key = `${s.modelId}\0${splitGgufGroupKey(s.filePath) || s.filePath}`;
+      if (seen.has(key)) {
+        return false;
+      }
+      seen.add(key);
+      return true;
+    });
     const runs = todo.map((s) => this.runLibraryDownload(s.modelId, s.filePath));
     await this.pushState();
     await Promise.all(runs);

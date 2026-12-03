@@ -7,6 +7,7 @@ import {
   downloadPickerFiles,
   ggufHitsFromTree,
   languageGgufFiles,
+  listedGgufOwner,
   parseNextLink,
   remoteShardPaths,
   splitGgufGroupKey,
@@ -93,7 +94,7 @@ describe("split GGUF picker collapse", () => {
   it("groups shards that share a stem and folder", () => {
     assert.equal(
       splitGgufGroupKey("UD-Q4_K_XL/Qwen3.8-Flash-Next-UD-Q4_K_XL-00002-of-00004.gguf"),
-      "UD-Q4_K_XL/qwen3.8-flash-next-ud-q4_k_xl"
+      "UD-Q4_K_XL/qwen3.8-flash-next-ud-q4_k_xl-of-00004"
     );
     assert.equal(splitGgufGroupKey("plain-Q4_K_M.gguf"), undefined);
   });
@@ -116,6 +117,28 @@ describe("split GGUF picker collapse", () => {
   it("labels the picker with shard count", () => {
     const [row] = collapseSplitGgufFiles(shards.slice(0, 4));
     assert.match(describeLanguageGgufFile(row!, shards), /4 shards/);
+  });
+
+  it("keeps two layouts of one stem as two rows", () => {
+    const rows = collapseSplitGgufFiles([
+      { path: "Example-Q4-00001-of-00002.gguf", size: 1, url: "" },
+      { path: "Example-Q4-00002-of-00002.gguf", size: 1, url: "" },
+      { path: "Example-Q4-00001-of-00003.gguf", size: 1, url: "" },
+      { path: "Example-Q4-00002-of-00003.gguf", size: 1, url: "" },
+      { path: "Example-Q4-00003-of-00003.gguf", size: 1, url: "" },
+    ]);
+    assert.deepEqual(rows.map((r) => [r.path, r.shardCount]), [
+      ["Example-Q4-00001-of-00002.gguf", 2],
+      ["Example-Q4-00001-of-00003.gguf", 3],
+    ]);
+  });
+
+  it("maps any shard to the picker row that owns it", () => {
+    const rows = languageGgufFiles(shards);
+    const owner = listedGgufOwner(rows, "UD-Q5_K_XL/Qwen3.8-Flash-Next-UD-Q5_K_XL-00002-of-00002.gguf");
+    assert.equal(owner?.path, "UD-Q5_K_XL/Qwen3.8-Flash-Next-UD-Q5_K_XL-00001-of-00002.gguf");
+    assert.equal(listedGgufOwner(rows, "UD-Q5_K_XL/Qwen3.8-Flash-Next-UD-Q5_K_XL-00002-of-00003.gguf"), undefined);
+    assert.equal(listedGgufOwner(rows, "missing.gguf"), undefined);
   });
 
   it("expands a picked shard into every remote part", () => {

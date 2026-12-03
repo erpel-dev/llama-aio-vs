@@ -357,6 +357,31 @@ describe("library groups and removal", () => {
     }
   });
 
+  it("keeps two shard layouts with one stem as separate models and deletions", () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "llama-aio-shard-layouts-"));
+    dirs.push(root);
+    const two = [1, 2].map((i) => path.join(root, `Example-Q4-0000${i}-of-00002.gguf`));
+    const three = [1, 2, 3].map((i) => path.join(root, `Example-Q4-0000${i}-of-00003.gguf`));
+    for (const file of [...two, ...three]) {
+      writeSparseGguf(file, LANGUAGE_MIN);
+    }
+    invalidateModelLibraryCache();
+    const entries = listLocalModelEntries(configFor(root)).filter((e) => e.path.startsWith(root));
+    assert.equal(entries.length, 2, `expected two library rows, got ${entries.map((e) => e.path).join(", ")}`);
+    const byFirst = new Map(entries.map((e) => [e.path, e]));
+    assert.equal(byFirst.get(two[0]!)?.shardCount, 2);
+    assert.equal(byFirst.get(three[0]!)?.shardCount, 3);
+
+    const quants = buildLibraryGroups(entries, root).flatMap((g) => g.quants);
+    assert.deepEqual(quants.find((q) => q.path === two[0])?.shardPaths, two);
+    assert.deepEqual(quants.find((q) => q.path === three[0])?.shardPaths, three);
+    assert.notEqual(quants.find((q) => q.path === two[0])?.label, quants.find((q) => q.path === three[0])?.label);
+
+    const plan = removalPathsForQuant(two[0]!, root, []);
+    assert.deepEqual(plan.files, two.map((p) => fs.realpathSync(p)));
+    assert.deepEqual(listShardPaths(three[1]!), three);
+  });
+
   it("lists every shard and drops hidden paths from a visible list", () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "llama-aio-shard-"));
     dirs.push(root);

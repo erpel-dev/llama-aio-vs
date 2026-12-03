@@ -146,6 +146,10 @@ export function collapseSplitGgufFiles(files: HfFileHit[]): HfFileHit[] {
   return [...singles, ...collapsed].sort((a, b) => a.path.localeCompare(b.path));
 }
 
+/**
+ * Identity of a split GGUF in a repo listing: directory, stem and declared
+ * total. `X-00001-of-00002` and `X-00001-of-00003` are two different models.
+ */
 export function splitGgufGroupKey(filePath: string): string | undefined {
   const base = listingBaseName(filePath);
   const names = shardFileNames(base);
@@ -153,8 +157,21 @@ export function splitGgufGroupKey(filePath: string): string | undefined {
     return undefined;
   }
   const dir = posixDirname(filePath);
-  const stem = /^(.*)-\d{5}-of-\d{5}\.gguf$/i.exec(base)?.[1] || base;
-  return `${dir}/${stem.toLowerCase()}`.replace(/^\//, "");
+  const m = /^(.*)-\d{5}-of-(\d{5})\.gguf$/i.exec(base);
+  const stem = m?.[1] || base;
+  return `${dir}/${stem.toLowerCase()}-of-${m?.[2] || names.length}`.replace(/^\//, "");
+}
+
+/**
+ * The picker row that owns `filePath`: the row itself, or — for any shard of
+ * a split GGUF, e.g. an interrupted `-00002-of-00002` — the collapsed row
+ * that stands for the whole set.
+ */
+export function listedGgufOwner(rows: HfFileHit[], filePath: string): HfFileHit | undefined {
+  return (
+    rows.find((f) => f.path === filePath) ||
+    rows.find((f) => remoteShardPaths(f.path).includes(filePath))
+  );
 }
 
 export function posixDirname(filePath: string): string {

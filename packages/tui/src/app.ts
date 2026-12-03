@@ -1941,7 +1941,11 @@ export async function runApp(services: AppServices): Promise<void> {
     const st = services.processManager.getStatus();
     const state = services.store.getState();
     const color = statusColor(st.running, !!st.starting, !!st.configDirty);
-    const modelName = path.basename(st.modelPath || state.selectedModelPath || "") || "no model";
+    const remote = services.store.isRemote();
+    // Remote: what that server serves, never this machine's selected file.
+    const modelName = remote
+      ? path.basename(st.modelPath || services.processManager.remoteModelId() || "") || "no model"
+      : path.basename(st.modelPath || state.selectedModelPath || "") || "no model";
     const endpoint = st.endpoint.replace(/^https?:\/\//, "");
     headerStatus.content = `${statusLabel(st.running, !!st.starting, !!st.configDirty)} · ${endpoint} · ${modelName}${lastGenRate ? ` · ${lastGenRate}` : ""}`;
     headerStatus.fg = color as never;
@@ -2182,13 +2186,15 @@ export async function runApp(services: AppServices): Promise<void> {
     }
     const repoId = hfPickedRepo.id;
     await withBusy(`Downloading ${path.basename(filePath)}…`, async () => {
+      // Pass the listing: its per-file sizes and digests are what keep a
+      // truncated local copy from being reused as complete.
       const dest = await services.hf.downloadModelFile(repoId, filePath, {
         report: (v: { message?: string; increment?: number }) => {
           bootMessage = v.message || bootMessage;
           refreshStatus();
           renderer.requestRender();
         },
-      });
+      }, hfAllFiles);
       if (hfCompanionOnly) {
         const role = await attachDownloadedCompanion(services.store, dest, filePath, hfAllFiles);
         setStatusMessage(
@@ -2233,6 +2239,8 @@ export async function runApp(services: AppServices): Promise<void> {
 
   async function downloadStarter(): Promise<void> {
     await withBusy(`Downloading starter ${STARTER_MODEL.label}…`, async () => {
+      // Listing first: its sizes and digests decide whether a local copy is complete.
+      const files = await services.hf.listGgufFiles(STARTER_MODEL.repoId).catch(() => undefined);
       const dest = await services.hf.downloadModelFile(
         STARTER_MODEL.repoId,
         STARTER_MODEL.filePath,
@@ -2242,10 +2250,13 @@ export async function runApp(services: AppServices): Promise<void> {
             refreshStatus();
             renderer.requestRender();
           },
-        }
+        },
+        files
       );
       try {
-        const files = await services.hf.listGgufFiles(STARTER_MODEL.repoId);
+        if (!files) {
+          throw new Error("no listing");
+        }
         await services.hf.downloadPreferredMmproj(STARTER_MODEL.repoId, files, {
           report: (v: { message?: string; increment?: number }) => {
             bootMessage = v.message || bootMessage;
@@ -2577,10 +2588,19 @@ export async function runApp(services: AppServices): Promise<void> {
     }
     const ready = await services.processManager.isHttpReady();
     if (!ready) {
-      setStatusMessage("Server is not ready. Start it from Home.");
+      setStatusMessage(
+        services.store.isRemote()
+          ? "Remote server is not ready. Check it from Home."
+          : "Server is not ready. Start it from Home."
+      );
       showPane("status");
       return;
     }
+    // Remote servers accept only the ids they advertise; learn it if unknown.
+    if (services.store.isRemote() && !services.processManager.remote.current()?.modelId) {
+      await services.processManager.refreshRemote(true);
+    }
+    const model = services.processManager.remoteModelId();
 
     chatBusy = true;
     chatAbort = new AbortController();
@@ -2593,6 +2613,7 @@ export async function runApp(services: AppServices): Promise<void> {
     try {
       for await (const ev of streamChatCompletion({
         endpoint: services.store.getEndpoint(),
+        model,
         messages: chatHistory.slice(0, -1),
         temperature: req.temperature,
         topP: req.topP,
@@ -2950,10 +2971,23 @@ export async function runApp(services: AppServices): Promise<void> {
     }
   });
 
+  // Remote mode: nothing else probes the remote server here, and Home reads
+  // its state. Local mode needs no probe.
+  const repaintRemote = () => {
+    if (!services.store.isRemote()) {
+      return;
+    }
+    void services.processManager.refreshRemote().then(() => {
+      refreshStatus();
+      renderer.requestRender();
+    });
+  };
   const timer = setInterval(() => {
     refreshStatus();
     renderer.requestRender();
+    repaintRemote();
   }, 2000);
+  repaintRemote();
 
   let quitting = false;
   let settled = false;
