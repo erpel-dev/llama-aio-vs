@@ -895,7 +895,7 @@ export class LlamaAioChatProvider implements vscode.LanguageModelChatProvider {
     }
     const modelId = ready ? await this.cachedModelId(fallback) : fallback;
     if (remote && ready && modelId !== "remote-model") {
-      void this.store.setLastRemoteModelId(modelId).catch(() => undefined);
+      void this.store.setLastRemoteModelId(modelId, target.baseUrl).catch(() => undefined);
     }
 
     const props = ready ? await this.fetchServerProps() : undefined;

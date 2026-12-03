@@ -13,6 +13,7 @@ import {
   invalidateModelLibraryCache,
   isOwnedModelPath,
   listLocalModelEntries,
+  listMmprojEntries,
   listMtpDraftEntries,
   listPartialDownloads,
   listShardPaths,
@@ -210,6 +211,32 @@ describe("library groups and removal", () => {
     assert.equal(findSiblingMmproj(main), nearby, "prefer a nearby quant-specific projector");
   });
 
+  it("offers a split projector only through part 1 and only once every part is on disk", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "llama-split-mmproj-"));
+    dirs.push(dir);
+    const repo = path.join(dir, "org__vision");
+    fs.mkdirSync(repo, { recursive: true });
+    const main = path.join(repo, "Vision-Q4_K_M.gguf");
+    const one = path.join(repo, "mmproj-f16-00001-of-00002.gguf");
+    const two = path.join(repo, "mmproj-f16-00002-of-00002.gguf");
+    writeSparseGguf(main);
+    writeSparseGguf(one, 1024 * 1024);
+    fs.writeFileSync(`${two}.partial`, "x");
+    const entries = [{ path: main, source: "Llama AIO", sizeBytes: LANGUAGE_MIN }];
+    assert.equal(findSiblingMmproj(main), undefined, "part 2 missing: no projector");
+    assert.deepEqual(buildLibraryGroups(entries, dir)[0]?.companions, []);
+    assert.deepEqual((await buildLibraryGroupsAsync(entries, dir))[0]?.companions, []);
+    invalidateModelLibraryCache();
+    assert.equal(listMmprojEntries(configFor(dir)).some((e) => e.path.startsWith(repo)), false);
+
+    fs.rmSync(`${two}.partial`);
+    writeSparseGguf(two, 1024 * 1024);
+    assert.equal(findSiblingMmproj(main), one, "complete: attach through part 1");
+    assert.deepEqual(buildLibraryGroups(entries, dir)[0]?.companions.map((c) => c.path), [one]);
+    invalidateModelLibraryCache();
+    assert.deepEqual(listMmprojEntries(configFor(dir)).filter((e) => e.path.startsWith(repo)).map((e) => e.path), [one]);
+  });
+
   for (const count of [100, 300, 600]) {
     it(`uses linear filesystem work for ${count} flat model families`, (t) => {
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), "llama-aio-flat-"));
@@ -355,6 +382,31 @@ describe("library groups and removal", () => {
       const group = groups.find(g => g.quants.some(q => q.path.includes(`LFM3-${kind}-2B`)));
       assert.equal(path.basename(group!.companions[0]!.path), `mmproj-LFM3-${kind}-2B-Q8_0.gguf`);
     }
+  });
+
+  it("keeps two shard layouts with one stem as separate models and deletions", () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "llama-aio-shard-layouts-"));
+    dirs.push(root);
+    const two = [1, 2].map((i) => path.join(root, `Example-Q4-0000${i}-of-00002.gguf`));
+    const three = [1, 2, 3].map((i) => path.join(root, `Example-Q4-0000${i}-of-00003.gguf`));
+    for (const file of [...two, ...three]) {
+      writeSparseGguf(file, LANGUAGE_MIN);
+    }
+    invalidateModelLibraryCache();
+    const entries = listLocalModelEntries(configFor(root)).filter((e) => e.path.startsWith(root));
+    assert.equal(entries.length, 2, `expected two library rows, got ${entries.map((e) => e.path).join(", ")}`);
+    const byFirst = new Map(entries.map((e) => [e.path, e]));
+    assert.equal(byFirst.get(two[0]!)?.shardCount, 2);
+    assert.equal(byFirst.get(three[0]!)?.shardCount, 3);
+
+    const quants = buildLibraryGroups(entries, root).flatMap((g) => g.quants);
+    assert.deepEqual(quants.find((q) => q.path === two[0])?.shardPaths, two);
+    assert.deepEqual(quants.find((q) => q.path === three[0])?.shardPaths, three);
+    assert.notEqual(quants.find((q) => q.path === two[0])?.label, quants.find((q) => q.path === three[0])?.label);
+
+    const plan = removalPathsForQuant(two[0]!, root, []);
+    assert.deepEqual(plan.files, two.map((p) => fs.realpathSync(p)));
+    assert.deepEqual(listShardPaths(three[1]!), three);
   });
 
   it("lists every shard and drops hidden paths from a visible list", () => {

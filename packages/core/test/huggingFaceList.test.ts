@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
 import { describe, it } from "node:test";
 import {
   collapseSplitGgufFiles,
@@ -7,6 +10,8 @@ import {
   downloadPickerFiles,
   ggufHitsFromTree,
   languageGgufFiles,
+  listedGgufOwner,
+  listGgufFilesForReuse,
   parseNextLink,
   remoteShardPaths,
   splitGgufGroupKey,
@@ -93,7 +98,7 @@ describe("split GGUF picker collapse", () => {
   it("groups shards that share a stem and folder", () => {
     assert.equal(
       splitGgufGroupKey("UD-Q4_K_XL/Qwen3.8-Flash-Next-UD-Q4_K_XL-00002-of-00004.gguf"),
-      "UD-Q4_K_XL/qwen3.8-flash-next-ud-q4_k_xl"
+      "UD-Q4_K_XL/qwen3.8-flash-next-ud-q4_k_xl-of-00004"
     );
     assert.equal(splitGgufGroupKey("plain-Q4_K_M.gguf"), undefined);
   });
@@ -116,6 +121,28 @@ describe("split GGUF picker collapse", () => {
   it("labels the picker with shard count", () => {
     const [row] = collapseSplitGgufFiles(shards.slice(0, 4));
     assert.match(describeLanguageGgufFile(row!, shards), /4 shards/);
+  });
+
+  it("keeps two layouts of one stem as two rows", () => {
+    const rows = collapseSplitGgufFiles([
+      { path: "Example-Q4-00001-of-00002.gguf", size: 1, url: "" },
+      { path: "Example-Q4-00002-of-00002.gguf", size: 1, url: "" },
+      { path: "Example-Q4-00001-of-00003.gguf", size: 1, url: "" },
+      { path: "Example-Q4-00002-of-00003.gguf", size: 1, url: "" },
+      { path: "Example-Q4-00003-of-00003.gguf", size: 1, url: "" },
+    ]);
+    assert.deepEqual(rows.map((r) => [r.path, r.shardCount]), [
+      ["Example-Q4-00001-of-00002.gguf", 2],
+      ["Example-Q4-00001-of-00003.gguf", 3],
+    ]);
+  });
+
+  it("maps any shard to the picker row that owns it", () => {
+    const rows = languageGgufFiles(shards);
+    const owner = listedGgufOwner(rows, "UD-Q5_K_XL/Qwen3.8-Flash-Next-UD-Q5_K_XL-00002-of-00002.gguf");
+    assert.equal(owner?.path, "UD-Q5_K_XL/Qwen3.8-Flash-Next-UD-Q5_K_XL-00001-of-00002.gguf");
+    assert.equal(listedGgufOwner(rows, "UD-Q5_K_XL/Qwen3.8-Flash-Next-UD-Q5_K_XL-00002-of-00003.gguf"), undefined);
+    assert.equal(listedGgufOwner(rows, "missing.gguf"), undefined);
   });
 
   it("expands a picked shard into every remote part", () => {
@@ -170,5 +197,28 @@ describe("companion-only download picker", () => {
     const picker = downloadPickerFiles(onlyImatrix);
     assert.equal(picker.companionOnly, true);
     assert.deepEqual(picker.files, []);
+  });
+});
+
+describe("listGgufFilesForReuse", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "llama-aio-reuse-"));
+  const hf = (listing: () => Promise<never[]>) => ({
+    listGgufFiles: listing,
+    localDestFor: (modelId: string, filePath: string) => path.join(dir, modelId.replace("/", "__"), filePath),
+  });
+  const offline = () => Promise.reject(new Error("listing offline"));
+
+  it("returns the listing when it loads", async () => {
+    assert.deepEqual(await listGgufFilesForReuse(hf(async () => []), "o/r", "a.gguf"), []);
+  });
+
+  it("allows a fresh transfer when the listing fails and nothing is on disk", async () => {
+    assert.equal(await listGgufFilesForReuse(hf(offline), "o/r", "missing-00001-of-00002.gguf"), undefined);
+  });
+
+  it("refuses unverifiable reuse when any part is already on disk", async () => {
+    fs.mkdirSync(path.join(dir, "o__r"), { recursive: true });
+    fs.writeFileSync(path.join(dir, "o__r", "m-00002-of-00002.gguf"), "x");
+    await assert.rejects(listGgufFilesForReuse(hf(offline), "o/r", "m-00001-of-00002.gguf"), /cannot be verified.*listing offline|listing offline.*cannot be verified/s);
   });
 });

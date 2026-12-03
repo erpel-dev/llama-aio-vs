@@ -13,6 +13,7 @@
     "compile": "tsc -p tsconfig.json",
     "watch": "tsc -w -p tsconfig.json",
     "lint": "tsc --noEmit -p tsconfig.json",
+    "test": "tsc -p tsconfig.json && node --test \"test/*.test.mjs\"",
     "start": "node --experimental-ffi out/main.js"
   },
   "dependencies": {

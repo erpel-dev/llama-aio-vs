@@ -4,7 +4,7 @@ import * as path from "path";
 import type { ConfigAccessor } from "./config";
 import { getModelsDir } from "./paths";
 import { speculativeUsesDflash, speculativeUsesMtp } from "./types";
-import { isLoraAdapterGguf, isPleOnlyGguf } from "./ggufMetadata";
+import { isLoraAdapterGguf, isPleOnlyGguf, shardFileNames } from "./ggufMetadata";
 
 export interface LocalModelEntry {
   path: string;
@@ -94,6 +94,24 @@ export function preferMmprojPath(paths: string[]): string | undefined {
   return [...paths].sort((a, b) => score(a) - score(b) || a.localeCompare(b))[0];
 }
 
+/**
+ * A split projector is usable only through its first part, and only once every
+ * declared part sits beside it — an interrupted download leaves part 1 alone,
+ * and attaching that makes llama-server fail to load. Plain files always pass.
+ */
+function isUsableProjectorPart(filePath: string, siblingNames: ReadonlySet<string>): boolean {
+  const base = listingBaseName(filePath);
+  const parts = shardFileNames(base);
+  if (!parts) {
+    return true;
+  }
+  return parts[0]!.toLowerCase() === base.toLowerCase() && parts.every((part) => siblingNames.has(part.toLowerCase()));
+}
+
+function lowerNames(files: readonly string[]): Set<string> {
+  return new Set(files.map((file) => listingBaseName(file).toLowerCase()));
+}
+
 /** Prefer projectors explicitly named for the selected model over unrelated siblings. */
 function mmprojForModel(paths: string[], modelPath: string, repoScoped: boolean): string | undefined {
   const stem = (file: string, projector: boolean): string => {
@@ -133,8 +151,10 @@ export function findSiblingMmproj(modelPath: string): string | undefined {
     let names: string[];
     try { names = fs.readdirSync(dir); } catch { continue; }
     const found: string[] = [];
+    const present = lowerNames(names);
     for (const name of names) {
       if (!name.toLowerCase().endsWith(".gguf") || !isMmprojFileName(name)) continue;
+      if (!isUsableProjectorPart(name, present)) continue;
       const full = path.join(dir, name);
       try {
         const st = fs.statSync(full);
@@ -745,8 +765,11 @@ function shouldSkipLanguageFile(name: string, size: number, siblings: GgufListed
   return false;
 }
 
-function shouldSkipMmprojFile(name: string, size: number, _siblings: GgufListedFile[] = []): boolean {
+function shouldSkipMmprojFile(name: string, size: number, siblings: GgufListedFile[] = []): boolean {
   if (!name.toLowerCase().endsWith(".gguf") || !isMmprojFileName(name)) {
+    return true;
+  }
+  if (!isUsableProjectorPart(name, lowerNames(siblings.map((f) => f.path)))) {
     return true;
   }
   if (size < MIN_MMPROJ_BYTES) {
@@ -860,13 +883,9 @@ function walkGgufs(
 
 const SHARD_NAME_RE = /^(.*)-(\d{5})-of-(\d{5})\.gguf$/i;
 
-/**
- * Group key for a split GGUF on disk (`Foo-00002-of-00005.gguf` → dirname + stem).
- * Same idea as Hugging Face `splitGgufGroupKey`, but for OS paths.
- */
-export function localShardGroupKey(filePath: string): string | undefined {
-  const base = listingBaseName(filePath);
-  const m = SHARD_NAME_RE.exec(base);
+/** Stem and declared part count of a split GGUF name, or undefined. */
+function parseShardName(name: string): { stem: string; total: number } | undefined {
+  const m = SHARD_NAME_RE.exec(listingBaseName(name));
   if (!m) {
     return undefined;
   }
@@ -874,7 +893,21 @@ export function localShardGroupKey(filePath: string): string | undefined {
   if (!Number.isFinite(total) || total < 1 || total > 999) {
     return undefined;
   }
-  return path.join(path.dirname(filePath), m[1]!.toLowerCase());
+  return { stem: m[1]!.toLowerCase(), total };
+}
+
+/**
+ * Group key for a split GGUF on disk (`Foo-00002-of-00005.gguf` → dirname +
+ * stem + declared total). The total is part of the identity: a two-part and a
+ * three-part copy with the same stem are different models, not one five-part
+ * set. Same idea as Hugging Face `splitGgufGroupKey`, but for OS paths.
+ */
+export function localShardGroupKey(filePath: string): string | undefined {
+  const parsed = parseShardName(filePath);
+  if (!parsed) {
+    return undefined;
+  }
+  return path.join(path.dirname(filePath), `${parsed.stem}-of-${String(parsed.total).padStart(5, "0")}`);
 }
 
 /** Drop `-00001-of-00005` so a split set shows as one model name. */
@@ -1258,22 +1291,23 @@ export function withoutHiddenModels(
 
 /** Every shard file for a split GGUF, or just `filePath` when it is not split. */
 export function listShardPaths(filePath: string): string[] {
-  const key = localShardGroupKey(filePath);
-  if (!key) {
+  const wanted = parseShardName(filePath);
+  if (!wanted) {
     return [filePath];
   }
   const dir = path.dirname(filePath);
-  const stem = path.basename(key);
   let names: string[];
   try {
     names = fs.readdirSync(dir);
   } catch {
     return [filePath];
   }
+  // Match the declared total too: `X-00001-of-00002` and `X-00001-of-00003`
+  // are two different copies, and deleting one must not take the other.
   const shards = names
     .filter((name) => {
-      const match = SHARD_NAME_RE.exec(name);
-      return !!match && match[1]!.toLowerCase() === stem;
+      const parsed = parseShardName(name);
+      return !!parsed && parsed.stem === wanted.stem && parsed.total === wanted.total;
     })
     .sort()
     .map((name) => path.join(dir, name));
@@ -1404,8 +1438,12 @@ function buildLibraryGroupsFromInventory(
     const siblings = parents.flatMap((parent) =>
       (inventory.get(parent) || []).concat(inventory.get(path.join(parent, "MTP")) || [])
     );
-    const mmprojs = parents.map((parent) => ({ dir: parent,
-      files: (inventory.get(parent) || []).filter((f) => f.size >= MIN_MMPROJ_BYTES && isMmprojFileName(f.path)) }));
+    const mmprojs = parents.map((parent) => {
+      const files = inventory.get(parent) || [];
+      const present = lowerNames(files.map((f) => f.path));
+      return { dir: parent, files: files.filter((f) =>
+        f.size >= MIN_MMPROJ_BYTES && isMmprojFileName(f.path) && isUsableProjectorPart(f.path, present)) };
+    });
     const mtp = siblings.filter((f) => f.size >= MIN_MTP_BYTES && classifyGgufFile(f, siblings) === "mtp-sidecar");
     const shards = new Map<string, string[]>();
     for (const file of here) {
@@ -1452,6 +1490,15 @@ function buildLibraryGroupsFromInventory(
         owned: owned(entry.path) && shardPaths.every(owned),
       };
     });
+    // Two copies of one quant split differently (2 vs 3 parts) share a label;
+    // name the part count so the picker rows can be told apart.
+    const labelCounts = new Map<string, number>();
+    for (const quant of quants) labelCounts.set(quant.label, (labelCounts.get(quant.label) || 0) + 1);
+    for (const quant of quants) {
+      if ((labelCounts.get(quant.label) || 0) > 1 && quant.shardCount > 1) {
+        quant.label = `${quant.label} · ${quant.shardCount} parts`;
+      }
+    }
     const companions: LibraryCompanion[] = [];
     const indexed = directory(dir);
     const mmproj = indexed.mmprojs.map(({ dir: parent, files }) =>

@@ -18,9 +18,10 @@ export function perfTargetKey(store: SettingsStore, processManager: ProcessManag
 }
 
 /**
- * Point `perf` at the current target when one is serving. Switching between
- * this machine and a remote server always starts fresh, even while nothing
- * serves yet, so one side's numbers never show on the other.
+ * Point `perf` at the current target when one is serving. Switching to another
+ * server — this machine ↔ a remote, or one remote endpoint to another — always
+ * starts fresh, even while nothing serves yet, so one server's numbers never
+ * show on another.
  */
 export function syncPerfTarget(perf: PerfStats, store: SettingsStore, processManager: ProcessManager): void {
   const key = perfTargetKey(store, processManager);
@@ -28,9 +29,9 @@ export function syncPerfTarget(perf: PerfStats, store: SettingsStore, processMan
     perf.setTarget(key);
     return;
   }
-  const mode = store.isRemote() ? "remote" : "local";
+  const server = `${store.isRemote() ? "remote" : "local"}|${store.getEndpoint()}|`;
   const current = perf.getTarget();
-  if (current !== undefined && !current.startsWith(mode + "|")) {
-    perf.setTarget(`${mode}|${store.getEndpoint()}|`);
+  if (current !== undefined && !current.startsWith(server)) {
+    perf.setTarget(server);
   }
 }

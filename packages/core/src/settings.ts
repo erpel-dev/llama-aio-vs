@@ -356,10 +356,23 @@ export class SettingsStore {
     await this.updateServer({ mode: mode === "remote" && prev.remoteUrl ? "remote" : "local" });
   }
 
-  async setLastRemoteModelId(id: string): Promise<void> {
-    if (id && this.getServerPreferences().lastRemoteModelId !== id) {
-      await this.updateServer({ lastRemoteModelId: id });
+  /**
+   * Remember the model id a remote serves. Pass `forUrl` — the URL that was
+   * probed — so a probe that answers after the user switched endpoints cannot
+   * store A's id under B; the check runs inside the locked config update.
+   */
+  async setLastRemoteModelId(id: string, forUrl?: string): Promise<void> {
+    const saved = this.getServerPreferences();
+    if (!id || (saved.lastRemoteModelId === id && (forUrl === undefined || saved.remoteUrl === forUrl))) {
+      return;
     }
+    await this.config.updatePreferences((current) => {
+      const server = current.server;
+      if (forUrl !== undefined && server.remoteUrl !== forUrl) {
+        return {};
+      }
+      return server.lastRemoteModelId === id ? {} : { server: { ...server, lastRemoteModelId: id } };
+    });
   }
 
   isPlainHttpConfirmed(url: string): boolean {

@@ -48,6 +48,7 @@ import {
   hfSourceForPartial,
   withRecentExternalModels,
   listShardPaths,
+  splitGgufGroupKey,
   findSiblingMtpDraft,
   invalidateModelLibraryCache,
   isMtpSidecarFile,
@@ -1158,9 +1159,9 @@ export class SettingsViewProvider implements vscode.WebviewViewProvider {
   }
 
   private rememberRemoteModel(): void {
-    const id = this.processManager.remote.current()?.modelId;
-    if (id) {
-      void this.store.setLastRemoteModelId(id).catch(() => undefined);
+    const info = this.processManager.remote.current();
+    if (info?.modelId) {
+      void this.store.setLastRemoteModelId(info.modelId, info.url).catch(() => undefined);
     }
   }
 
@@ -2710,8 +2711,11 @@ export class SettingsViewProvider implements vscode.WebviewViewProvider {
 
   /**
    * Restart interrupted Hugging Face downloads; each resumes from its
-   * `.partial` bytes. Companion partials (mmproj / MTP) are skipped when their
-   * language model is resumed too, since that re-queues its companions.
+   * `.partial` bytes. Every interrupted file is resumed explicitly — a language
+   * download fetches only its *preferred* companion, which need not be the one
+   * that was interrupted. Identical jobs (that preferred companion, say) are
+   * merged by the download manager, which coalesces a second request for the
+   * same destination.
    */
   async resumePartialDownloads(): Promise<void> {
     const modelsDir = getModelsDir(this.store.getConfig());
@@ -2723,9 +2727,18 @@ export class SettingsViewProvider implements vscode.WebviewViewProvider {
       vscode.window.showInformationMessage("No interrupted Hugging Face downloads to resume.");
       return;
     }
-    const isCompanion = (file: string) => /mmproj|[-_.]mtp[-_.]|draft/i.test(path.basename(file));
-    const reposWithModel = new Set(sources.filter((s) => !isCompanion(s.filePath)).map((s) => s.modelId));
-    const todo = sources.filter((s) => !(isCompanion(s.filePath) && reposWithModel.has(s.modelId)));
+    // Any interrupted shard resumes its whole set (the download maps it to the
+    // owning row), so several partials of one split GGUF are one run. Only
+    // exact shard groups are merged here.
+    const seen = new Set<string>();
+    const todo = sources.filter((s) => {
+      const key = `${s.modelId}\0${splitGgufGroupKey(s.filePath) || s.filePath}`;
+      if (seen.has(key)) {
+        return false;
+      }
+      seen.add(key);
+      return true;
+    });
     const runs = todo.map((s) => this.runLibraryDownload(s.modelId, s.filePath));
     await this.pushState();
     await Promise.all(runs);

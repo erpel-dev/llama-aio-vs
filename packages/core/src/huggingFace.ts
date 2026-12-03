@@ -2,6 +2,7 @@
  * Hugging Face GGUF search + download (frontend-agnostic).
  * Progress uses the same ProgressReporter shape as LlamaInstaller.
  */
+import * as fs from "fs";
 import * as https from "https";
 import * as path from "path";
 import { downloadHttpFile, resolveRedirect, sendsTokenTo } from "./httpDownload";
@@ -146,6 +147,10 @@ export function collapseSplitGgufFiles(files: HfFileHit[]): HfFileHit[] {
   return [...singles, ...collapsed].sort((a, b) => a.path.localeCompare(b.path));
 }
 
+/**
+ * Identity of a split GGUF in a repo listing: directory, stem and declared
+ * total. `X-00001-of-00002` and `X-00001-of-00003` are two different models.
+ */
 export function splitGgufGroupKey(filePath: string): string | undefined {
   const base = listingBaseName(filePath);
   const names = shardFileNames(base);
@@ -153,8 +158,21 @@ export function splitGgufGroupKey(filePath: string): string | undefined {
     return undefined;
   }
   const dir = posixDirname(filePath);
-  const stem = /^(.*)-\d{5}-of-\d{5}\.gguf$/i.exec(base)?.[1] || base;
-  return `${dir}/${stem.toLowerCase()}`.replace(/^\//, "");
+  const m = /^(.*)-\d{5}-of-(\d{5})\.gguf$/i.exec(base);
+  const stem = m?.[1] || base;
+  return `${dir}/${stem.toLowerCase()}-of-${m?.[2] || names.length}`.replace(/^\//, "");
+}
+
+/**
+ * The picker row that owns `filePath`: the row itself, or — for any shard of
+ * a split GGUF, e.g. an interrupted `-00002-of-00002` — the collapsed row
+ * that stands for the whole set.
+ */
+export function listedGgufOwner(rows: HfFileHit[], filePath: string): HfFileHit | undefined {
+  return (
+    rows.find((f) => f.path === filePath) ||
+    rows.find((f) => remoteShardPaths(f.path).includes(filePath))
+  );
 }
 
 export function posixDirname(filePath: string): string {
@@ -563,6 +581,33 @@ export class HuggingFaceClient {
   /** Paths only — prefer listLocalModelEntries() for source labels. */
   listLocalModels(): string[] {
     return listLocalModelEntries(this.store.getConfig()).map((e) => e.path);
+  }
+}
+
+/**
+ * Repo listing for a download that may reuse a local copy. The listing's sizes
+ * and digests are the only proof that an existing file is complete, so when it
+ * cannot be fetched while any part of `filePath` is already on disk, this
+ * throws instead of letting the download accept that file unverified. With
+ * nothing on disk yet, a fresh transfer is safe and the result is undefined.
+ */
+export async function listGgufFilesForReuse(
+  hf: Pick<HuggingFaceClient, "listGgufFiles" | "localDestFor">,
+  modelId: string,
+  filePath: string
+): Promise<HfFileHit[] | undefined> {
+  try {
+    return await hf.listGgufFiles(modelId);
+  } catch (e) {
+    const onDisk = remoteShardPaths(filePath).some((part) => fs.existsSync(hf.localDestFor(modelId, part)));
+    if (!onDisk) {
+      return undefined;
+    }
+    const why = e instanceof Error ? e.message : String(e);
+    throw new Error(
+      `Could not check ${listingBaseName(filePath)} against Hugging Face (${why}), so the copy already on disk ` +
+        "cannot be verified. Check the connection and try again."
+    );
   }
 }
 
