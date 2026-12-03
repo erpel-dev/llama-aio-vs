@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
 import { describe, it } from "node:test";
 import {
   collapseSplitGgufFiles,
@@ -8,6 +11,7 @@ import {
   ggufHitsFromTree,
   languageGgufFiles,
   listedGgufOwner,
+  listGgufFilesForReuse,
   parseNextLink,
   remoteShardPaths,
   splitGgufGroupKey,
@@ -193,5 +197,28 @@ describe("companion-only download picker", () => {
     const picker = downloadPickerFiles(onlyImatrix);
     assert.equal(picker.companionOnly, true);
     assert.deepEqual(picker.files, []);
+  });
+});
+
+describe("listGgufFilesForReuse", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "llama-aio-reuse-"));
+  const hf = (listing: () => Promise<never[]>) => ({
+    listGgufFiles: listing,
+    localDestFor: (modelId: string, filePath: string) => path.join(dir, modelId.replace("/", "__"), filePath),
+  });
+  const offline = () => Promise.reject(new Error("listing offline"));
+
+  it("returns the listing when it loads", async () => {
+    assert.deepEqual(await listGgufFilesForReuse(hf(async () => []), "o/r", "a.gguf"), []);
+  });
+
+  it("allows a fresh transfer when the listing fails and nothing is on disk", async () => {
+    assert.equal(await listGgufFilesForReuse(hf(offline), "o/r", "missing-00001-of-00002.gguf"), undefined);
+  });
+
+  it("refuses unverifiable reuse when any part is already on disk", async () => {
+    fs.mkdirSync(path.join(dir, "o__r"), { recursive: true });
+    fs.writeFileSync(path.join(dir, "o__r", "m-00002-of-00002.gguf"), "x");
+    await assert.rejects(listGgufFilesForReuse(hf(offline), "o/r", "m-00001-of-00002.gguf"), /cannot be verified.*listing offline|listing offline.*cannot be verified/s);
   });
 });

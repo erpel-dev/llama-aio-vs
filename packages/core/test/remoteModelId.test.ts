@@ -100,6 +100,49 @@ describe("ProcessManager remote model id", () => {
     assert.equal(fresh.remoteModelId(), "fixture-model");
   });
 
+  it("does not store a stale probe's model id under the endpoint switched to meanwhile", async () => {
+    // Remote A answers /v1/models only once released; B is configured meanwhile.
+    let reached!: () => void;
+    const aReached = new Promise<void>((r) => (reached = r));
+    let release!: () => void;
+    const released = new Promise<void>((r) => (release = r));
+    const a = createServer((req, res) => {
+      const route = new URL(req.url || "/", "http://x").pathname;
+      if (route === "/health") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end('{"status":"ok"}');
+      } else if (route === "/v1/models") {
+        reached();
+        void released.then(() => {
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ object: "list", data: [{ id: "model-A", object: "model" }] }));
+        });
+      } else {
+        res.writeHead(404);
+        res.end();
+      }
+    });
+    await new Promise<void>((resolve) => a.listen(0, "127.0.0.1", resolve));
+    try {
+      const urlA = `http://127.0.0.1:${(a.address() as { port: number }).port}`;
+      const store = new SettingsStore(new ConfigFile());
+      await store.setRemoteServer(urlA);
+      const pm = new ProcessManager(store);
+      const probing = pm.refreshRemote(true);
+      await aReached;
+      await store.setRemoteServer(url);
+      release();
+      await probing;
+      assert.equal(store.getServerPreferences().remoteUrl, url);
+      assert.notEqual(store.getServerPreferences().lastRemoteModelId, "model-A", "A's id saved under B");
+      assert.notEqual(pm.remoteModelId(), "model-A");
+      await pm.refreshRemote(true);
+      assert.equal(pm.remoteModelId(), "fixture-model");
+    } finally {
+      a.close();
+    }
+  });
+
   it("names no model and does not probe in local mode", async () => {
     const store = new SettingsStore(new ConfigFile());
     await store.setServerMode("local");

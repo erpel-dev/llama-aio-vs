@@ -13,6 +13,7 @@ import {
   invalidateModelLibraryCache,
   isOwnedModelPath,
   listLocalModelEntries,
+  listMmprojEntries,
   listMtpDraftEntries,
   listPartialDownloads,
   listShardPaths,
@@ -208,6 +209,32 @@ describe("library groups and removal", () => {
     const nearby = path.join(quantDir, "mmproj-Q8_0.gguf");
     writeSparseGguf(nearby, 1024 * 1024);
     assert.equal(findSiblingMmproj(main), nearby, "prefer a nearby quant-specific projector");
+  });
+
+  it("offers a split projector only through part 1 and only once every part is on disk", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "llama-split-mmproj-"));
+    dirs.push(dir);
+    const repo = path.join(dir, "org__vision");
+    fs.mkdirSync(repo, { recursive: true });
+    const main = path.join(repo, "Vision-Q4_K_M.gguf");
+    const one = path.join(repo, "mmproj-f16-00001-of-00002.gguf");
+    const two = path.join(repo, "mmproj-f16-00002-of-00002.gguf");
+    writeSparseGguf(main);
+    writeSparseGguf(one, 1024 * 1024);
+    fs.writeFileSync(`${two}.partial`, "x");
+    const entries = [{ path: main, source: "Llama AIO", sizeBytes: LANGUAGE_MIN }];
+    assert.equal(findSiblingMmproj(main), undefined, "part 2 missing: no projector");
+    assert.deepEqual(buildLibraryGroups(entries, dir)[0]?.companions, []);
+    assert.deepEqual((await buildLibraryGroupsAsync(entries, dir))[0]?.companions, []);
+    invalidateModelLibraryCache();
+    assert.equal(listMmprojEntries(configFor(dir)).some((e) => e.path.startsWith(repo)), false);
+
+    fs.rmSync(`${two}.partial`);
+    writeSparseGguf(two, 1024 * 1024);
+    assert.equal(findSiblingMmproj(main), one, "complete: attach through part 1");
+    assert.deepEqual(buildLibraryGroups(entries, dir)[0]?.companions.map((c) => c.path), [one]);
+    invalidateModelLibraryCache();
+    assert.deepEqual(listMmprojEntries(configFor(dir)).filter((e) => e.path.startsWith(repo)).map((e) => e.path), [one]);
   });
 
   for (const count of [100, 300, 600]) {

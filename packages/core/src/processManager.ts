@@ -397,8 +397,10 @@ export class ProcessManager {
       return;
     }
     const info = await this.remote.refresh(force).catch(() => undefined);
-    if (info?.modelId && this.store.isRemote()) {
-      await this.store.setLastRemoteModelId(info.modelId).catch(() => undefined);
+    if (info?.modelId) {
+      // Scoped to the endpoint that answered: the configuration may have moved
+      // to another remote while this probe was in flight.
+      await this.store.setLastRemoteModelId(info.modelId, info.url).catch(() => undefined);
     }
   }
 
@@ -897,6 +899,8 @@ export class ProcessManager {
       fileLock = acquireLaunchLock("start");
       const status = await this.startInner(modelPath, report);
       await this.applyLoraScalesOrStop();
+      // Stop during the LoRA step has already stopped the server via its lock.
+      this.throwIfCancelled();
       return status;
     } catch (e) {
       if (this.launchChildPid) {
@@ -1175,6 +1179,9 @@ export class ProcessManager {
 
       if (await this.isHttpReady()) {
         const serverPids = await this.findPidsOnPort(port);
+        // Stop may have finished during the port lookup: never publish a
+        // ready lock (or report running) for a server it already killed.
+        this.throwIfCancelled();
         const pid = serverPids[0] || launcherPid;
         const finalLock: LockFile = {
           pid,
@@ -1510,6 +1517,8 @@ export class ProcessManager {
       // Keep boot active across inner start — don't nest beginBoot/endBoot via start().
       const status = await this.startInner(undefined, report);
       await this.applyLoraScalesOrStop();
+      // Stop during the LoRA step has already stopped the server via its lock.
+      this.throwIfCancelled();
       return status;
     } catch (e) {
       if (this.launchChildPid) {

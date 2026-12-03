@@ -37,6 +37,7 @@ import {
   licenseFromTags,
   listLocalModelEntries,
   invalidateModelLibraryCache,
+  listGgufFilesForReuse,
   STARTER_MODEL,
   streamChatCompletion,
   overthinkingLogitBias,
@@ -68,6 +69,7 @@ import {
 import type { AppServices } from "./services.js";
 import { theme } from "./theme.js";
 import { barCell, barParts, chartSubtitle, memToneFg } from "./memBars.js";
+import { createRemotePoller } from "./remotePoll.js";
 import {
   CPU_THREAD_MAX,
   LOAD_FIELD_DEFS,
@@ -2239,8 +2241,9 @@ export async function runApp(services: AppServices): Promise<void> {
 
   async function downloadStarter(): Promise<void> {
     await withBusy(`Downloading starter ${STARTER_MODEL.label}…`, async () => {
-      // Listing first: its sizes and digests decide whether a local copy is complete.
-      const files = await services.hf.listGgufFiles(STARTER_MODEL.repoId).catch(() => undefined);
+      // Listing first: its sizes and digests decide whether a local copy is
+      // complete. If it fails while a copy is on disk, say so rather than reuse it.
+      const files = await listGgufFilesForReuse(services.hf, STARTER_MODEL.repoId, STARTER_MODEL.filePath);
       const dest = await services.hf.downloadModelFile(
         STARTER_MODEL.repoId,
         STARTER_MODEL.filePath,
@@ -2971,23 +2974,22 @@ export async function runApp(services: AppServices): Promise<void> {
     }
   });
 
-  // Remote mode: nothing else probes the remote server here, and Home reads
-  // its state. Local mode needs no probe.
-  const repaintRemote = () => {
-    if (!services.store.isRemote()) {
-      return;
-    }
-    void services.processManager.refreshRemote().then(() => {
+  // Remote mode: probe and repaint each tick. Stopped on quit, so a probe still
+  // in flight cannot repaint a destroyed renderer.
+  const remotePoller = createRemotePoller({
+    isRemote: () => services.store.isRemote(),
+    refresh: () => services.processManager.refreshRemote(),
+    repaint: () => {
       refreshStatus();
       renderer.requestRender();
-    });
-  };
+    },
+  });
   const timer = setInterval(() => {
     refreshStatus();
     renderer.requestRender();
-    repaintRemote();
+    remotePoller.poll();
   }, 2000);
-  repaintRemote();
+  remotePoller.poll();
 
   let quitting = false;
   let settled = false;
@@ -3007,6 +3009,7 @@ export async function runApp(services: AppServices): Promise<void> {
       return;
     }
     quitting = true;
+    remotePoller.stop();
     void (async () => {
       try {
         await flushPendingLoadPatch();
@@ -3023,6 +3026,7 @@ export async function runApp(services: AppServices): Promise<void> {
 
   renderer.on("destroy", () => {
     clearInterval(timer);
+    remotePoller.stop();
     chatAbort?.abort();
     if (quitting) {
       return;

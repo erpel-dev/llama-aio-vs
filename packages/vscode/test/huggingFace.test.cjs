@@ -10,6 +10,11 @@ const os = require("node:os");
 const http = require("node:http");
 const { createHash } = require("node:crypto");
 
+// Real SettingsStore instances below keep their config under a temp home.
+const home = fs.mkdtempSync(path.join(os.tmpdir(), "llama-aio-hf-home-"));
+process.env.HOME = home;
+process.env.USERPROFILE = home;
+
 const warnings = [];
 const origResolve = Module._resolveFilename;
 Module._resolveFilename = function (request, ...rest) {
@@ -45,6 +50,18 @@ const { downloadGgufSelection, downloadStarterModel } = require(path.join(out, "
 const { SettingsViewProvider } = require(path.join(out, "settingsView.js"));
 
 const sha = (s) => createHash("sha256").update(s).digest("hex");
+
+/** Header-only GGUF v3 naming a llama model; all bytes are ASCII, so it travels as a string. */
+function miniGgufText() {
+  const u32 = (n) => { const b = Buffer.alloc(4); b.writeUInt32LE(n); return b; };
+  const u64 = (n) => { const b = Buffer.alloc(8); b.writeBigUInt64LE(BigInt(n)); return b; };
+  const str = (v) => Buffer.concat([u64(Buffer.byteLength(v)), Buffer.from(v)]);
+  return Buffer.concat([
+    u32(0x46554747), u32(3), u64(0), u64(1),
+    str("general.architecture"), u32(8), str("llama"),
+    Buffer.alloc(64),
+  ]).toString("latin1");
+}
 
 /** Serves `files` (repo path → body) with Range support and records every GET. */
 let server;
@@ -170,6 +187,61 @@ describe("Resume of an interrupted split GGUF", () => {
   });
 });
 
+describe("Resume of an interrupted companion", () => {
+  it("resumes the interrupted projector even when the language model prefers another", async () => {
+    const modelId = "fixture/vision";
+    files = {
+      "Vision-Q4_K_M.gguf": "language-model-body",
+      "mmproj-Vision-Q4_0.gguf": "q4-projector-body",
+      "mmproj-Vision-F16.gguf": "f16-projector-body",
+    };
+    const listing = listingFor(modelId, Object.keys(files));
+    const repoDir = path.join(modelsDir, "fixture__vision");
+    fs.mkdirSync(repoDir, { recursive: true });
+    fs.writeFileSync(path.join(repoDir, "Vision-Q4_K_M.gguf.partial"), "lang");
+    fs.writeFileSync(path.join(repoDir, "mmproj-Vision-Q4_0.gguf.partial"), "q4-p");
+
+    const provider = Object.create(SettingsViewProvider.prototype);
+    provider.store = store;
+    provider.hf = () => hfFor(modelId, listing);
+    provider.modelActions = { selectModel: async (dest) => { selected.push(dest); } };
+    provider.pushState = async () => undefined;
+    await provider.resumePartialDownloads();
+
+    assert.deepEqual(warnings, []);
+    for (const name of Object.keys(files)) {
+      assert.equal(fs.readFileSync(path.join(repoDir, name), "utf8"), files[name], name);
+      assert.equal(fs.existsSync(path.join(repoDir, `${name}.partial`)), false, `${name}.partial left behind`);
+    }
+    const ranges = Object.fromEntries(requests.map((r) => [r.path, r.range]));
+    assert.equal(ranges["mmproj-Vision-Q4_0.gguf"], "bytes=4-", "Q4 projector resumed from its offset");
+    assert.equal(ranges["Vision-Q4_K_M.gguf"], "bytes=4-");
+    assert.equal(requests.filter((r) => r.path === "mmproj-Vision-F16.gguf").length, 1, "preferred projector fetched once");
+    assert.deepEqual(selected, [path.join(repoDir, "Vision-Q4_K_M.gguf")]);
+  });
+
+  it("merges a resumed companion with the same file queued by its language model", async () => {
+    const modelId = "fixture/vision";
+    files = { "Vision-Q4_K_M.gguf": "language-model-body", "mmproj-Vision-F16.gguf": "f16-projector-body" };
+    const listing = listingFor(modelId, Object.keys(files));
+    const repoDir = path.join(modelsDir, "fixture__vision");
+    fs.mkdirSync(repoDir, { recursive: true });
+    fs.writeFileSync(path.join(repoDir, "Vision-Q4_K_M.gguf.partial"), "lang");
+    fs.writeFileSync(path.join(repoDir, "mmproj-Vision-F16.gguf.partial"), "f16-");
+
+    const provider = Object.create(SettingsViewProvider.prototype);
+    provider.store = store;
+    provider.hf = () => hfFor(modelId, listing);
+    provider.modelActions = { selectModel: async (dest) => { selected.push(dest); } };
+    provider.pushState = async () => undefined;
+    await provider.resumePartialDownloads();
+
+    assert.deepEqual(warnings, []);
+    assert.equal(requests.filter((r) => r.path === "mmproj-Vision-F16.gguf").length, 1, "one transfer for one file");
+    assert.equal(fs.readFileSync(path.join(repoDir, "mmproj-Vision-F16.gguf"), "utf8"), files["mmproj-Vision-F16.gguf"]);
+  });
+});
+
 describe("Split vision projectors", () => {
   it("downloads every part of a companion-only split mmproj before attaching it", async () => {
     const modelId = "fixture/projector";
@@ -211,6 +283,29 @@ describe("Split vision projectors", () => {
       assert.equal(fs.readFileSync(path.join(repoDir, name), "utf8"), files[name]);
     }
   });
+
+  it("keeps an incomplete automatic projector out of model selection", async () => {
+    const modelId = "fixture/vision";
+    const projector = "x".repeat(1024 * 1024);
+    files = {
+      "Vision-Q4_K_M.gguf": miniGgufText(),
+      "mmproj-f16-00001-of-00002.gguf": projector,
+      "mmproj-f16-00002-of-00002.gguf": projector,
+    };
+    const listing = listingFor(modelId, Object.keys(files));
+    delete files["mmproj-f16-00002-of-00002.gguf"];
+    const dest = await downloadGgufSelection(hfFor(modelId, listing), store, modelId, "Vision-Q4_K_M.gguf");
+    const repoDir = path.join(modelsDir, "fixture__vision");
+    assert.equal(dest, path.join(repoDir, "Vision-Q4_K_M.gguf"));
+    assert.equal(fs.statSync(path.join(repoDir, "mmproj-f16-00001-of-00002.gguf")).size, projector.length);
+    assert.equal(fs.existsSync(path.join(repoDir, "mmproj-f16-00002-of-00002.gguf")), false);
+    assert.match(warnings.join("\n"), /companion file failed/);
+
+    const real = new core.SettingsStore(new core.ConfigFile());
+    const state = await real.applySelectedModel(dest, { attachMmproj: true, recommendDefaults: false });
+    assert.equal(state.selectedModelPath, dest);
+    assert.equal(state.loadSettings.mmprojPath || "", "", "half a split projector must not be attached");
+  });
 });
 
 describe("Starter model", () => {
@@ -228,5 +323,27 @@ describe("Starter model", () => {
     assert.equal(requests.filter((r) => r.path === filePath).length, 1);
     assert.equal(fs.readFileSync(dest, "utf8"), files[filePath]);
     assert.deepEqual(selected, [dest]);
+  });
+
+  it("refuses to reuse a local copy it cannot verify when the listing fails", async () => {
+    const { repoId, filePath } = core.STARTER_MODEL;
+    files = { [filePath]: "seventeen bytes!!" };
+    const hf = { ...hfFor(repoId, []), listGgufFiles: async () => { throw new Error("listing offline"); } };
+    const dest = hf.localDestFor(repoId, filePath);
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    fs.writeFileSync(dest, "x");
+    await assert.rejects(downloadStarterModel(hf, store), /cannot be verified.*|listing offline/s);
+    assert.deepEqual(requests, [], "no transfer started");
+    assert.deepEqual(selected, [], "nothing selected");
+    assert.equal(fs.readFileSync(dest, "utf8"), "x", "existing file left alone");
+  });
+
+  it("still downloads a fresh starter when the listing fails and nothing is on disk", async () => {
+    const { repoId, filePath } = core.STARTER_MODEL;
+    files = { [filePath]: "seventeen bytes!!" };
+    const hf = { ...hfFor(repoId, []), listGgufFiles: async () => { throw new Error("listing offline"); } };
+    const got = await downloadStarterModel(hf, store);
+    assert.equal(fs.readFileSync(got, "utf8"), files[filePath]);
+    assert.deepEqual(selected, [got]);
   });
 });

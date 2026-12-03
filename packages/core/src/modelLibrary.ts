@@ -4,7 +4,7 @@ import * as path from "path";
 import type { ConfigAccessor } from "./config";
 import { getModelsDir } from "./paths";
 import { speculativeUsesDflash, speculativeUsesMtp } from "./types";
-import { isLoraAdapterGguf, isPleOnlyGguf } from "./ggufMetadata";
+import { isLoraAdapterGguf, isPleOnlyGguf, shardFileNames } from "./ggufMetadata";
 
 export interface LocalModelEntry {
   path: string;
@@ -94,6 +94,24 @@ export function preferMmprojPath(paths: string[]): string | undefined {
   return [...paths].sort((a, b) => score(a) - score(b) || a.localeCompare(b))[0];
 }
 
+/**
+ * A split projector is usable only through its first part, and only once every
+ * declared part sits beside it — an interrupted download leaves part 1 alone,
+ * and attaching that makes llama-server fail to load. Plain files always pass.
+ */
+function isUsableProjectorPart(filePath: string, siblingNames: ReadonlySet<string>): boolean {
+  const base = listingBaseName(filePath);
+  const parts = shardFileNames(base);
+  if (!parts) {
+    return true;
+  }
+  return parts[0]!.toLowerCase() === base.toLowerCase() && parts.every((part) => siblingNames.has(part.toLowerCase()));
+}
+
+function lowerNames(files: readonly string[]): Set<string> {
+  return new Set(files.map((file) => listingBaseName(file).toLowerCase()));
+}
+
 /** Prefer projectors explicitly named for the selected model over unrelated siblings. */
 function mmprojForModel(paths: string[], modelPath: string, repoScoped: boolean): string | undefined {
   const stem = (file: string, projector: boolean): string => {
@@ -133,8 +151,10 @@ export function findSiblingMmproj(modelPath: string): string | undefined {
     let names: string[];
     try { names = fs.readdirSync(dir); } catch { continue; }
     const found: string[] = [];
+    const present = lowerNames(names);
     for (const name of names) {
       if (!name.toLowerCase().endsWith(".gguf") || !isMmprojFileName(name)) continue;
+      if (!isUsableProjectorPart(name, present)) continue;
       const full = path.join(dir, name);
       try {
         const st = fs.statSync(full);
@@ -745,8 +765,11 @@ function shouldSkipLanguageFile(name: string, size: number, siblings: GgufListed
   return false;
 }
 
-function shouldSkipMmprojFile(name: string, size: number, _siblings: GgufListedFile[] = []): boolean {
+function shouldSkipMmprojFile(name: string, size: number, siblings: GgufListedFile[] = []): boolean {
   if (!name.toLowerCase().endsWith(".gguf") || !isMmprojFileName(name)) {
+    return true;
+  }
+  if (!isUsableProjectorPart(name, lowerNames(siblings.map((f) => f.path)))) {
     return true;
   }
   if (size < MIN_MMPROJ_BYTES) {
@@ -1415,8 +1438,12 @@ function buildLibraryGroupsFromInventory(
     const siblings = parents.flatMap((parent) =>
       (inventory.get(parent) || []).concat(inventory.get(path.join(parent, "MTP")) || [])
     );
-    const mmprojs = parents.map((parent) => ({ dir: parent,
-      files: (inventory.get(parent) || []).filter((f) => f.size >= MIN_MMPROJ_BYTES && isMmprojFileName(f.path)) }));
+    const mmprojs = parents.map((parent) => {
+      const files = inventory.get(parent) || [];
+      const present = lowerNames(files.map((f) => f.path));
+      return { dir: parent, files: files.filter((f) =>
+        f.size >= MIN_MMPROJ_BYTES && isMmprojFileName(f.path) && isUsableProjectorPart(f.path, present)) };
+    });
     const mtp = siblings.filter((f) => f.size >= MIN_MTP_BYTES && classifyGgufFile(f, siblings) === "mtp-sidecar");
     const shards = new Map<string, string[]>();
     for (const file of here) {

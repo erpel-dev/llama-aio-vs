@@ -129,6 +129,65 @@ describe("ProcessManager stop during start", { skip: process.platform === "win32
     }
   });
 
+  it("does not publish a ready lock when Stop finishes during the post-ready port lookup", async () => {
+    // Readiness succeeds, then the pid lookup is held while Stop runs to the end.
+    const original = childProcess.spawn;
+    const internals = pm as unknown as {
+      isHttpReady: (endpoint?: string) => Promise<boolean>;
+      findPidsOnPort: (port: number) => Promise<number[]>;
+    };
+    const ownReady = Object.getOwnPropertyDescriptor(internals, "isHttpReady");
+    const ownFind = Object.getOwnPropertyDescriptor(internals, "findPidsOnPort");
+    const realReady = internals.isHttpReady.bind(pm);
+    const realFind = internals.findPidsOnPort.bind(pm);
+    let childPid: number | undefined;
+    let lookupStarted!: () => void;
+    const lookupHeld = new Promise<void>((r) => (lookupStarted = r));
+    let releaseLookup!: (pids: number[]) => void;
+    let held = false;
+    (childProcess as { spawn: unknown }).spawn = (...args: Parameters<typeof original>) => {
+      const child = original(...args);
+      if ((args[2] as { detached?: boolean } | undefined)?.detached) {
+        childPid = child.pid;
+      }
+      return child;
+    };
+    internals.isHttpReady = (endpoint?: string) => (childPid ? Promise.resolve(true) : realReady(endpoint));
+    internals.findPidsOnPort = (port: number) => {
+      if (childPid && !held) {
+        held = true;
+        lookupStarted();
+        return new Promise<number[]>((r) => (releaseLookup = r));
+      }
+      return realFind(port);
+    };
+    try {
+      const outcome = pm.start().then(
+        (status) => status,
+        (e: unknown) => e
+      );
+      await lookupHeld;
+      await pm.stop(true);
+      assert.equal(fs.existsSync(getLockPath()), false, "Stop cleared the lock");
+      releaseLookup([]);
+      const result = await outcome;
+      assert.ok(result instanceof LaunchCancelledError, `expected cancel, got ${JSON.stringify(result)}`);
+      assert.equal(fs.existsSync(getLockPath()), false, "cancelled start recreated server.lock.json");
+      assert.ok(childPid);
+      assert.equal(isPidAlive(childPid), false);
+      assert.equal(pm.getStatus().starting, false);
+    } finally {
+      (childProcess as { spawn: unknown }).spawn = original;
+      for (const [key, own] of [["isHttpReady", ownReady], ["findPidsOnPort", ownFind]] as const) {
+        if (own) Object.defineProperty(internals, key, own);
+        else delete (internals as Record<string, unknown>)[key];
+      }
+      if (childPid && isPidAlive(childPid)) {
+        process.kill(childPid, "SIGKILL");
+      }
+    }
+  });
+
   it("a later start is not affected by the earlier cancel", async () => {
     fs.rmSync(pidFile, { force: true });
     const starting = pm.start().catch((e: unknown) => e);

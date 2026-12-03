@@ -1086,7 +1086,7 @@ export function activate(context: vscode.ExtensionContext): void {
       }
       if (info.modelId && info.modelId !== seenRemoteModel) {
         seenRemoteModel = info.modelId;
-        void store.setLastRemoteModelId(info.modelId);
+        void store.setLastRemoteModelId(info.modelId, info.url);
       }
       const key = remoteModelInfoKey(info);
       if (key !== announcedRemoteKey) {

@@ -2,6 +2,7 @@
  * Hugging Face GGUF search + download (frontend-agnostic).
  * Progress uses the same ProgressReporter shape as LlamaInstaller.
  */
+import * as fs from "fs";
 import * as https from "https";
 import * as path from "path";
 import { downloadHttpFile, resolveRedirect, sendsTokenTo } from "./httpDownload";
@@ -580,6 +581,33 @@ export class HuggingFaceClient {
   /** Paths only — prefer listLocalModelEntries() for source labels. */
   listLocalModels(): string[] {
     return listLocalModelEntries(this.store.getConfig()).map((e) => e.path);
+  }
+}
+
+/**
+ * Repo listing for a download that may reuse a local copy. The listing's sizes
+ * and digests are the only proof that an existing file is complete, so when it
+ * cannot be fetched while any part of `filePath` is already on disk, this
+ * throws instead of letting the download accept that file unverified. With
+ * nothing on disk yet, a fresh transfer is safe and the result is undefined.
+ */
+export async function listGgufFilesForReuse(
+  hf: Pick<HuggingFaceClient, "listGgufFiles" | "localDestFor">,
+  modelId: string,
+  filePath: string
+): Promise<HfFileHit[] | undefined> {
+  try {
+    return await hf.listGgufFiles(modelId);
+  } catch (e) {
+    const onDisk = remoteShardPaths(filePath).some((part) => fs.existsSync(hf.localDestFor(modelId, part)));
+    if (!onDisk) {
+      return undefined;
+    }
+    const why = e instanceof Error ? e.message : String(e);
+    throw new Error(
+      `Could not check ${listingBaseName(filePath)} against Hugging Face (${why}), so the copy already on disk ` +
+        "cannot be verified. Check the connection and try again."
+    );
   }
 }
 

@@ -10,6 +10,7 @@ import {
   huggingfaceModelPage,
   huggingfaceUrl,
   listedGgufOwner,
+  listGgufFilesForReuse,
   listingBaseName,
   preferredMmprojFile,
   preferredMtpDraftFile,
@@ -84,8 +85,9 @@ async function enqueueModelAndCompanions(
   files?: HfFileHit[]
 ): Promise<string> {
   // Fetch the listing before queueing anything: its sizes and digests are what
-  // stop a truncated or stale local file from being accepted as complete.
-  const listing = files ?? (await hf.listGgufFiles(modelId).catch(() => undefined));
+  // stop a truncated or stale local file from being accepted as complete. If
+  // it fails while a copy is on disk, say so rather than reuse it unchecked.
+  const listing = files ?? (await listGgufFilesForReuse(hf, modelId, languagePath));
   const model = enqueueHfParts(hf, store, modelId, languagePath, listing);
   const extras: ReturnType<typeof enqueueHfParts>[] = [];
   const mm = listing ? preferredMmprojFile(listing) : undefined;
