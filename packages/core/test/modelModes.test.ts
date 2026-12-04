@@ -11,6 +11,7 @@ import {
   quickestModeName,
   resolveModeParams,
   resolveModelModes,
+  explainRemoteModelModes,
   resolveRemoteModelModes,
   resolveServerModelModes,
 } from "../src/modelModes";
@@ -230,6 +231,23 @@ describe("resolveModelModes", () => {
     assert.equal(resolveRemoteModelModes({ modelAlias: "qwen4exp", modelPath: "/models/opaque.gguf" })?.familyLabel,
       "Qwen3.8 Flash-Next");
     assert.equal(resolveRemoteModelModes({ modelAlias: "qwen4exp" })?.familyLabel, "Qwen3.8 Flash-Next");
+    // llama-server --alias qwen4exp,unsloth/Qwen4-35B-A3B-GGUF with no usable path or label.
+    const served = { modelId: "qwen4exp", modelAlias: "qwen4exp", modelAliases: ["qwen4exp", "unsloth/Qwen4-35B-A3B-GGUF"] };
+    assert.equal(resolveRemoteModelModes(served)?.familyLabel, "Qwen4 35B-A3B");
+    const servedNoThink = resolveRemoteModelModes(served)!.modes["No Think"].chat_template_kwargs;
+    assert.equal(servedNoThink?.reasoning_effort, "off");
+    // Order of the advertised list does not matter.
+    assert.equal(resolveRemoteModelModes({ ...served, modelAliases: ["unsloth/Qwen4-35B-A3B-GGUF", "qwen4exp"] })?.familyLabel,
+      "Qwen4 35B-A3B");
+    // Only bare tags advertised: still the architecture fallback.
+    assert.equal(resolveRemoteModelModes({ modelId: "qwen4exp", modelAliases: ["qwen4exp", "qwen4_exp"] })?.familyLabel,
+      "Qwen3.8 Flash-Next");
+    assert.equal(resolveRemoteModelModes({ modelId: "local", modelAliases: ["qwen4exp"] })?.familyLabel, "Qwen3.8 Flash-Next");
+    // Contradicting specific aliases stay unverified rather than falling back to the bare tag.
+    const mixed = explainRemoteModelModes({ modelId: "qwen4exp",
+      modelAliases: ["Qwen4-35B-A3B", "Qwen3.8-Flash-Next"] });
+    assert.equal(mixed.profile, undefined);
+    assert.equal(mixed.via, "unverified");
     // A descriptive alias keeps its precedence over the path.
     assert.equal(resolveRemoteModelModes({ modelAlias: "Qwen3.8-Flash-Next", modelPath: "/models/Qwen4-35B-A3B-Q4_K_M.gguf" })?.familyLabel,
       "Qwen3.8 Flash-Next");

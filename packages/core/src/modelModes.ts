@@ -743,22 +743,34 @@ export function explainRemoteModelModes(
   // Canonical Base/draft identities take precedence over generic chat aliases.
   const excluded = fields.find(([, identity]) => identity && profileVariantExcluded(haystack(undefined, identity)));
   if (excluded) return { via: "excluded", identityField: excluded[0], identity: excluded[1] };
-  // A bare architecture tag (e.g. alias `qwen4exp`) is shared by several
-  // checkpoints; consult it only after the specific identities.
-  const ordered = [...fields.filter(([, id]) => !isBareArchitectureIdentity(id)),
-    ...fields.filter(([, id]) => isBareArchitectureIdentity(id))];
-  for (const [field, identity] of ordered) {
+  // A bare architecture tag (e.g. `qwen4exp`) is shared by several checkpoints.
+  // Order: specific fields, specific advertised aliases, then any bare tag.
+  for (const [field, identity] of fields) {
+    if (isBareArchitectureIdentity(identity)) continue;
     const match = explainModelModes(undefined, identity);
     if (match.profile) return { ...match, identityField: field, identity };
   }
-  const aliases = (info.modelAliases ?? []).map(alias => ({ alias, profile: resolveModelModes(undefined, alias) }))
+  const aliasList = info.modelAliases ?? [];
+  const aliases = aliasList.filter(alias => !isBareArchitectureIdentity(alias))
+    .map(alias => ({ alias, profile: resolveModelModes(undefined, alias) }))
     .filter((hit): hit is { alias: string; profile: ModelModeSet } => !!hit.profile);
   // An arbitrary alias list may name different families. Leave sampling free
   // if it contradicts itself instead of choosing whichever alias appeared first.
-  if (aliases.length && aliases.every(hit => hit.profile.familyLabel === aliases[0].profile.familyLabel)) {
-    return { profile: aliases[0].profile, via: "name", identityField: "aliases", identity: aliases[0].alias };
+  if (aliases.length) {
+    if (aliases.every(hit => hit.profile.familyLabel === aliases[0].profile.familyLabel)) {
+      return { profile: aliases[0].profile, via: "name", identityField: "aliases", identity: aliases[0].alias };
+    }
+    return { via: "unverified", identity: info.modelId || info.modelAlias || info.modelName };
   }
-  return { via: aliases.length ? "unverified" : "generic", identity: info.modelId || info.modelAlias || info.modelName };
+  const bare: Array<readonly [ProfileMatch["identityField"], string | undefined]> = [
+    ...fields.filter(([, id]) => isBareArchitectureIdentity(id)),
+    ...aliasList.filter(isBareArchitectureIdentity).map(alias => ["aliases", alias] as const),
+  ];
+  for (const [field, identity] of bare) {
+    const match = explainModelModes(undefined, identity);
+    if (match.profile) return { ...match, identityField: field, identity };
+  }
+  return { via: "generic", identity: info.modelId || info.modelAlias || info.modelName };
 }
 
 // Copilot CLI filters reasoningEffort against its standard effort values. Keep
