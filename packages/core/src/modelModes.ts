@@ -8,7 +8,8 @@
  * Qwen3.8 dense: reasoning_effort (xhigh | medium | low) inside chat_template_kwargs.
  * Qwen3.8-Flash-Next (qwen4exp): same effort ladder; llama.cpp injects it via
  * chat_template_kwargs (not a top-level body field — that is vLLM-only).
- * Qwen4-35B-A3B (also qwen4exp): reasoning_effort xhigh | high | low; off = No Think.
+ * Qwen4-35B-A3B (also qwen4exp): reasoning_effort xhigh | high | low; No Think
+ * sends enable_thinking=false with reasoning_effort=off.
  * Muse Glimmer: reasoning_strength (low | medium | high | xhigh); thinking cannot be off.
  * Gemma 4: enable_thinking on/off (template injects <|think|>); official top_k is 64.
  */
@@ -56,8 +57,10 @@ export function serverReasoningLevels(caps?: ChatTemplateCaps): string[] {
 export function resolveServerModelModes(profile: ModelModeSet | undefined, caps?: ChatTemplateCaps): ModelModeSet | undefined {
   const levels = serverReasoningLevels(caps);
   if (!levels.length) return profile;
+  // `off` (an explicit No Think) is not a reasoning level; servers never list it.
+  const isOff = (params: ModelModeParams) => params.chat_template_kwargs?.reasoning_effort === "off";
   const effortEntries = Object.entries(profile?.modes ?? {}).filter(([, params]) =>
-    typeof params.chat_template_kwargs?.reasoning_effort === "string");
+    typeof params.chat_template_kwargs?.reasoning_effort === "string" && !isOff(params));
   // Numeric budgets and reasoning_strength use different controls than this probe.
   if (Object.values(profile?.modes ?? {}).some(params =>
     typeof params.chat_template_kwargs?.reasoning_effort === "number" ||
@@ -70,7 +73,7 @@ export function resolveServerModelModes(profile: ModelModeSet | undefined, caps?
       // ladder (e.g. a renamed Qwen3.8 GGUF whose architecture is qwen35).
       if (!effortEntries.length && name !== "No Think") continue;
       const effort = params.chat_template_kwargs?.reasoning_effort;
-      if (typeof effort !== "string" || levels.includes(effort)) modes[name] = params;
+      if (typeof effort !== "string" || isOff(params) || levels.includes(effort)) modes[name] = params;
       else if (name === profile.defaultMode && effort === "max") {
         // The server probe omits levels identical to the template's unknown-value
         // fallback (e.g. GLM Max). Retain its verified recipe, including an
@@ -491,11 +494,16 @@ const LFM3_AUDIO_MODES: ModelModeSet = {
 // Qwen4-35B-A3B reuses the qwen4exp GGUF architecture, but its template accepts
 // only xhigh | high | low | off (Flash-Next's Medium raises) and defaults to High.
 // Model card: thinking 1/.95/20; non-thinking .7/.8/20, presence 1.5. The
-// template preserves earlier thinking by default.
+// template preserves earlier thinking by default. No Think states `off`
+// explicitly: llama-server merges a `--reasoning-effort` default into the
+// request kwargs, and the template rejects enable_thinking=false with any
+// other effort.
 const QWEN4_MODES = effortModes("Qwen4 35B-A3B", ["xhigh", "high", "low"], "high",
   QWEN_THINK_SAMPLING, { enable_thinking: true, preserve_thinking: true });
 QWEN4_MODES.preserveReasoning = true;
-QWEN4_MODES.modes["No Think"] = QWEN_NO_THINK;
+QWEN4_MODES.modes["No Think"] = {
+  ...QWEN_NO_THINK, chat_template_kwargs: { enable_thinking: false, reasoning_effort: "off" },
+};
 const BONSAI2_MODES = effortModes("Ternary Bonsai 2 27B", ["xhigh", "medium"], "xhigh",
   { ...QWEN_THINK_SAMPLING, min_p: 0.05 }, { enable_thinking: true });
 BONSAI2_MODES.modes["No Think"] = QWEN_NO_THINK;
@@ -715,6 +723,11 @@ export function explainLocalModelModes(
   return explainModelModes(caps, modelId);
 }
 
+/** GGUF architecture names that the name matchers also accept as a family identity. */
+function isBareArchitectureIdentity(identity?: string): boolean {
+  return !!identity && /^(?:qwen4-?exp|muse-glimmer|gemma4(?:-unified)?)$/.test(haystack(undefined, identity).trim());
+}
+
 /** Shared by remote chat and the sidebar; never consult local model settings. */
 export function resolveRemoteModelModes(
   info: Pick<RemoteServerInfo, "modelAlias" | "modelPath" | "modelName" | "modelId" | "modelAliases"> | undefined
@@ -730,7 +743,11 @@ export function explainRemoteModelModes(
   // Canonical Base/draft identities take precedence over generic chat aliases.
   const excluded = fields.find(([, identity]) => identity && profileVariantExcluded(haystack(undefined, identity)));
   if (excluded) return { via: "excluded", identityField: excluded[0], identity: excluded[1] };
-  for (const [field, identity] of fields) {
+  // A bare architecture tag (e.g. alias `qwen4exp`) is shared by several
+  // checkpoints; consult it only after the specific identities.
+  const ordered = [...fields.filter(([, id]) => !isBareArchitectureIdentity(id)),
+    ...fields.filter(([, id]) => isBareArchitectureIdentity(id))];
+  for (const [field, identity] of ordered) {
     const match = explainModelModes(undefined, identity);
     if (match.profile) return { ...match, identityField: field, identity };
   }

@@ -11,6 +11,8 @@ import {
   quickestModeName,
   resolveModeParams,
   resolveModelModes,
+  resolveRemoteModelModes,
+  resolveServerModelModes,
 } from "../src/modelModes";
 
 describe("Copilot CLI reasoning compatibility", () => {
@@ -197,8 +199,14 @@ describe("resolveModelModes", () => {
       assert.equal(set.modes[mode].top_k, 20);
       assert.equal(set.modes[mode].presence_penalty, 0.0);
     }
-    // enable_thinking=false must not be paired with a non-off effort (template raises).
-    assert.deepEqual(set.modes["No Think"].chat_template_kwargs, { enable_thinking: false });
+    // Explicit `off` overrides a server-wide --reasoning-effort default; the
+    // template raises on enable_thinking=false with any other effort.
+    assert.deepEqual(set.modes["No Think"].chat_template_kwargs, { enable_thinking: false, reasoning_effort: "off" });
+    assert.equal(quickestModeName(set), "No Think");
+    // Advertised levels never include `off`; No Think must survive the probe.
+    const probed = resolveServerModelModes(set, { reasoning_effort_levels: ["low", "high", "xhigh"] })!;
+    assert.deepEqual(Object.keys(probed.modes), ["Think (XHigh)", "Think (High)", "Think (Low)", "No Think"]);
+    assert.equal(probed.defaultMode, "Think (High)");
     assert.equal(set.modes["No Think"].temperature, 0.7);
     assert.equal(set.modes["No Think"].top_p, 0.8);
     assert.equal(set.modes["No Think"].presence_penalty, 1.5);
@@ -207,6 +215,24 @@ describe("resolveModelModes", () => {
     assert.equal(resolveModelModes(undefined, "mmproj-Qwen4-35B-A3B-BF16.gguf"), undefined);
     // Flash-Next is unchanged.
     assert.equal(resolveModelModes(undefined, "Qwen3.8-Flash-Next-UD-Q4_K_XL.gguf")?.familyLabel, "Qwen3.8 Flash-Next");
+  });
+
+  it("lets a remote Qwen4 checkpoint identity beat a bare qwen4exp alias", () => {
+    const cases = [
+      { modelAlias: "qwen4exp", modelPath: "/models/Qwen4-35B-A3B-Q4_K_M.gguf" },
+      { modelAlias: "qwen4_exp", modelId: "unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_XL" },
+      { modelAlias: "QWEN4EXP", modelName: "Qwen4 35B A3B" },
+    ];
+    for (const info of cases) {
+      assert.equal(resolveRemoteModelModes(info)?.familyLabel, "Qwen4 35B-A3B", JSON.stringify(info));
+    }
+    // A bare architecture alias still works when nothing more specific matches.
+    assert.equal(resolveRemoteModelModes({ modelAlias: "qwen4exp", modelPath: "/models/opaque.gguf" })?.familyLabel,
+      "Qwen3.8 Flash-Next");
+    assert.equal(resolveRemoteModelModes({ modelAlias: "qwen4exp" })?.familyLabel, "Qwen3.8 Flash-Next");
+    // A descriptive alias keeps its precedence over the path.
+    assert.equal(resolveRemoteModelModes({ modelAlias: "Qwen3.8-Flash-Next", modelPath: "/models/Qwen4-35B-A3B-Q4_K_M.gguf" })?.familyLabel,
+      "Qwen3.8 Flash-Next");
   });
 
   it("keeps Qwen3.6 on Think General/Coding without reasoning_effort", () => {
