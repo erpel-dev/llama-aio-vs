@@ -8,6 +8,7 @@
  * Qwen3.8 dense: reasoning_effort (xhigh | medium | low) inside chat_template_kwargs.
  * Qwen3.8-Flash-Next (qwen4exp): same effort ladder; llama.cpp injects it via
  * chat_template_kwargs (not a top-level body field — that is vLLM-only).
+ * Qwen4-35B-A3B (also qwen4exp): reasoning_effort xhigh | high | low; off = No Think.
  * Muse Glimmer: reasoning_strength (low | medium | high | xhigh); thinking cannot be off.
  * Gemma 4: enable_thinking on/off (template injects <|think|>); official top_k is 64.
  */
@@ -487,6 +488,14 @@ const LFM3_AUDIO_MODES: ModelModeSet = {
   modes: { Default: { ...OPEN_SAMPLING, temperature: 0, top_k: 1,
     chat_template_kwargs: { preserve_thinking: false } } },
 };
+// Qwen4-35B-A3B reuses the qwen4exp GGUF architecture, but its template accepts
+// only xhigh | high | low | off (Flash-Next's Medium raises) and defaults to High.
+// Model card: thinking 1/.95/20; non-thinking .7/.8/20, presence 1.5. The
+// template preserves earlier thinking by default.
+const QWEN4_MODES = effortModes("Qwen4 35B-A3B", ["xhigh", "high", "low"], "high",
+  QWEN_THINK_SAMPLING, { enable_thinking: true, preserve_thinking: true });
+QWEN4_MODES.preserveReasoning = true;
+QWEN4_MODES.modes["No Think"] = QWEN_NO_THINK;
 const BONSAI2_MODES = effortModes("Ternary Bonsai 2 27B", ["xhigh", "medium"], "xhigh",
   { ...QWEN_THINK_SAMPLING, min_p: 0.05 }, { enable_thinking: true });
 BONSAI2_MODES.modes["No Think"] = QWEN_NO_THINK;
@@ -549,6 +558,8 @@ function namedProfile(h: string): ModelModeSet | undefined {
   if (/\bqwen3[-_ ]coder[-_ ](?:30b[-_ ]a3b|480b[-_ ]a35b)[-_ ]instruct(?:\b|_)/.test(h)) return QWEN_CODER_MODES;
   if (/\bqwen3[-_ ].*?[-_ ]instruct[-_ ]2507(?:\b|_)/.test(h)) return QWEN3_INSTRUCT_MODES;
   if (/\bqwen3[-_ ].*?[-_ ]thinking[-_ ]2507(?:\b|_)/.test(h)) return QWEN3_THINKING_ONLY_MODES;
+  // Before the qwen4exp architecture/name fallback: same GGUF architecture tag.
+  if (/\bqwen[-_ ]?4[-_ ]35b[-_ ]a3b(?:\b|_)/.test(h)) return QWEN4_MODES;
   if (isQwen4expFamily(h)) return QWEN4EXP_THINKING_MODES;
   if (isQwen38Family(h)) return QWEN38_THINKING_MODES;
   if (isGlimmerFamily(h)) return GLIMMER_THINKING_MODES;

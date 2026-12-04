@@ -166,6 +166,49 @@ describe("resolveModelModes", () => {
     assert.equal(archOnly?.familyLabel, "Qwen3.8 Flash-Next");
   });
 
+  it("gives Qwen4-35B-A3B its own XHigh/High/Low ladder despite the qwen4exp architecture", () => {
+    const cases: Array<[Parameters<typeof resolveModelModes>[0], string | undefined]> = [
+      // Unsloth split shard 1 (model + MTP head); GGUF general.name has no spaces.
+      [denseCaps({ architecture: "qwen4exp", name: "Qwen4-35B-A3B",
+        path: "/models/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf" }), undefined],
+      // ggml-org single file; general.name uses spaces.
+      [denseCaps({ architecture: "qwen4exp", name: "Qwen4 35B A3B",
+        path: "/models/Qwen4-35B-A3B-Q4_K_M.gguf" }), undefined],
+      [undefined, "ggml-org/Qwen4-35B-A3B-GGUF"],
+      [undefined, "unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_XL"],
+      [undefined, "Qwen/Qwen4-35B-A3B"],
+      [undefined, "qwen4_35b_a3b"],
+    ];
+    for (const [caps, id] of cases) {
+      const set = resolveModelModes(caps, id);
+      assert.equal(set?.familyLabel, "Qwen4 35B-A3B", id ?? caps?.path);
+    }
+    const set = resolveModelModes(undefined, "Qwen4-35B-A3B")!;
+    assert.equal(set.defaultMode, "Think (High)");
+    assert.equal(set.preserveReasoning, true);
+    assert.deepEqual(Object.keys(set.modes), ["Think (XHigh)", "Think (High)", "Think (Low)", "No Think"]);
+    // The template rejects Flash-Next's Medium effort.
+    assert.equal(set.modes["Think (Medium)"], undefined);
+    for (const [mode, effort] of [["Think (XHigh)", "xhigh"], ["Think (High)", "high"], ["Think (Low)", "low"]]) {
+      assert.deepEqual(set.modes[mode].chat_template_kwargs,
+        { enable_thinking: true, preserve_thinking: true, reasoning_effort: effort });
+      assert.equal(set.modes[mode].temperature, 1.0);
+      assert.equal(set.modes[mode].top_p, 0.95);
+      assert.equal(set.modes[mode].top_k, 20);
+      assert.equal(set.modes[mode].presence_penalty, 0.0);
+    }
+    // enable_thinking=false must not be paired with a non-off effort (template raises).
+    assert.deepEqual(set.modes["No Think"].chat_template_kwargs, { enable_thinking: false });
+    assert.equal(set.modes["No Think"].temperature, 0.7);
+    assert.equal(set.modes["No Think"].top_p, 0.8);
+    assert.equal(set.modes["No Think"].presence_penalty, 1.5);
+    // Sidecars and the vision projector still get no chat profile.
+    assert.equal(resolveModelModes(undefined, "mtp-Qwen4-35B-A3B-Q8_0.gguf"), undefined);
+    assert.equal(resolveModelModes(undefined, "mmproj-Qwen4-35B-A3B-BF16.gguf"), undefined);
+    // Flash-Next is unchanged.
+    assert.equal(resolveModelModes(undefined, "Qwen3.8-Flash-Next-UD-Q4_K_XL.gguf")?.familyLabel, "Qwen3.8 Flash-Next");
+  });
+
   it("keeps Qwen3.6 on Think General/Coding without reasoning_effort", () => {
     const set = resolveModelModes(
       denseCaps({ architecture: "qwen3", path: "/models/Qwen3.6-27B-Q4_K_M.gguf" }),
