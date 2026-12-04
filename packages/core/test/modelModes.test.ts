@@ -11,6 +11,9 @@ import {
   quickestModeName,
   resolveModeParams,
   resolveModelModes,
+  explainRemoteModelModes,
+  resolveRemoteModelModes,
+  resolveServerModelModes,
 } from "../src/modelModes";
 
 describe("Copilot CLI reasoning compatibility", () => {
@@ -164,6 +167,90 @@ describe("resolveModelModes", () => {
     // Architecture alone (no Flash-Next in the filename) still matches.
     const archOnly = resolveModelModes(denseCaps({ architecture: "qwen4exp" }));
     assert.equal(archOnly?.familyLabel, "Qwen3.8 Flash-Next");
+  });
+
+  it("gives Qwen4-35B-A3B its own XHigh/High/Low ladder despite the qwen4exp architecture", () => {
+    const cases: Array<[Parameters<typeof resolveModelModes>[0], string | undefined]> = [
+      // Unsloth split shard 1 (model + MTP head); GGUF general.name has no spaces.
+      [denseCaps({ architecture: "qwen4exp", name: "Qwen4-35B-A3B",
+        path: "/models/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf" }), undefined],
+      // ggml-org single file; general.name uses spaces.
+      [denseCaps({ architecture: "qwen4exp", name: "Qwen4 35B A3B",
+        path: "/models/Qwen4-35B-A3B-Q4_K_M.gguf" }), undefined],
+      [undefined, "ggml-org/Qwen4-35B-A3B-GGUF"],
+      [undefined, "unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_XL"],
+      [undefined, "Qwen/Qwen4-35B-A3B"],
+      [undefined, "qwen4_35b_a3b"],
+    ];
+    for (const [caps, id] of cases) {
+      const set = resolveModelModes(caps, id);
+      assert.equal(set?.familyLabel, "Qwen4 35B-A3B", id ?? caps?.path);
+    }
+    const set = resolveModelModes(undefined, "Qwen4-35B-A3B")!;
+    assert.equal(set.defaultMode, "Think (High)");
+    assert.equal(set.preserveReasoning, true);
+    assert.deepEqual(Object.keys(set.modes), ["Think (XHigh)", "Think (High)", "Think (Low)", "No Think"]);
+    // The template rejects Flash-Next's Medium effort.
+    assert.equal(set.modes["Think (Medium)"], undefined);
+    for (const [mode, effort] of [["Think (XHigh)", "xhigh"], ["Think (High)", "high"], ["Think (Low)", "low"]]) {
+      assert.deepEqual(set.modes[mode].chat_template_kwargs,
+        { enable_thinking: true, preserve_thinking: true, reasoning_effort: effort });
+      assert.equal(set.modes[mode].temperature, 1.0);
+      assert.equal(set.modes[mode].top_p, 0.95);
+      assert.equal(set.modes[mode].top_k, 20);
+      assert.equal(set.modes[mode].presence_penalty, 0.0);
+    }
+    // Explicit `off` overrides a server-wide --reasoning-effort default; the
+    // template raises on enable_thinking=false with any other effort.
+    assert.deepEqual(set.modes["No Think"].chat_template_kwargs, { enable_thinking: false, reasoning_effort: "off" });
+    assert.equal(quickestModeName(set), "No Think");
+    // Advertised levels never include `off`; No Think must survive the probe.
+    const probed = resolveServerModelModes(set, { reasoning_effort_levels: ["low", "high", "xhigh"] })!;
+    assert.deepEqual(Object.keys(probed.modes), ["Think (XHigh)", "Think (High)", "Think (Low)", "No Think"]);
+    assert.equal(probed.defaultMode, "Think (High)");
+    assert.equal(set.modes["No Think"].temperature, 0.7);
+    assert.equal(set.modes["No Think"].top_p, 0.8);
+    assert.equal(set.modes["No Think"].presence_penalty, 1.5);
+    // Sidecars and the vision projector still get no chat profile.
+    assert.equal(resolveModelModes(undefined, "mtp-Qwen4-35B-A3B-Q8_0.gguf"), undefined);
+    assert.equal(resolveModelModes(undefined, "mmproj-Qwen4-35B-A3B-BF16.gguf"), undefined);
+    // Flash-Next is unchanged.
+    assert.equal(resolveModelModes(undefined, "Qwen3.8-Flash-Next-UD-Q4_K_XL.gguf")?.familyLabel, "Qwen3.8 Flash-Next");
+  });
+
+  it("lets a remote Qwen4 checkpoint identity beat a bare qwen4exp alias", () => {
+    const cases = [
+      { modelAlias: "qwen4exp", modelPath: "/models/Qwen4-35B-A3B-Q4_K_M.gguf" },
+      { modelAlias: "qwen4_exp", modelId: "unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_XL" },
+      { modelAlias: "QWEN4EXP", modelName: "Qwen4 35B A3B" },
+    ];
+    for (const info of cases) {
+      assert.equal(resolveRemoteModelModes(info)?.familyLabel, "Qwen4 35B-A3B", JSON.stringify(info));
+    }
+    // A bare architecture alias still works when nothing more specific matches.
+    assert.equal(resolveRemoteModelModes({ modelAlias: "qwen4exp", modelPath: "/models/opaque.gguf" })?.familyLabel,
+      "Qwen3.8 Flash-Next");
+    assert.equal(resolveRemoteModelModes({ modelAlias: "qwen4exp" })?.familyLabel, "Qwen3.8 Flash-Next");
+    // llama-server --alias qwen4exp,unsloth/Qwen4-35B-A3B-GGUF with no usable path or label.
+    const served = { modelId: "qwen4exp", modelAlias: "qwen4exp", modelAliases: ["qwen4exp", "unsloth/Qwen4-35B-A3B-GGUF"] };
+    assert.equal(resolveRemoteModelModes(served)?.familyLabel, "Qwen4 35B-A3B");
+    const servedNoThink = resolveRemoteModelModes(served)!.modes["No Think"].chat_template_kwargs;
+    assert.equal(servedNoThink?.reasoning_effort, "off");
+    // Order of the advertised list does not matter.
+    assert.equal(resolveRemoteModelModes({ ...served, modelAliases: ["unsloth/Qwen4-35B-A3B-GGUF", "qwen4exp"] })?.familyLabel,
+      "Qwen4 35B-A3B");
+    // Only bare tags advertised: still the architecture fallback.
+    assert.equal(resolveRemoteModelModes({ modelId: "qwen4exp", modelAliases: ["qwen4exp", "qwen4_exp"] })?.familyLabel,
+      "Qwen3.8 Flash-Next");
+    assert.equal(resolveRemoteModelModes({ modelId: "local", modelAliases: ["qwen4exp"] })?.familyLabel, "Qwen3.8 Flash-Next");
+    // Contradicting specific aliases stay unverified rather than falling back to the bare tag.
+    const mixed = explainRemoteModelModes({ modelId: "qwen4exp",
+      modelAliases: ["Qwen4-35B-A3B", "Qwen3.8-Flash-Next"] });
+    assert.equal(mixed.profile, undefined);
+    assert.equal(mixed.via, "unverified");
+    // A descriptive alias keeps its precedence over the path.
+    assert.equal(resolveRemoteModelModes({ modelAlias: "Qwen3.8-Flash-Next", modelPath: "/models/Qwen4-35B-A3B-Q4_K_M.gguf" })?.familyLabel,
+      "Qwen3.8 Flash-Next");
   });
 
   it("keeps Qwen3.6 on Think General/Coding without reasoning_effort", () => {

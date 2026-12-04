@@ -77,6 +77,21 @@
     "revision": "de4b8e4d43b917e7706784d8bb445c9af86a3540"
   },
   {
+    "id": "ggml-org/Qwen4-35B-A3B-GGUF",
+    "revision": "5582a44ed7ba36fa308da296ca31b1fd8874bb23",
+    "gguf": "Qwen4-35B-A3B-Q4_K-00001-of-00003.gguf"
+  },
+  {
+    "id": "ggml-org/Qwen4-35B-A3B-GGUF-old",
+    "revision": "139730111990ae9f6dee8c4660d15a3b7a127c95",
+    "gguf": "Qwen4-35B-A3B-Q4_K_M.gguf"
+  },
+  {
+    "id": "unsloth/Qwen4-35B-A3B-GGUF",
+    "revision": "85a51187d937d87d799be9a10fa30732ee31432c",
+    "gguf": "UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"
+  },
+  {
     "id": "RecursiveSI/flint",
     "revision": "2a247be0c0aec895ccb0ac7ca92229ec6df37288"
   },

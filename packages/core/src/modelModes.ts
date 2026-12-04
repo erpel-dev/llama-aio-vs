@@ -8,6 +8,8 @@
  * Qwen3.8 dense: reasoning_effort (xhigh | medium | low) inside chat_template_kwargs.
  * Qwen3.8-Flash-Next (qwen4exp): same effort ladder; llama.cpp injects it via
  * chat_template_kwargs (not a top-level body field — that is vLLM-only).
+ * Qwen4-35B-A3B (also qwen4exp): reasoning_effort xhigh | high | low; No Think
+ * sends enable_thinking=false with reasoning_effort=off.
  * Muse Glimmer: reasoning_strength (low | medium | high | xhigh); thinking cannot be off.
  * Gemma 4: enable_thinking on/off (template injects <|think|>); official top_k is 64.
  */
@@ -55,8 +57,10 @@ export function serverReasoningLevels(caps?: ChatTemplateCaps): string[] {
 export function resolveServerModelModes(profile: ModelModeSet | undefined, caps?: ChatTemplateCaps): ModelModeSet | undefined {
   const levels = serverReasoningLevels(caps);
   if (!levels.length) return profile;
+  // `off` (an explicit No Think) is not a reasoning level; servers never list it.
+  const isOff = (params: ModelModeParams) => params.chat_template_kwargs?.reasoning_effort === "off";
   const effortEntries = Object.entries(profile?.modes ?? {}).filter(([, params]) =>
-    typeof params.chat_template_kwargs?.reasoning_effort === "string");
+    typeof params.chat_template_kwargs?.reasoning_effort === "string" && !isOff(params));
   // Numeric budgets and reasoning_strength use different controls than this probe.
   if (Object.values(profile?.modes ?? {}).some(params =>
     typeof params.chat_template_kwargs?.reasoning_effort === "number" ||
@@ -69,7 +73,7 @@ export function resolveServerModelModes(profile: ModelModeSet | undefined, caps?
       // ladder (e.g. a renamed Qwen3.8 GGUF whose architecture is qwen35).
       if (!effortEntries.length && name !== "No Think") continue;
       const effort = params.chat_template_kwargs?.reasoning_effort;
-      if (typeof effort !== "string" || levels.includes(effort)) modes[name] = params;
+      if (typeof effort !== "string" || isOff(params) || levels.includes(effort)) modes[name] = params;
       else if (name === profile.defaultMode && effort === "max") {
         // The server probe omits levels identical to the template's unknown-value
         // fallback (e.g. GLM Max). Retain its verified recipe, including an
@@ -487,6 +491,19 @@ const LFM3_AUDIO_MODES: ModelModeSet = {
   modes: { Default: { ...OPEN_SAMPLING, temperature: 0, top_k: 1,
     chat_template_kwargs: { preserve_thinking: false } } },
 };
+// Qwen4-35B-A3B reuses the qwen4exp GGUF architecture, but its template accepts
+// only xhigh | high | low | off (Flash-Next's Medium raises) and defaults to High.
+// Model card: thinking 1/.95/20; non-thinking .7/.8/20, presence 1.5. The
+// template preserves earlier thinking by default. No Think states `off`
+// explicitly: llama-server merges a `--reasoning-effort` default into the
+// request kwargs, and the template rejects enable_thinking=false with any
+// other effort.
+const QWEN4_MODES = effortModes("Qwen4 35B-A3B", ["xhigh", "high", "low"], "high",
+  QWEN_THINK_SAMPLING, { enable_thinking: true, preserve_thinking: true });
+QWEN4_MODES.preserveReasoning = true;
+QWEN4_MODES.modes["No Think"] = {
+  ...QWEN_NO_THINK, chat_template_kwargs: { enable_thinking: false, reasoning_effort: "off" },
+};
 const BONSAI2_MODES = effortModes("Ternary Bonsai 2 27B", ["xhigh", "medium"], "xhigh",
   { ...QWEN_THINK_SAMPLING, min_p: 0.05 }, { enable_thinking: true });
 BONSAI2_MODES.modes["No Think"] = QWEN_NO_THINK;
@@ -549,6 +566,8 @@ function namedProfile(h: string): ModelModeSet | undefined {
   if (/\bqwen3[-_ ]coder[-_ ](?:30b[-_ ]a3b|480b[-_ ]a35b)[-_ ]instruct(?:\b|_)/.test(h)) return QWEN_CODER_MODES;
   if (/\bqwen3[-_ ].*?[-_ ]instruct[-_ ]2507(?:\b|_)/.test(h)) return QWEN3_INSTRUCT_MODES;
   if (/\bqwen3[-_ ].*?[-_ ]thinking[-_ ]2507(?:\b|_)/.test(h)) return QWEN3_THINKING_ONLY_MODES;
+  // Before the qwen4exp architecture/name fallback: same GGUF architecture tag.
+  if (/\bqwen[-_ ]?4[-_ ]35b[-_ ]a3b(?:\b|_)/.test(h)) return QWEN4_MODES;
   if (isQwen4expFamily(h)) return QWEN4EXP_THINKING_MODES;
   if (isQwen38Family(h)) return QWEN38_THINKING_MODES;
   if (isGlimmerFamily(h)) return GLIMMER_THINKING_MODES;
@@ -704,6 +723,11 @@ export function explainLocalModelModes(
   return explainModelModes(caps, modelId);
 }
 
+/** GGUF architecture names that the name matchers also accept as a family identity. */
+function isBareArchitectureIdentity(identity?: string): boolean {
+  return !!identity && /^(?:qwen4-?exp|muse-glimmer|gemma4(?:-unified)?)$/.test(haystack(undefined, identity).trim());
+}
+
 /** Shared by remote chat and the sidebar; never consult local model settings. */
 export function resolveRemoteModelModes(
   info: Pick<RemoteServerInfo, "modelAlias" | "modelPath" | "modelName" | "modelId" | "modelAliases"> | undefined
@@ -719,18 +743,34 @@ export function explainRemoteModelModes(
   // Canonical Base/draft identities take precedence over generic chat aliases.
   const excluded = fields.find(([, identity]) => identity && profileVariantExcluded(haystack(undefined, identity)));
   if (excluded) return { via: "excluded", identityField: excluded[0], identity: excluded[1] };
+  // A bare architecture tag (e.g. `qwen4exp`) is shared by several checkpoints.
+  // Order: specific fields, specific advertised aliases, then any bare tag.
   for (const [field, identity] of fields) {
+    if (isBareArchitectureIdentity(identity)) continue;
     const match = explainModelModes(undefined, identity);
     if (match.profile) return { ...match, identityField: field, identity };
   }
-  const aliases = (info.modelAliases ?? []).map(alias => ({ alias, profile: resolveModelModes(undefined, alias) }))
+  const aliasList = info.modelAliases ?? [];
+  const aliases = aliasList.filter(alias => !isBareArchitectureIdentity(alias))
+    .map(alias => ({ alias, profile: resolveModelModes(undefined, alias) }))
     .filter((hit): hit is { alias: string; profile: ModelModeSet } => !!hit.profile);
   // An arbitrary alias list may name different families. Leave sampling free
   // if it contradicts itself instead of choosing whichever alias appeared first.
-  if (aliases.length && aliases.every(hit => hit.profile.familyLabel === aliases[0].profile.familyLabel)) {
-    return { profile: aliases[0].profile, via: "name", identityField: "aliases", identity: aliases[0].alias };
+  if (aliases.length) {
+    if (aliases.every(hit => hit.profile.familyLabel === aliases[0].profile.familyLabel)) {
+      return { profile: aliases[0].profile, via: "name", identityField: "aliases", identity: aliases[0].alias };
+    }
+    return { via: "unverified", identity: info.modelId || info.modelAlias || info.modelName };
   }
-  return { via: aliases.length ? "unverified" : "generic", identity: info.modelId || info.modelAlias || info.modelName };
+  const bare: Array<readonly [ProfileMatch["identityField"], string | undefined]> = [
+    ...fields.filter(([, id]) => isBareArchitectureIdentity(id)),
+    ...aliasList.filter(isBareArchitectureIdentity).map(alias => ["aliases", alias] as const),
+  ];
+  for (const [field, identity] of bare) {
+    const match = explainModelModes(undefined, identity);
+    if (match.profile) return { ...match, identityField: field, identity };
+  }
+  return { via: "generic", identity: info.modelId || info.modelAlias || info.modelName };
 }
 
 // Copilot CLI filters reasoningEffort against its standard effort values. Keep

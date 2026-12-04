@@ -187,6 +187,15 @@ def main():
                 assert outputs[mode, "plain"].rstrip().endswith("<think></think>" if mode == "No Think" else "<think>")
             context.update(messages=history[:-1], **profile["modes"]["Think (General)"]["chat_template_kwargs"])
             assert "I need the file." in compiled.render(**context), "current tool-turn reasoning must survive"
+        if "Qwen4-35B-A3B" in source["id"]:
+            # llama-server merges a --reasoning-effort default under the request's
+            # kwargs; No Think's explicit `off` must win over it.
+            for default in ["xhigh", "high", "low"]:
+                context.update(messages=plain, **{"reasoning_effort": default,
+                                                  **profile["modes"]["No Think"]["chat_template_kwargs"]})
+                assert compiled.render(**context).rstrip().endswith("<think></think>"), (source["id"], default)
+            for level in ["XHigh", "High", "Low"]:
+                assert outputs[f"Think ({level})", "plain"].rstrip().endswith("<think>")
         if source["id"] == "unsloth/Inkling-2-Mini-GGUF":
             efforts = {"Max": "0.99", "High": "0.9", "Medium": "0.7", "Low": "0.2", "Minimal": "0.1"}
             for level, effort in efforts.items():

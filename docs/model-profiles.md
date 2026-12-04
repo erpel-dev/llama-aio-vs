@@ -69,6 +69,7 @@ presets are likewise scenario recipes, not an effort ladder.
 | Qwen3-Coder-Next | **No Think** only | 1/.95/40 |
 | Qwen3.5 / 3.6 | General, **Coding**, No Think | General 1/.95/20, presence 1.5; Coding .6/.95/20, presence 0; off .7/.8/20, presence 1.5 |
 | Qwen3.8 / Flash-Next / Swift 1.5 | **XHigh**, Medium, Low, No Think | Think 1/.95/20, presence 0; off .7/.8/20, presence 1.5 |
+| Qwen4 35B-A3B | XHigh, **High**, Low, No Think | Think 1/.95/20, presence 0; off .7/.8/20, presence 1.5; preserves earlier thinking. Same `qwen4exp` GGUF architecture as Flash-Next, but the template rejects Medium |
 | Gemma 4 | **Think**, No Think | 1/.95/64 |
 | Muse Glimmer | XHigh, **High**, Medium, Low | 1/.95/64; uses reasoning_strength; always thinks |
 
@@ -202,6 +203,17 @@ IQ3_S `-mtp.gguf` packages contain the full chat model plus its prediction
 head, so they retain the Qwen3.8 reasoning picker. This exception does not
 apply to standalone `mtp-` sidecars or other unverified `-mtp.gguf` files.
 
+Qwen4-35B-A3B GGUFs report the `qwen4exp` architecture used by Flash-Next, so
+the profile is matched by name (`Qwen4-35B-A3B`, including GGUF names with
+spaces) before the architecture fallback. On a remote server, a bare
+architecture alias such as `qwen4exp` is consulted only after the path, name
+and ID, so a Qwen4 path wins over it. The template accepts only `xhigh`,
+`high`, `low` and `off`, and raises if `enable_thinking` conflicts with the
+effort. No Think therefore sends `reasoning_effort: "off"` explicitly, which
+also overrides a server started with `--reasoning-effort`. A renamed Qwen4 GGUF
+that matches only by architecture still gets the Flash-Next ladder; a server
+that advertises `reasoning_effort_levels` in `/props` drops Medium and adds High.
+
 Published `alias_of`, `aliases`, and `meta.aliases` can identify an opaque model
 too; conflicting alias families leave sampling free. Human-readable `meta.label`
 is accepted from compatible forks as well as Strata. Alias changes invalidate
@@ -272,6 +284,8 @@ model repositories. Each entry can be inspected at
 `https://huggingface.co/<id>/tree/<revision>`.
 
 Additional author cards:
+
+- [Qwen4 35B-A3B, pinned](https://huggingface.co/Qwen/Qwen4-35B-A3B/blob/849378c8db0d4537b7c6731738147378729d8920/generation_config.json): thinking sampler 1/.95/20. The non-thinking recipe and effort levels come from the [original ggml-org GGUF card](https://huggingface.co/ggml-org/Qwen4-35B-A3B-GGUF-old/blob/139730111990ae9f6dee8c4660d15a3b7a127c95/README.md); ggml-org later moved that upload to `-old` and republished split GGUFs under the original name. The check below renders the templates embedded in the pinned current ggml-org Q4_K, original ggml-org Q4_K_M and Unsloth UD-Q4_K_XL GGUFs.
 
 - [LFM3 1.7B, pinned](https://huggingface.co/LiquidAI/LFM3-1.7B/blob/40ebe0aa6662c9d40389c2f5d565b6a2c6aebacd/README.md): General/STEM samplers, binary thinking, reasoning-history policy, and XML tools.
 - [LFM3 VL 2B, pinned](https://huggingface.co/LiquidAI/LFM3-VL-2B/blob/f83d2b0a2296aaa277f394990a9b8b949ddf9691/README.md): sampler, thinking controls, and projector.
