@@ -17,6 +17,8 @@ import {
   resolveServerModelModes,
 } from "../src/modelModes";
 
+type ModelCapabilitiesArg = Parameters<typeof explainModelModes>[0];
+
 describe("Copilot CLI reasoning compatibility", () => {
   const allowed = new Set(["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]);
   for (const id of ["Nanbeige4.3-33B", "Qwen3.8-Flash-Next", "Qwen3.8-27B", "Qwen3.6-35B", "Muse-Glimmer-30B", "gemma-4-12B-it"]) {
@@ -262,6 +264,86 @@ describe("resolveModelModes", () => {
     assert.equal(resolveModelModes(undefined, "mmproj-Qwen4-35B-A3B-BF16.gguf"), undefined);
     // Flash-Next is unchanged.
     assert.equal(resolveModelModes(undefined, "Qwen3.8-Flash-Next-UD-Q4_K_XL.gguf")?.familyLabel, "Qwen3.8 Flash-Next");
+  });
+
+  it("profiles the checkpoints whose llama.cpp support landed in late November 2026", () => {
+    // Official GGUF identities: file name, GGUF general.name, architecture.
+    const official: Array<[ModelCapabilitiesArg, string]> = [
+      [denseCaps({ architecture: "ergo", name: "Amazon-FMR/Ergo", path: "/m/Ergo-MXFP4-00001-of-00007.gguf" }), "Amazon Ergo"],
+      [denseCaps({ architecture: "minicpm5_moe", name: "MiniCPM5-15B-A2.5B-job1616654-iter000164",
+        path: "/m/MiniCPM5-15B-A2.5B-Q4_K_M.gguf" }), "MiniCPM5 15B-A2.5B"],
+      [denseCaps({ architecture: "raon1", name: "Raon 1 Mini", path: "/m/raon-1-mini-Q4_K_M.gguf" }), "Raon-1 mini"],
+      [denseCaps({ architecture: "hy_v4_flash", name: "Huggingface", path: "/m/Hy4-flash-Q4_K_M-00001-of-00002.gguf" }), "Hy4-flash"],
+      [denseCaps({ architecture: "hy_v4_flash", name: "Huggingface", path: "/m/Hy4-flash-Q4_K_M_MTP_Q8_0-00001-of-00002.gguf" }), "Hy4-flash"],
+    ];
+    for (const [caps, family] of official) {
+      const match = explainModelModes(caps);
+      assert.equal(match.profile?.familyLabel, family, caps!.path);
+      assert.equal(match.via, "name", caps!.path);
+      assert.equal(match.nameSource, "file", caps!.path);
+    }
+    for (const [id, family] of [["Amazon-FMR/Ergo", "Amazon Ergo"], ["ggml-org/Ergo-GGUF", "Amazon Ergo"],
+      ["Firworks/Ergo-IQ2_S-GGUF", "Amazon Ergo"], ["openbmb/MiniCPM5-15B-A2.5B", "MiniCPM5 15B-A2.5B"],
+      ["KRAFTON/Raon-1-mini-gguf", "Raon-1 mini"], ["tencent/Hy4-flash", "Hy4-flash"], ["AngelSlim/Hy4-flash-GGUF", "Hy4-flash"],
+      // bartowski-style `author_` prefixes are publishers, not fine-tunes.
+      ["Qwen_Qwen4-35B-A3B-Q4_K_M.gguf", "Qwen4 35B-A3B"], ["tencent_Hy4-flash-Q4_K_M.gguf", "Hy4-flash"]] as const) {
+      assert.equal(resolveModelModes(undefined, id)?.familyLabel, family, id);
+    }
+    // A renamed file still gets the profile from its architecture.
+    assert.equal(explainModelModes(denseCaps({ architecture: "raon1", path: "/m/model.gguf" })).via, "architecture");
+    assert.equal(resolveModelModes(denseCaps({ architecture: "ergo", path: "/m/model.gguf" }))?.familyLabel, "Amazon Ergo");
+
+    // Named variants and fine-tunes are unverified, also over their architecture.
+    for (const [caps, id] of [
+      [denseCaps({ architecture: "ergo", path: "/m/Ergo-Abliterated-Q4_K_M.gguf" }), undefined],
+      [denseCaps({ architecture: "raon1", path: "/m/Raon-1-mini-preview-Q4_K_M.gguf" }), undefined],
+      [denseCaps({ architecture: "hy_v4_flash", path: "/m/Hy4-Flash-Maya-Q4_K_M.gguf" }), undefined],
+      [undefined, "kindlingai/amazon-ergo-exlr8-k2-k3-k4"],
+      [undefined, "openbmb/MiniCPM5-15B-A2.5B-SFT"],
+    ] as const) {
+      const match = explainModelModes(caps, id);
+      assert.equal(match.profile, undefined, id ?? caps!.path);
+      assert.equal(match.via, "unverified", id ?? caps!.path);
+    }
+    // Base checkpoints are excluded, and words that merely contain a name are unrelated.
+    assert.equal(explainModelModes(undefined, "tencent/Hy4-flash-base").via, "excluded");
+    assert.equal(explainModelModes(undefined, "Ergonomics-7B-Q4_K_M.gguf").via, "generic");
+    assert.equal(explainModelModes(undefined, "openbmb/MiniCPM5-2B").profile?.familyLabel, "MiniCPM5 2B");
+    // A training-job general.name does not turn the official file into a variant;
+    // with no usable file name, the metadata decides.
+    assert.equal(explainModelModes(denseCaps({ architecture: "minicpm5_moe", name: "MiniCPM5-15B-A2.5B-job1616654-iter000164",
+      path: "/m/model.gguf" })).via, "unverified");
+  });
+
+  it("uses each new profile's published controls", () => {
+    const ergo = resolveModelModes(undefined, "Amazon-FMR/Ergo")!;
+    assert.deepEqual(Object.keys(ergo.modes), ["Think"]);
+    assert.deepEqual(ergo.modes.Think.chat_template_kwargs, {});
+    assert.equal(ergo.modes.Think.temperature, 1.0);
+    assert.equal(ergo.modes.Think.top_p, 0.99);
+
+    const minicpm = resolveModelModes(undefined, "openbmb/MiniCPM5-15B-A2.5B")!;
+    assert.deepEqual(minicpm.modes.Think.chat_template_kwargs, { enable_thinking: true });
+    assert.deepEqual([minicpm.modes.Think.temperature, minicpm.modes.Think.top_p, minicpm.modes.Think.min_p], [1.0, 0.95, 0]);
+    assert.deepEqual([minicpm.modes["No Think"].temperature, minicpm.modes["No Think"].top_p,
+      minicpm.modes["No Think"].top_k, minicpm.modes["No Think"].presence_penalty], [0.7, 0.8, 20, 1.5]);
+
+    const raon = resolveModelModes(undefined, "KRAFTON/Raon-1-mini")!;
+    assert.deepEqual(Object.keys(raon.modes), ["Think", "No Think"]);
+    for (const mode of Object.values(raon.modes)) {
+      assert.deepEqual([mode.temperature, mode.top_p, mode.top_k, mode.presence_penalty], [1.0, 0.95, 20, 1.5]);
+    }
+
+    const hy4 = resolveModelModes(undefined, "tencent/Hy4-flash")!;
+    assert.equal(hy4.defaultMode, "Think (High)");
+    assert.deepEqual(hy4.modes["Think (High)"].chat_template_kwargs, { reasoning_effort: "high" });
+    assert.deepEqual(hy4.modes["No Think"].chat_template_kwargs, { reasoning_effort: "no_think" });
+    assert.deepEqual([hy4.modes["No Think"].temperature, hy4.modes["No Think"].top_p], [0.9, 1.0]);
+    assert.equal(quickestModeName(hy4), "No Think");
+    // The server can only advertise standard levels; `no_think` must survive the probe.
+    const probed = resolveServerModelModes(hy4, { reasoning_effort_levels: ["high"] })!;
+    assert.deepEqual(Object.keys(probed.modes), ["Think (High)", "No Think"]);
+    for (const set of [ergo, minicpm, raon, hy4]) assert.equal(set.preserveReasoning, true, set.familyLabel);
   });
 
   it("lets a remote Qwen4 checkpoint identity beat a bare qwen4exp alias", () => {

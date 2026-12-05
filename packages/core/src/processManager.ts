@@ -457,6 +457,11 @@ export class ProcessManager {
     return token;
   }
 
+  /** True while a start or reload holds the launch claim. */
+  isLaunchClaimed(): boolean {
+    return this.launchToken !== undefined;
+  }
+
   /** Release a claim when canceling before start/reload, or after they finish. */
   releaseLaunch(token: LaunchToken | undefined): void {
     if (!token || this.launchToken !== token) {

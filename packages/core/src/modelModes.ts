@@ -57,8 +57,12 @@ export function serverReasoningLevels(caps?: ChatTemplateCaps): string[] {
 export function resolveServerModelModes(profile: ModelModeSet | undefined, caps?: ChatTemplateCaps): ModelModeSet | undefined {
   const levels = serverReasoningLevels(caps);
   if (!levels.length) return profile;
-  // `off` (an explicit No Think) is not a reasoning level; servers never list it.
-  const isOff = (params: ModelModeParams) => params.chat_template_kwargs?.reasoning_effort === "off";
+  // Template-specific values outside the standard ladder (Qwen4 `off`, Hy4
+  // `no_think`) select No Think; the server probe never lists them.
+  const isOff = (params: ModelModeParams) => {
+    const effort = params.chat_template_kwargs?.reasoning_effort;
+    return typeof effort === "string" && !SERVER_EFFORTS.includes(effort);
+  };
   const effortEntries = Object.entries(profile?.modes ?? {}).filter(([, params]) =>
     typeof params.chat_template_kwargs?.reasoning_effort === "string" && !isOff(params));
   // Numeric budgets and reasoning_strength use different controls than this probe.
@@ -504,6 +508,46 @@ QWEN4_MODES.preserveReasoning = true;
 QWEN4_MODES.modes["No Think"] = {
   ...QWEN_NO_THINK, chat_template_kwargs: { enable_thinking: false, reasoning_effort: "off" },
 };
+// Amazon Ergo: card recommends temperature 1.0, top-p .99 and states a fixed
+// reasoning effort ("always reasons"); the template's default keeps thinking on.
+const ERGO_MODES = fixedMode("Amazon Ergo", "Think", { ...OPEN_SAMPLING, top_p: 0.99 });
+ERGO_MODES.preserveReasoning = true;
+// MiniCPM5 15B-A2.5B general-task recipes: thinking 1/.95, min-p 0;
+// non-thinking .7/.8/20, presence 1.5 (the creative-writing set is not offered).
+const MINICPM5_MOE_MODES: ModelModeSet = {
+  familyLabel: "MiniCPM5 15B-A2.5B", defaultMode: "Think", preserveReasoning: true,
+  modes: {
+    Think: { ...OPEN_SAMPLING, top_p: 0.95, chat_template_kwargs: { enable_thinking: true } },
+    "No Think": QWEN_NO_THINK,
+  },
+};
+// Raon-1 mini: 1/.95/20, presence 1.5 in both modes. Its effort levels are
+// steering vectors only the Raon forks apply; upstream llama.cpp and the
+// template see Think / No Think.
+const RAON1_MINI_MODES = binaryModes("Raon-1 mini", {
+  ...OPEN_SAMPLING, top_p: 0.95, top_k: 20, presence_penalty: 1.5,
+});
+RAON1_MINI_MODES.preserveReasoning = true;
+// Tencent Hy4-flash: reasoning_effort high (default) | no_think; the template
+// raises on any other value. Temperature .9, top-p 1.
+const HY4_FLASH_SAMPLING: ModelModeParams = { ...OPEN_SAMPLING, temperature: 0.9 };
+const HY4_FLASH_MODES: ModelModeSet = {
+  familyLabel: "Hy4-flash", defaultMode: "Think (High)", preserveReasoning: true,
+  modes: {
+    "Think (High)": { ...HY4_FLASH_SAMPLING, chat_template_kwargs: { reasoning_effort: "high" } },
+    "No Think": { ...HY4_FLASH_SAMPLING, chat_template_kwargs: { reasoning_effort: "no_think" } },
+  },
+};
+
+/** Checkpoints matched by {@link classifyCheckpoint}: base name plus publishing suffixes only. */
+const NAMED_CHECKPOINTS: ReadonlyArray<{ name: RegExp; profile: ModelModeSet }> = [
+  { name: /qwen[-_ ]?4[-_ ]35b[-_ ]a3b/, profile: QWEN4_MODES },
+  { name: /ergo/, profile: ERGO_MODES },
+  { name: /minicpm[-_ ]?5[-_ ]15b[-_ ]a2[._]5b/, profile: MINICPM5_MOE_MODES },
+  { name: /raon[-_ ]?1[-_ ]mini/, profile: RAON1_MINI_MODES },
+  { name: /hy[-_ ]?4[-_ ]flash/, profile: HY4_FLASH_MODES },
+];
+
 const BONSAI2_MODES = effortModes("Ternary Bonsai 2 27B", ["xhigh", "medium"], "xhigh",
   { ...QWEN_THINK_SAMPLING, min_p: 0.05 }, { enable_thinking: true });
 BONSAI2_MODES.modes["No Think"] = QWEN_NO_THINK;
@@ -517,26 +561,54 @@ function haystack(caps?: ModelCapabilities, modelId?: string): string {
     .replace(/(?<!\d)_|_(?!\d)/g, "-");
 }
 
-/** One token of a GGUF publishing suffix: quant type, `UD`, `GGUF`, or ggml-org's `-old` rename. */
-const QWEN4_SUFFIX_TOKEN =
-  /^(?:gguf|old|ud|bf16|f16|f32|fp8|fp16|mxfp4|nvfp4|[it]?q[1-8](?:_(?:\d+|k|s|m|l|xl|xs|xxs|nl))*)$/;
+/**
+ * One token of a GGUF publishing suffix: quant type, `UD`, `GGUF`, `MXFP4`, a
+ * bundled `MTP` head, or ggml-org's `-old` rename.
+ */
+const CHECKPOINT_SUFFIX_TOKEN =
+  /^(?:gguf|old|ud|mtp|bf16|f16|f32|fp8|fp16|mxfp4|nvfp4|[it]?q[1-8](?:_(?:\d+|k|s|m|l|xl|xs|xxs|nl))*)$/;
+const SEPARATOR = /[-_ .:]/;
 
 /**
  * Classify one identity (GGUF `general.name`, file path, or served/repo id)
- * against Qwen4-35B-A3B. `base`: the base checkpoint, optionally followed only
+ * against a checkpoint name. `base`: the checkpoint, optionally followed only
  * by publishing suffixes (quant type, `UD`, `GGUF`, split numbering, `:quant`
  * tag). `variant`: names the checkpoint plus anything else (-Thinking, -QAT,
- * a fine-tune prefix …), which may publish other samplers. Each identity is
- * classified on its own, so one field's suffix cannot satisfy another's.
+ * a fine-tune prefix …), which may publish other samplers. Undefined when the
+ * name does not appear as a whole word.
  */
-function qwen4Identity(identity?: string): "base" | "variant" | undefined {
+function checkpointIdentity(identity: string | undefined, name: RegExp): "base" | "variant" | undefined {
   if (!identity) return undefined;
-  const name = identity.toLowerCase().split(/[/\\]/).pop()!.trim();
-  const base = /qwen[-_ ]?4[-_ ]35b[-_ ]a3b/.exec(name);
-  if (!base) return undefined;
-  if (base.index > 0) return "variant";
-  const rest = name.slice(base[0].length).replace(/\.gguf$/, "").replace(/[-_]\d{5}-of-\d{5}$/, "");
-  return rest.replace(/^_/, "").split(/[-\s:.]+/).filter(Boolean).every(token => QWEN4_SUFFIX_TOKEN.test(token)) ? "base" : "variant";
+  const text = identity.toLowerCase().split(/[/\\]/).pop()!.trim();
+  const hit = new RegExp(name.source).exec(text);
+  if (!hit) return undefined;
+  const after = text[hit.index + hit[0].length];
+  if ((hit.index > 0 && !SEPARATOR.test(text[hit.index - 1])) || (after !== undefined && !SEPARATOR.test(after))) {
+    return undefined; // Part of a longer word, e.g. "ergonomics".
+  }
+  // `Qwen_Qwen4-35B-A3B-Q4_K_M.gguf`: a publisher's `author_` prefix, not a fine-tune.
+  if (hit.index > 0 && !/^[a-z0-9][a-z0-9.-]*_$/.test(text.slice(0, hit.index))) return "variant";
+  const rest = text.slice(hit.index + hit[0].length)
+    .replace(/\.gguf$/, "")
+    .replace(/[-_]\d{5}-of-\d{5}$/, "")
+    // A bundled MTP head: `Q4_K_M_MTP_Q8_0` → `Q4_K_M MTP Q8_0`.
+    .replace(/_mtp(?:_|$)/g, " mtp ")
+    .replace(/^_/, "");
+  return rest.split(/[-\s:.]+/).filter(Boolean).every(token => CHECKPOINT_SUFFIX_TOKEN.test(token)) ? "base" : "variant";
+}
+
+/**
+ * Where the file name or id names the checkpoint, it decides; GGUF
+ * `general.name` only when they do not (official GGUFs carry names such as
+ * `MiniCPM5-15B-A2.5B-job1616654-iter000164` or `Huggingface`).
+ */
+function classifyCheckpoint(caps: ModelCapabilities | undefined, modelId: string | undefined, name: RegExp):
+  { kind: "base" | "variant"; nameSource: "file" | "metadata" } | undefined {
+  const byFile = [caps?.path, modelId].map(identity => checkpointIdentity(identity, name));
+  if (byFile.includes("variant")) return { kind: "variant", nameSource: "file" };
+  if (byFile.includes("base")) return { kind: "base", nameSource: "file" };
+  const byMetadata = checkpointIdentity(caps?.name, name);
+  return byMetadata ? { kind: byMetadata, nameSource: "metadata" } : undefined;
 }
 
 function namedProfile(h: string): ModelModeSet | undefined {
@@ -689,13 +761,13 @@ export function explainModelModes(caps?: ModelCapabilities, modelId?: string): P
   const h = haystack(caps, modelId);
   const arch = (caps?.architecture || "").toLowerCase();
   if (/^(?:dflash|gemma4[-_]assistant)$/.test(arch) || profileVariantExcluded(h)) return { via: "excluded" };
-  // Qwen4-35B-A3B shares the qwen4exp architecture with Flash-Next. A named
-  // variant must stop here: neither the base recipe nor the architecture
-  // fallback (whose Medium mode the Qwen4 template rejects) is verified for it.
-  const qwen4 = [caps?.name, caps?.path, modelId].map(qwen4Identity);
-  if (qwen4.includes("variant")) return { via: "unverified" };
-  if (qwen4.includes("base")) {
-    return { profile: QWEN4_MODES, via: "name", nameSource: qwen4[1] === "base" || qwen4[2] === "base" ? "file" : "metadata" };
+  // Strictly named checkpoints. A named variant stops here: neither the base
+  // recipe nor the architecture fallback is verified for it (Qwen4 shares
+  // qwen4exp with Flash-Next, whose Medium mode the Qwen4 template rejects).
+  for (const checkpoint of NAMED_CHECKPOINTS) {
+    const match = classifyCheckpoint(caps, modelId, checkpoint.name);
+    if (match?.kind === "variant") return { via: "unverified" };
+    if (match) return { profile: checkpoint.profile, via: "name", nameSource: match.nameSource };
   }
   const named = namedProfile(h);
   if (named) {
@@ -709,6 +781,11 @@ export function explainModelModes(caps?: ModelCapabilities, modelId?: string): P
   const byArch = (profile: ModelModeSet): ProfileMatch => ({ profile, via: "architecture" });
   if (/^gpt[-_]oss$/.test(arch)) return byArch(GPT_OSS_MODES);
   if (arch === "qwen4exp" || arch === "qwen4_exp") return byArch(QWEN4EXP_THINKING_MODES);
+  // Architectures that, so far, have one published checkpoint each.
+  if (arch === "ergo") return byArch(ERGO_MODES);
+  if (arch === "minicpm5_moe") return byArch(MINICPM5_MOE_MODES);
+  if (arch === "raon1") return byArch(RAON1_MINI_MODES);
+  if (arch === "hy_v4_flash") return byArch(HY4_FLASH_MODES);
   if (/^qwen(?:35|3_5)/.test(arch)) return byArch(QWEN35_THINKING_MODES);
   if (/^qwen3(?:moe)?$/.test(arch)) return byArch(QWEN3_THINKING_MODES);
   // Spark X2.5 and X2.6 share spark2_5; architecture alone cannot select
@@ -875,7 +952,8 @@ export function resolveModeParams(
   return { modeName, params: modeSet.modes[modeName] || {} };
 }
 
-const EFFORT_ORDER = ["none", ...SERVER_EFFORTS];
+// Template-specific "thinking off" values rank below every reasoning level.
+const EFFORT_ORDER = ["no_think", "off", "none", ...SERVER_EFFORTS];
 
 /**
  * The mode that answers soonest: one that turns thinking off, else the lowest

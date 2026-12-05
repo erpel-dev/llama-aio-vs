@@ -276,3 +276,21 @@ describe("extra server ports", () => {
     assert.deepEqual(parseServerPortList("70000"), { invalid: "70000" });
   });
 });
+
+describe("autoUpdateLlamaCpp preference", () => {
+  it("is off by default and only turns on for an explicit true", async (t) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "llama-config-autoupdate-"));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const file = path.join(dir, "config.json");
+    const config = new ConfigFile(file);
+    await config.ensureExists();
+    assert.equal(config.getPreferences().autoUpdateLlamaCpp, false);
+    await config.accessor().update("autoUpdateLlamaCpp", true);
+    assert.equal(new ConfigFile(file).accessor().get<boolean>("autoUpdateLlamaCpp"), true);
+    // A hand-edited non-boolean value stays off.
+    const raw = JSON.parse(fs.readFileSync(file, "utf8"));
+    raw.app.autoUpdateLlamaCpp = "yes";
+    fs.writeFileSync(file, JSON.stringify(raw));
+    assert.equal(new ConfigFile(file).getPreferences().autoUpdateLlamaCpp, false);
+  });
+});

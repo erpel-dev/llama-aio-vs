@@ -70,6 +70,10 @@ presets are likewise scenario recipes, not an effort ladder.
 | Qwen3.5 / 3.6 | General, **Coding**, No Think | General 1/.95/20, presence 1.5; Coding .6/.95/20, presence 0; off .7/.8/20, presence 1.5 |
 | Qwen3.8 / Flash-Next / Swift 1.5 | **XHigh**, Medium, Low, No Think | Think 1/.95/20, presence 0; off .7/.8/20, presence 1.5 |
 | Qwen4 35B-A3B | XHigh, **High**, Low, No Think | Think 1/.95/20, presence 0; off .7/.8/20, presence 1.5; preserves earlier thinking. Same `qwen4exp` GGUF architecture as Flash-Next, but the template rejects Medium |
+| Amazon Ergo | **Think** only | 1/.99; the card states a fixed reasoning effort ("always reasons"), so the template's default is kept |
+| MiniCPM5 15B-A2.5B | **Think**, No Think | Think 1/.95, min-p 0; off .7/.8/20, presence 1.5 (the card's general-task set) |
+| Raon-1 mini | **Think**, No Think | 1/.95/20, presence 1.5 in both modes. The card's effort levels are steering vectors only Raon's forks apply |
+| Hy4-flash | **Think (High)**, No Think | .9/1; `reasoning_effort` `high` or `no_think`, the only values the template accepts |
 | Gemma 4 | **Think**, No Think | 1/.95/64 |
 | Muse Glimmer | XHigh, **High**, Medium, Low | 1/.95/64; uses reasoning_strength; always thinks |
 
@@ -220,6 +224,26 @@ also overrides a server started with `--reasoning-effort`. A renamed Qwen4 GGUF
 that matches only by architecture still gets the Flash-Next ladder; a server
 that advertises `reasoning_effort_levels` in `/props` drops Medium and adds High.
 
+Ergo, MiniCPM5 15B-A2.5B, Raon-1 mini and Hy4-flash use the same per-identity
+checkpoint rule as Qwen4: a name followed only by publishing suffixes (quant
+type, `UD`, `GGUF`, `MXFP4`, a bundled `MTP` head, split numbering) is the
+checkpoint; any other word (`-Abliterated`, `-preview`, `-SFT`, a fine-tune
+prefix) makes it an unverified variant with no curated profile. A publisher's
+`author_` prefix (`Qwen_Qwen4-35B-A3B-Q4_K_M.gguf`) is not a fine-tune. The file
+name or ID decides before GGUF `general.name`, since official GGUFs carry names
+such as `MiniCPM5-15B-A2.5B-job1616654-iter000164` (MiniCPM5) or `Huggingface`
+(Hy4-flash). A renamed GGUF falls back to its architecture (`ergo`,
+`minicpm5_moe`, `raon1`, `hy_v4_flash`), each of which has one published
+checkpoint so far. Hy4-flash's `no_think` and Qwen4's `off` are kept when a
+server advertises `reasoning_effort_levels`, which only lists standard levels.
+
+Clef-Omni (`clef-omni`) is a decision model that scores typed options rather
+than generating chat text, Kyutai Hibiki (`moshi`) is realtime speech
+translation, and Apertus v1.5's template is gated behind the author's terms and
+its card publishes no sampler. They get no chat profile; the launcher still
+checks their minimum llama.cpp build (see
+[performance settings](performance-settings.md#llamacpp-version-guard)).
+
 Published `alias_of`, `aliases`, and `meta.aliases` can identify an opaque model
 too; conflicting alias families leave sampling free. A bare GGUF architecture
 tag (`qwen4exp`, `gemma4`, `gemma4_unified`, `muse-glimmer`) is shared by several
@@ -298,6 +322,11 @@ model repositories. Each entry can be inspected at
 `https://huggingface.co/<id>/tree/<revision>`.
 
 Additional author cards:
+
+- [Amazon Ergo, pinned](https://huggingface.co/Amazon-FMR/Ergo/blob/6c3135eb42c8ef2ae46eb693e1a503f57432ff26/README.md): recommended sampling 1/.99 and fixed reasoning effort.
+- [MiniCPM5 15B-A2.5B, pinned](https://huggingface.co/openbmb/MiniCPM5-15B-A2.5B/blob/7fb38b9e63b56bf2bf9558a961bccca65fc2d2b6/README.md): general-task thinking and non-thinking recipes.
+- [Raon-1 mini, pinned](https://huggingface.co/KRAFTON/Raon-1-mini/blob/0e4f53b9a81dd0fac2da1cf0967a8a960b9f7e25/README.md): sampling and reasoning-effort notes.
+- [Hy4-flash, pinned](https://huggingface.co/tencent/Hy4-flash/blob/1e3e4005da28b6ef7f53c1298b09c8e00bfc659e/README.md): `reasoning_effort` `high` / `no_think`, sampling .9/1.
 
 - [Qwen4 35B-A3B, pinned](https://huggingface.co/Qwen/Qwen4-35B-A3B/blob/849378c8db0d4537b7c6731738147378729d8920/generation_config.json): thinking sampler 1/.95/20. The non-thinking recipe and effort levels come from the [original ggml-org GGUF card](https://huggingface.co/ggml-org/Qwen4-35B-A3B-GGUF-old/blob/139730111990ae9f6dee8c4660d15a3b7a127c95/README.md); ggml-org later moved that upload to `-old` and republished split GGUFs under the original name. The check below renders the templates embedded in the pinned current ggml-org Q4_K, original ggml-org Q4_K_M and Unsloth UD-Q4_K_XL GGUFs.
 

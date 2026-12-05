@@ -1,6 +1,6 @@
 import * as fs from "fs";
 import * as vscode from "vscode";
-import { getLogPath, LaunchCancelledError, ProcessManager, TerminalLaunchError } from "@llama-aio/core";
+import { diagnoseModelLoadFailure, getLogPath, LaunchCancelledError, llamaBuildNumber, ProcessManager, TerminalLaunchError } from "@llama-aio/core";
 
 let channel: vscode.OutputChannel | undefined;
 let processManager: ProcessManager | undefined;
@@ -64,10 +64,21 @@ export async function copyServerCommandLine(): Promise<void> {
  * it is offered when an external terminal never ran llama-server. The prompt is
  * not awaited there, so the failed launch releases its claim before the retry.
  */
+/** What the failure report needs to offer a llama.cpp update. */
+export interface LaunchFailureUpdateContext {
+  installed?: { tag?: string; binaryVersion?: string };
+  /** Cached latest release tag, if known; no update is offered when installed is already that new. */
+  latestTag?: string;
+  /** System (PATH) binaries are updated by their package manager, not here. */
+  pathBackend?: boolean;
+  updateAndRetry: () => Promise<unknown>;
+}
+
 export async function reportLaunchFailure(
   prefix: string,
   error: unknown,
-  retryInBackground?: () => Promise<unknown>
+  retryInBackground?: () => Promise<unknown>,
+  update?: LaunchFailureUpdateContext
 ): Promise<void> {
   if (error instanceof LaunchCancelledError) {
     vscode.window.setStatusBarMessage("Llama AIO: server start cancelled", 4000);
@@ -92,6 +103,39 @@ export async function reportLaunchFailure(
         out.show(true);
       }
     });
+    return;
+  }
+  // llama.cpp loader errors ("unknown pre-tokenizer type: 'qwen4'") are long
+  // and cryptic; most mean the model is newer than the installed build.
+  const diagnosis = diagnoseModelLoadFailure(`${message}\n${processManager?.readRecentLogLines(80) || ""}`);
+  if (diagnosis && update) {
+    out.appendLine("");
+    out.appendLine(`# diagnosis: ${diagnosis.summary} (${diagnosis.evidence})`);
+    const installedBuild = llamaBuildNumber(update.installed);
+    const latestBuild = llamaBuildNumber({ tag: update.latestTag });
+    const onLatest = installedBuild !== undefined && latestBuild !== undefined && installedBuild >= latestBuild;
+    const cause = diagnosis.confidence === "definite"
+      ? "The model is newer than this llama.cpp build."
+      : "This usually means the model is newer than this llama.cpp build (or the file is damaged or mismatched).";
+    if (onLatest) {
+      const pick = await vscode.window.showErrorMessage(
+        `${prefix}: ${diagnosis.summary} Even the newest llama.cpp release (b${latestBuild}) cannot load it yet; it may need a later release or a fork.`,
+        "Show output"
+      );
+      if (pick === "Show output") out.show(true);
+      return;
+    }
+    const action = update.pathBackend ? undefined : "Update llama.cpp & retry";
+    const pick = await vscode.window.showErrorMessage(
+      `${prefix}: ${diagnosis.summary} ${cause}` +
+        (update.pathBackend ? " Update the system llama-server package, or switch to a Vulkan, CUDA, or CPU build." : ""),
+      ...(action ? [action, "Show output"] : ["Show output"])
+    );
+    if (pick === action) {
+      void update.updateAndRetry();
+    } else if (pick === "Show output") {
+      out.show(true);
+    }
     return;
   }
   const choice = await vscode.window.showErrorMessage(`${prefix}: ${message}`, "Show output");

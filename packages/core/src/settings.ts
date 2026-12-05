@@ -103,7 +103,9 @@ export class SettingsStore {
     const qwen4NeedsPle =
       isQwen4expArchitecture(caps.architecture) &&
       (caps.pleShare === undefined || !Number.isFinite(caps.pleShare));
-    if (!moeNeedsShare && !qwen4NeedsPle) {
+    // Blobs saved before the llama.cpp build guard lack the tokenizer / key fields.
+    const buildGuardMissing = caps.guardKeys === undefined;
+    if (!moeNeedsShare && !qwen4NeedsPle && !buildGuardMissing) {
       return false;
     }
     try {

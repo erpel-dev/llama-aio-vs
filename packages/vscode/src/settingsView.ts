@@ -115,6 +115,8 @@ export type ModelActions = {
   reinstallLlamaCpp: () => Promise<void>;
   installLlamaCppByTag: () => Promise<void>;
   installLlamaCppFromArchive: () => Promise<void>;
+  /** Install the newest release now if auto-update is on and no local server runs. */
+  autoUpdateLlamaCpp: () => Promise<void>;
   cancelLlamaInstall: () => void;
   retryLlamaInstall: () => Promise<void>;
   switchBackend: (backend: UiBackend) => Promise<void>;
@@ -671,6 +673,16 @@ export class SettingsViewProvider implements vscode.WebviewViewProvider {
             const enabled = !!(msg.payload && (msg.payload as { enabled?: boolean }).enabled);
             await this.store.getConfig().update("wikipediaLookupEnabled", enabled);
             await this.pushState();
+            break;
+          }
+          case "setAutoUpdateLlamaCpp": {
+            const enabled = !!(msg.payload && (msg.payload as { enabled?: boolean }).enabled);
+            await this.store.getConfig().update("autoUpdateLlamaCpp", enabled);
+            await this.pushState();
+            if (enabled) {
+              await this.modelActions.autoUpdateLlamaCpp();
+              await this.pushState();
+            }
             break;
           }
           case "setDuplicateToolCallGuardEnabled": {
@@ -1487,6 +1499,7 @@ export class SettingsViewProvider implements vscode.WebviewViewProvider {
         launchMode: resolveLaunchMode(this.store.getConfig().get<string>("launchMode")),
         launchModeFallback: this.processManager.launchModeFallbackReason() || "",
         updateCheck,
+        autoUpdateLlamaCpp: this.store.getConfig().get<boolean>("autoUpdateLlamaCpp") === true,
         memoryView: memoryView ?? null,
         profile: this.profileInfo(caps, launched?.modelPath, state.selectedModelPath),
         modeSampling: remoteMode

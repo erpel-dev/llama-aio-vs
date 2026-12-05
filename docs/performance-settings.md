@@ -52,6 +52,63 @@ GGUFs), or Hugging Face refuses a request such as with HTTP 429, a `qwen4exp`
 row falls back to the typical 40% share and shows the size with `≈`. The list
 appears immediately and updates once the measurement finishes.
 
+## llama.cpp version guard
+
+A model newer than the installed llama.cpp fails while loading, with an error
+deep in the server log, for example `unknown pre-tokenizer type: 'qwen4'`. Two
+checks turn that into a prompt to update:
+
+- **Before a local start or reload**, the selected GGUF is compared with a table
+  of minimum upstream builds (`packages/core/src/llamaBuildRequirements.ts`).
+  A model is identified by its architecture, its `tokenizer.ggml.pre`, or a
+  metadata key: Qwen4-35B-A3B keeps the older `qwen4exp` architecture and only
+  its `qwen4` pre-tokenizer is new; Apertus v1.5 keeps `apertus` and adds
+  `apertus.vocab_size_out`. When the installed build is older, a dialog offers
+  **Update llama.cpp** (then starts) or **Start anyway**. A System (PATH) binary
+  is updated by its package manager, so only **Start anyway** is offered there.
+- **After a failed start**, the error and the last log lines are matched
+  against llama.cpp's loader errors: unknown architecture, pre-tokenizer or
+  projector type (the build is too old), or a wrong tensor count, missing tensor
+  or tensor shape (usually too old, possibly a damaged or mismatched file). The
+  error toast explains this and offers **Update llama.cpp & retry**, unless the
+  installed build is already the newest release known, in which case it says
+  that a later release or a fork is needed. This also covers models the table
+  does not list yet.
+
+The installed build number comes from the release tag. Without one (a PATH or
+source build), `llama-server --version` is used; a source build from a shallow
+clone counts only its fetched commits and reports a much lower number, so the
+dialog says the number is what the binary reports and still offers to start.
+
+| Model | GGUF identity | First build | Support |
+| --- | --- | ---: | --- |
+| Qwen4-35B-A3B | `tokenizer.ggml.pre` = `qwen4` | b12969 | [#33626](https://github.com/ggml-org/llama.cpp/pull/33626) |
+| Amazon Ergo | `ergo` | b12938 | [#33485](https://github.com/ggml-org/llama.cpp/pull/33485) |
+| Cloudflare Clef-Omni | `clef-omni` | b12920 | [#33354](https://github.com/ggml-org/llama.cpp/pull/33354) |
+| Apertus v1.5 | `apertus.vocab_size_out` | b12898 | [#32880](https://github.com/ggml-org/llama.cpp/pull/32880) |
+| MiniCPM5 MoE | `minicpm5_moe` | b12847 | [#32644](https://github.com/ggml-org/llama.cpp/pull/32644) |
+| Raon-1 mini | `raon1`, pre-tokenizer `raon` | b12758 | [#32176](https://github.com/ggml-org/llama.cpp/pull/32176) |
+| Tencent Hy4-flash | `hy_v4_flash` | b12755 | [#32960](https://github.com/ggml-org/llama.cpp/pull/32960) |
+| Kyutai Hibiki | `moshi` | b12619 | [#32491](https://github.com/ggml-org/llama.cpp/pull/32491) |
+| Inkling 2 Mini | `inkling2_loop` | b12600 | [#32694](https://github.com/ggml-org/llama.cpp/pull/32694) |
+| Domyn Edge 4B | `domynedge`, pre-tokenizers `domyn-edge`, `f2llmv2` | b12568 | [#32559](https://github.com/ggml-org/llama.cpp/pull/32559) |
+
+Each build is the first release tag that contains the support commit. To add a
+model, find that commit's tag with `git ls-remote --tags origin` and the new
+architecture, pre-tokenizer or key in its diff of `src/llama-arch.cpp` and
+`src/llama-vocab.cpp`.
+
+### Automatic updates
+
+**Update llama.cpp automatically**, under llama.cpp → Backends & install options,
+is off by default. When on, Llama AIO installs the newest release for the active
+backend right before a local start or reload, about 90 seconds after VS Code
+opens, and every 6 hours, but only while no local server is running, so a chat
+in progress is never interrupted. It uses the cached release check (45 minutes)
+and does nothing for System (PATH) or a backend that is not installed yet.
+Installing a specific release tag or an archive turns it off, so a pinned build
+is not replaced; a notice says so.
+
 ## Compatibility
 
 The launcher probes the exact executable's `--help` using the same environment and runtime wrapper as server start. Each flag is checked independently; probabilistic drafting also requires that the help lists the `probabilistic` choice. This supports intermediate versions and forks/backports without assuming release numbers have the same meaning everywhere.

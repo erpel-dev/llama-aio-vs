@@ -1,5 +1,9 @@
 import {
+  checkModelBuildSupport,
   clearOverthinkingTokenCacheForEndpoint,
+  describeBuildRequirement,
+  peekCachedLatestReleaseTag,
+  readModelCapabilities as readModelCapabilitiesForGuard,
   ConfigFile,
   connectionHint,
   DownloadAbortError,
@@ -306,11 +310,64 @@ export function activate(context: vscode.ExtensionContext): void {
    * server came up. A reload stops the running server first, so it doubles
    * as "restart".
    */
+  /**
+   * Before a local launch: does the installed llama.cpp know this GGUF's
+   * format? An older build otherwise fails deep in the server log ("unknown
+   * pre-tokenizer type: 'qwen4'"). Offers to update first; resolves false to
+   * cancel the launch. Builds that cannot be identified are not blocked: a
+   * failed start is still diagnosed by {@link reportLaunchFailure}.
+   */
+  const confirmModelBuildSupport = async (): Promise<boolean> => {
+    if (store.isRemote()) return true;
+    const model = (store.getState().selectedModelPath || "").trim();
+    if (!model) return true;
+    let caps = store.getState().modelCapabilities;
+    if (caps?.path !== model || caps.guardKeys === undefined) {
+      try {
+        caps = readModelCapabilitiesForGuard(model);
+      } catch {
+        return true; // Unreadable GGUFs are reported by the launch itself.
+      }
+    }
+    const support = checkModelBuildSupport(caps, installer.getInstalledInfoCached());
+    if (support.status !== "too-old") return true;
+    const pathBackend = installer.resolveActiveUiBackend() === "path";
+    const update = "Update llama.cpp";
+    const anyway = "Start anyway";
+    const pick = await vscode.window.showWarningMessage(
+      `This model needs a newer llama.cpp. ${describeBuildRequirement(support)}`,
+      {
+        modal: true,
+        detail: pathBackend
+          ? "System (PATH) uses a package-managed llama-server: update that package, or switch to a Vulkan, CUDA, or CPU build in the sidebar."
+          : "An older build stops while loading the model with an error such as \"unknown pre-tokenizer type\" or \"unknown model architecture\".",
+      },
+      ...(pathBackend ? [anyway] : [update, anyway])
+    );
+    if (pick === anyway) return true;
+    if (pick !== update) return false;
+    if (!(await installLatestLlamaCpp(undefined, { offerRestart: false }))) return false;
+    const after = checkModelBuildSupport(caps, installer.getInstalledInfoCached(0));
+    if (after.status === "too-old") {
+      void vscode.window.showErrorMessage(`Still too old after updating. ${describeBuildRequirement(after)}`);
+      return false;
+    }
+    return true;
+  };
+
   const runLaunch = async (
     kind: "start" | "reload",
     opts: { confirmSpill?: boolean; progress?: boolean; failurePrefix?: string } = {}
   ): Promise<boolean> => {
     const title = kind === "reload" ? "Reloading llama-server…" : "Starting llama-server…";
+    // Before claiming the launch: updating llama.cpp takes the install lock
+    // and must not run inside a held launch claim.
+    if (!store.isRemote()) {
+      await autoUpdateLlamaCpp(true).catch(() => undefined);
+    }
+    if (!(await confirmModelBuildSupport())) {
+      return false;
+    }
     const token = processManager.claimLaunch(kind, title);
     if (!token) {
       void vscode.window.showWarningMessage(LAUNCH_IN_PROGRESS_MSG);
@@ -339,6 +396,16 @@ export function activate(context: vscode.ExtensionContext): void {
       await reportLaunchFailure(opts.failurePrefix ?? (kind === "reload" ? "Reload failed" : "Start failed"), e, async () => {
         await store.getConfig().update("launchMode", "background");
         await runLaunch(kind, opts);
+      }, {
+        installed: installer.getInstalledInfoCached(0),
+        latestTag: peekCachedLatestReleaseTag(),
+        pathBackend: installer.resolveActiveUiBackend() === "path",
+        // Not awaited by the toast: the failed launch releases its claim first.
+        updateAndRetry: async () => {
+          if (await installLatestLlamaCpp(undefined, { offerRestart: false })) {
+            await runLaunch(kind, opts);
+          }
+        },
       });
       return false;
     } finally {
@@ -522,15 +589,19 @@ export function activate(context: vscode.ExtensionContext): void {
    * open two dialogs, remembered Retry, error reporting, and the restart offer
    * when the server was up before. `prepare` returns undefined to stop early.
    */
-  const runInstall = async (failureLabel: string, prepare: () => Promise<InstallJob | undefined>): Promise<void> => {
+  const runInstallOk = async (
+    failureLabel: string,
+    prepare: () => Promise<InstallJob | undefined>,
+    opts: { offerRestart?: boolean } = {}
+  ): Promise<boolean> => {
     if (installBusy) {
-      return;
+      return false;
     }
     installBusy = true;
     try {
       const job = await prepare();
       if (!job) {
-        return;
+        return false;
       }
       // Keep the server up during the download. The installer takes a cross-window
       // lock, then stops llama-server immediately before replacing the bin dir.
@@ -539,15 +610,22 @@ export function activate(context: vscode.ExtensionContext): void {
         replayInstall = job.replay;
       }
       if ((await executeInstall(job.title, job.run)) === "ok") {
-        await afterBackendInstall(wasReady);
+        await afterBackendInstall(wasReady && opts.offerRestart !== false);
+        return true;
       }
+      return false;
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);
       postInstall({ status: "error", error: message, message });
       vscode.window.showErrorMessage(`${failureLabel}: ${message}`);
+      return false;
     } finally {
       installBusy = false;
     }
+  };
+
+  const runInstall = async (failureLabel: string, prepare: () => Promise<InstallJob | undefined>): Promise<void> => {
+    await runInstallOk(failureLabel, prepare);
   };
 
   /** Guard for tag / archive installs, which need a downloadable backend. */
@@ -562,8 +640,9 @@ export function activate(context: vscode.ExtensionContext): void {
     return true;
   };
 
-  const installLlamaCpp = (backendOverride?: UiBackend): Promise<void> =>
-    runInstall("Install failed", async () => {
+  /** Latest build for the active backend; resolves true once it is installed. */
+  const installLatestLlamaCpp = (backendOverride?: UiBackend, opts: { offerRestart?: boolean } = {}): Promise<boolean> =>
+    runInstallOk("Install failed", async () => {
       if (backendOverride === "path") {
         await installer.setBackend("path");
         await settingsView.pushState();
@@ -602,7 +681,47 @@ export function activate(context: vscode.ExtensionContext): void {
         run: (progress, signal) => installer.installOrUpgrade(progress, backendOverride, { signal }),
         replay: () => installLlamaCpp(backendOverride),
       };
-    });
+    }, opts);
+
+  const installLlamaCpp = async (backendOverride?: UiBackend): Promise<void> => {
+    await installLatestLlamaCpp(backendOverride);
+  };
+
+  /**
+   * "Update llama.cpp automatically": install the newest release for the
+   * active backend. `beforeLaunch` runs right before a start or reload (the
+   * installer stops a running server only just before swapping binaries, and
+   * the launch follows); otherwise it waits until no local server is up, so a
+   * running chat is never interrupted. Uses the cached release check; never
+   * installs a backend that is not installed yet, nor touches System (PATH).
+   */
+  // After a failed automatic install (offline, GitHub blocked), wait before the
+  // next attempt instead of delaying every launch with another download.
+  const AUTO_UPDATE_RETRY_MS = 6 * 60 * 60 * 1000;
+  let autoUpdateFailedAt = 0;
+  const autoUpdateLlamaCpp = async (beforeLaunch = false, force = false): Promise<void> => {
+    if (store.getConfig().get<boolean>("autoUpdateLlamaCpp") !== true || installBusy) return;
+    if (!force && Date.now() - autoUpdateFailedAt < AUTO_UPDATE_RETRY_MS) return;
+    const backend = installer.resolveActiveUiBackend();
+    if (backend === "path" || !installer.hasBackendInstalled(backend)) return;
+    if (!beforeLaunch && (processManager.isLaunchClaimed() || (!store.isRemote() && (await processManager.isHttpReady())))) return;
+    const check = await installer.getUpdateCheck(false);
+    if (check.checkFailed || !check.updateAvailable || !check.latestTag) return;
+    if (await installLatestLlamaCpp(undefined, { offerRestart: false })) {
+      autoUpdateFailedAt = 0;
+    } else if ((await installer.getUpdateCheck(false)).updateAvailable) {
+      autoUpdateFailedAt = Date.now(); // Still outdated: the install failed or was cancelled.
+    }
+  };
+
+  /** A manually chosen release must not be replaced by the next automatic update. */
+  const pinInstalledRelease = async (what: string): Promise<void> => {
+    if (store.getConfig().get<boolean>("autoUpdateLlamaCpp") !== true) return;
+    await store.getConfig().update("autoUpdateLlamaCpp", false);
+    void vscode.window.showInformationMessage(
+      `Automatic llama.cpp updates are now off, so ${what} stays installed. Turn them on again under llama.cpp → Backends & install options.`
+    );
+  };
 
   const reinstallLlamaCpp = async (): Promise<void> => {
     const backend = installer.resolveActiveUiBackend();
@@ -647,7 +766,15 @@ export function activate(context: vscode.ExtensionContext): void {
         postInstall({ status: "idle" });
         return undefined;
       }
-      return installTagJob(tagInput.trim(), backend);
+      const job = installTagJob(tagInput.trim(), backend);
+      return {
+        ...job,
+        run: async (progress, signal) => {
+          const result = await job.run(progress, signal);
+          await pinInstalledRelease(`release ${tagInput.trim()}`);
+          return result;
+        },
+      };
     });
 
   const installArchiveJob = (archivePath: string, backend: UiBackend, cudartPath?: string): InstallJob => ({
@@ -695,7 +822,15 @@ export function activate(context: vscode.ExtensionContext): void {
           }
         }
       }
-      return installArchiveJob(archivePath, backend, cudartPath);
+      const job = installArchiveJob(archivePath, backend, cudartPath);
+      return {
+        ...job,
+        run: async (progress, signal) => {
+          const result = await job.run(progress, signal);
+          await pinInstalledRelease(`the build from ${path.basename(archivePath)}`);
+          return result;
+        },
+      };
     });
 
   const cancelLlamaInstall = () => {
@@ -799,6 +934,7 @@ export function activate(context: vscode.ExtensionContext): void {
       reinstallLlamaCpp,
       installLlamaCppByTag,
       installLlamaCppFromArchive,
+      autoUpdateLlamaCpp: () => autoUpdateLlamaCpp(false, true),
       cancelLlamaInstall,
       retryLlamaInstall,
       switchBackend,
@@ -1141,6 +1277,11 @@ export function activate(context: vscode.ExtensionContext): void {
       });
   }, 5000);
   context.subscriptions.push({ dispose: () => clearInterval(interval) });
+  // Automatic llama.cpp updates while idle: shortly after startup, then every
+  // 6 hours. Launches update first on their own (see runLaunch).
+  const autoUpdateFirst = setTimeout(() => void autoUpdateLlamaCpp().catch(() => undefined), 90_000);
+  const autoUpdateInterval = setInterval(() => void autoUpdateLlamaCpp().catch(() => undefined), 6 * 60 * 60 * 1000);
+  context.subscriptions.push({ dispose: () => { clearTimeout(autoUpdateFirst); clearInterval(autoUpdateInterval); } });
 
   let sidebarPerfTimer: NodeJS.Timeout | undefined;
   context.subscriptions.push(
