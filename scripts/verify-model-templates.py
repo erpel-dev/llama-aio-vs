@@ -91,9 +91,9 @@ def main():
         "parameters": {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]}}}
     plain = [{"role": "user", "content": "Read README.md."}]
     history = plain + [{"role": "assistant", "content": "", "reasoning_content": "I need the file.",
-        "tool_calls": [{"id": "call_1", "type": "function", "function": {
+        "tool_calls": [{"id": "call00001", "type": "function", "function": {
             "name": "read_file", "arguments": {"path": "README.md"}}}]},
-        {"role": "tool", "name": "read_file", "tool_call_id": "call_1", "content": "Example project."},
+        {"role": "tool", "name": "read_file", "tool_call_id": "call00001", "content": "Example project."},
         {"role": "user", "content": "Summarize it."}]
     count = 0
     for source in sources:
@@ -141,10 +141,22 @@ def main():
         profile = json.loads(subprocess.check_output(["node", "-e", code, source["id"]], cwd=root))
         outputs = {}
         for mode, params in profile["modes"].items():
-            for fixture, messages in [("plain", plain), ("tools", history)]:
+            # `noTools`: the author template has no tool role (Gemma 3); llama.cpp
+            # falls back to its generic tool format, so only the plain prompt is ours.
+            fixtures = [("plain", plain)] + ([] if source.get("noTools") else [("tools", history)])
+            for fixture, messages in fixtures:
+                if source.get("stringArguments"):
+                    # OpenAI wire format: llama.cpp passes JSON-string arguments
+                    # to templates that concatenate them (DeepSeek V3.1 / R1).
+                    messages = copy.deepcopy(messages)
+                    for message in messages:
+                        for call in message.get("tool_calls", []):
+                            call["function"]["arguments"] = json.dumps(call["function"]["arguments"])
                 context = {key: (value.get("content", "") if isinstance(value, dict) else value)
                            for key, value in tokenizer.items() if key.endswith("_token")}
-                context.update(messages=messages, tools=[tool], add_generation_prompt=True)
+                context.update(messages=messages, add_generation_prompt=True)
+                if not source.get("noTools"):
+                    context.update(tools=[tool])
                 context.update(params.get("chat_template_kwargs", {}))
                 if encoder:
                     conversation = copy.deepcopy(messages)
@@ -169,7 +181,38 @@ def main():
         for index, (left, lp) in enumerate(modes):
             for right, rp in modes[index + 1:]:
                 if lp.get("chat_template_kwargs") != rp.get("chat_template_kwargs"):
-                    assert any(outputs[left, fixture] != outputs[right, fixture] for fixture in ["plain", "tools"]), (source["id"], left, right)
+                    assert any(outputs[left, fixture] != outputs[right, fixture] for fixture, _ in fixtures), (source["id"], left, right)
+        # llama-server merges --chat-template-kwargs (and --reasoning-effort)
+        # defaults under each request's kwargs. A mode must set every control
+        # another mode sets, or a server default for that control changes it.
+        if not encoder:
+            for mode, params in modes:
+                own = params.get("chat_template_kwargs", {})
+                for other, other_params in modes:
+                    default = other_params.get("chat_template_kwargs", {})
+                    if other == mode or not set(default) - set(own):
+                        continue
+                    merged = {key: (value.get("content", "") if isinstance(value, dict) else value)
+                              for key, value in tokenizer.items() if key.endswith("_token")}
+                    merged.update(messages=plain, add_generation_prompt=True, **{**default, **own})
+                    if not source.get("noTools"):
+                        merged["tools"] = [tool]
+                    assert compiled.render(**merged) == outputs[mode, "plain"], (
+                        source["id"], mode, f"changes under a server default of {other}'s {sorted(set(default) - set(own))}")
+        # Semantic markers per mode (plain chat, generation prompt included):
+        # the prompt must say what the preset claims, not merely differ.
+        # Expectations are written per pinned source, independently of the
+        # profile: they must name exactly the modes the profile advertises.
+        if "expect" in source:
+            assert set(source["expect"]) == set(profile["modes"]), (source["id"], sorted(source["expect"]), sorted(profile["modes"]))
+        for mode, expected in source.get("expect", {}).items():
+            rendered = outputs[mode, "plain"]
+            if "endsWith" in expected:
+                assert rendered.rstrip().endswith(expected["endsWith"]), (source["id"], mode, rendered[-160:])
+            for marker in expected.get("contains", []):
+                assert marker in rendered, (source["id"], mode, marker, rendered[-160:])
+            for marker in expected.get("excludes", []):
+                assert marker not in rendered, (source["id"], mode, marker, rendered[-160:])
         if source["id"] == "Nanbeige/Nanbeige4.3-33B":
             assert "I need the file." in outputs["Think (Agent)", "tools"]
             assert "I need the file." not in outputs["Think (Chat)", "tools"]

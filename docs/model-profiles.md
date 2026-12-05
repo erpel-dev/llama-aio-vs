@@ -76,6 +76,67 @@ presets are likewise scenario recipes, not an effort ladder.
 | Hy4-flash | **Think (High)**, No Think | .9/1; `reasoning_effort` `high` or `no_think`, the only values the template accepts |
 | Gemma 4 | **Think**, No Think | 1/.95/64 |
 | Muse Glimmer | XHigh, **High**, Medium, Low | 1/.95/64; uses reasoning_strength; always thinks |
+| Llama 3.1 8B / 3.2 1B, 3B / 3.3 70B Instruct | **No Think** only | .6/.9 from Meta's generation config (3.1 70B's copy was not readable, so it stays generic) |
+| Llama 4 Scout / Maverick Instruct | **No Think** only | .6/.9 |
+| Gemma 3 1B / 4B / 12B / 27B IT (incl. QAT) | **No Think** only | 1/.95/64. The template has no tool role |
+| Gemma 3n E2B / E4B IT | **No Think** only | 1/.95/64. The template has no tool role |
+| Qwen3-VL Instruct (2B–235B) | **No Think** only | .7/.8/20, presence 1.5 (the card's VL set) |
+| Qwen3-VL Thinking 2B / 4B / 8B | **Think** only | 1/.95/20 |
+| Qwen3-VL Thinking 32B / 30B-A3B / 235B-A22B | **Think** only | .8/.95/20 |
+| Qwen3-Next 80B-A3B Instruct / Thinking | **No Think** / **Think** only | Instruct .7/.8/20; Thinking .6/.95/20 |
+| Phi-4 Reasoning / Reasoning Plus | **Think** only | .8/.95/50. No tool role in the template |
+| Phi-4 Mini Reasoning | **Think** only | .8/.95. No tool role in the template |
+| Nemotron Super 49B v1.5 / Nano 9B v2 | **Think** only | .6/.95. These templates switch reasoning off only for a `/no_think` system prompt, so there is no No Think preset |
+| Nemotron 3 Super 120B / Labs 3 Puzzle 75B | **Think**, Low, No Think | 1/.95; Low sets `low_effort` |
+| Nemotron 3 Ultra 550B / 3.5 Bolt 74B | **Think**, Medium, No Think | 1/.95; Medium sets `medium_effort` |
+| Nemotron 3.5 Lightning 30B | **Think**, No Think | 1/.95 |
+| Falcon-H1R 7B | **Think** only | .6/.95 |
+| North Mini Code 1.0 | **Think**, No Think | 1/.95; Cohere's `reasoning` flag |
+| Olmo 3 / 3.1 Instruct | **No Think** only | .6/.95 |
+| Olmo 3 / 3.1 Think | **Think** only | .6/.95. No tool role in the 7B Think template |
+| DeepSeek V3.1 | **Think**, No Think | .6/.95; the template's `thinking` flag |
+| DeepSeek R1 0528 | **Think** only | .6/.95 |
+| Kimi K2 Thinking / Instruct 0905 | **Think** / **No Think** only | Thinking temperature 1; Instruct .6 |
+| GLM-4.7 / GLM-4.7-Flash / GLM-5.1 | **Think**, No Think | 1/.95 |
+| GLM-4.6 | **Think**, No Think | 1/.95/40 |
+| GLM-Z1 9B / 32B 0414 | **Think** only | .6/.95/40 |
+| GLM-5.2 | **Max**, High, No Think | 1/.95; the template accepts only `high`, else Max |
+| BitNet b1.58 2B4T | **No Think** only | .6/.9 |
+| EXAONE 4.5 33B | **Think**, No Think | 1/.95, presence 1.5 |
+| K-EXAONE 236B / 2.0 750B | **Think**, No Think | 1/.95 |
+| Ling 3.0-flash / 3.1-flash | **Think**, No Think | 3.0: .6/.95/20; 3.1: 1/.95/20 |
+| dots.llm1.inst | **No Think** only | .7/.8 |
+| AFM-4.5B | **No Think** only | .5/.95/50, repeat penalty 1.1 |
+| Trinity Mini | **No Think** only | .15/.75/50, min-p .06 |
+| Trinity Large Preview | **No Think** only | .8/.8 from the generation config |
+| Trinity Large Thinking | **Think** only | .6/.95/50 (the card recommends .45–.6 and uses .6 in its example) |
+| Laguna XS.2 / XS 2.1 / S 2.1 / M.1 | **Think**, No Think | 1/1; the 2.1 models add top-k 20. The template defaults thinking off, so Think sets it explicitly |
+| ERNIE 4.5 21B-A3B Thinking | **Think** only | .6/.95 |
+| ERNIE 4.5 PT (0.3B / 21B-A3B / 300B-A47B) | **No Think** only | .8/.8 |
+| Hy3 | High, Low, **No Think** | .9/1; `reasoning_effort` (template default `no_think`) |
+| Hy4 | **Think (High)**, No Think | .9/1; same controls as Hy4-flash |
+| LFM2.5 8B-A1B | **Think** only | .2, top-k 80, repeat penalty 1.05 |
+| ZAYA1 8B | **General**, Coding, No Think | General/off 1/.95; Coding .6/.95 |
+| Seed-OSS 36B Instruct | **Think**, No Think | 1.1/.95; `thinking_budget` -1 (unlimited) or 0 |
+| Apertus 8B 2509 / v1.1 4B Instruct | **No Think** only | .8/.9. The cards describe no reasoning mode, so the template's deliberation switch stays off |
+| MiniMax M2 / M2.1 / M2.5 / M2.7 | **Think** only | 1/.95/40 |
+| MiniMax M3 | Think, **Adaptive**, No Think | 1/.95; `thinking_mode` enabled / adaptive / disabled |
+| Mistral Small 3.2 / Devstral Small 2 | **No Think** only | Temperature .15 |
+| Ministral 3 Reasoning 3B / 8B / 14B | **Think** only | 3B / 8B .7/.95; 14B 1/.95 |
+| Leanstral 1.5 | **High**, No Think | Temperature 1; `reasoning_effort` high / none |
+| Mistral Small 4 | High, **No Think** | Temperature .7 (the card allows 0–.7 without reasoning); the template defaults to none |
+| Mistral Large 4 | **High**, Medium, Low | 1/.95; no off setting |
+| MiMo V2.5 / V2.6 Flash / Pro (RL, MOPD) | **Think**, No Think | 1/.95 |
+| Step-3.5-Flash | **Agent**, Chat | Agent 1/.95; Chat .6/.95; always reasons |
+| Nanbeige4.2 3B | **Think**, No Think | .6/.95/20; preserves earlier thinking |
+| K2-Horizon 7B / 32B / MoVA 36B-A4B | **High**, Medium, Low | 1/.95 |
+| Beam 1.0 501B-A23B | **Max**, XHigh, High, Medium, Low, Minimal | .7/.99 |
+| Kolibri-1 / Bienenelfe-1 | **High**, Medium, Low, No Think | 1/.97/128 |
+| Ripple 65B Preview | **Think** only | 1/.95 |
+| Limite 1B Violetto | **No Think** only | .6/.95; text-only template without tools |
+| Xing4.0 29B-A4B | **Think**, No Think | 1/.95, repeat penalty 1.05 |
+| Metis-1.6 Logos | **Think**, No Think | Think .8/.95/20, repeat penalty 1.05; off .3/.95/20 |
+| MiniCPM5 1B | **Think**, No Think | Think .9/.95; off .7/.95 |
 
 Slash-separated numeric recipes above mean temperature / top-p / top-k.
 Profiles reset frequency penalty to 0 and repeat penalty to 1 unless specified.
@@ -317,8 +378,9 @@ tool conversion, and the selected sampler/template parameters.
 
 The pinned author revisions for recipes and templates are recorded in
 [model-profile-sources.json](../scripts/model-profile-sources.json). This includes
-the official Qwen, XHToken, OpenAI, Z.ai, Ornith, NVIDIA, LiquidAI, and Google
-model repositories. Each entry can be inspected at
+the official Qwen, XHToken, OpenAI, Z.ai, Ornith, NVIDIA, LiquidAI, Google,
+Microsoft, Mistral, DeepSeek, Moonshot, MiniMax, LG, Baidu, Tencent and other
+author repositories surveyed below. Each entry can be inspected at
 `https://huggingface.co/<id>/tree/<revision>`.
 
 Additional author cards:
@@ -338,6 +400,62 @@ Additional author cards:
 - [Nanbeige4.3 33B, pinned](https://huggingface.co/Nanbeige/Nanbeige4.3-33B/blob/c1093c501cc6460427c0ac634db7223d0450c0ee/README.md): agent/chat samplers, binary thinking control, reasoning-history policy, XML tools, and 512K model context.
 - [Bonsai 2 27B, pinned](https://huggingface.co/prism-ml/Ternary-Bonsai-2-27B-gguf/blob/b072e1d3b35a0a630cece372c2127528e0994386/README.md): sampler and supported efforts; the repository publishes GGUFs, so template verification uses its Qwen3.8 base rather than claiming a direct Bonsai template render.
 - [Muse Glimmer, pinned](https://huggingface.co/meta-models/Muse-Glimmer-30B-GGUF/blob/b44f1072cf75e918a1b82a3a17b45c4389b076e7/README.md): existing reasoning_strength controls and sampler; no standalone author template was available for this check.
+
+### Architecture coverage
+
+The December 2026 survey went through all 186 text-generation architectures in
+llama.cpp master (`a105b192`). For each one it took the author's flagship instruct
+checkpoints and added a profile where the author publishes a sampler (in the
+model card or `generation_config.json`) and the template rendered for every mode.
+For gated Meta and Google repos, the sampler and template come from
+Unsloth's verbatim copies. Matching is by checkpoint name. An architecture
+fallback is used only where every published checkpoint shares one recipe:
+`minimax-m2`, `minimax-m3`, `exaone-moe`, `kolibri1`, `zaya1`, `k2-horizon`,
+`beam`, `xing4_0`, `limite`, `mistral-large4` and `ricursive`. Architectures
+such as `llama`, `gemma3`, `mistral3`, `seed_oss`, `hy_v3`, `olmo2`,
+`laguna`, `step35` and `deepseek2` carry many unrelated fine-tunes, so they
+stay generic unless a named checkpoint matches. On remote connections the
+eleven tags above count as bare architecture identities, like `qwen4exp`. Some
+also spell a checkpoint name (`minimax-m2`), so they are resolved only after
+every specific alias, path, name and id. An unverified specific identity
+still blocks them.
+
+Each surveyed source with more than one mode lists the prompt markers its
+modes must produce (`expect` in the sources file), written per pinned
+template rather than derived from the profile. Examples are the generation
+prompt's opening or closing think tag, MiniMax M3's adaptive prompt with
+neither tag, Seed-OSS's zero-budget reflection, and the effort line in GLM-5.2,
+Beam, Kolibri, Hy3 and Mistral's `[MODEL_SETTINGS]`. A swapped or inert preset
+fails the check. The check also renders every mode under each other mode's
+controls as server defaults (llama-server merges `--chat-template-kwargs`
+under the request). That is why Nemotron's Think sets `low_effort` /
+`medium_effort` to false and Seed-OSS's Think sets `thinking_budget` to -1.
+
+Some templates (Gemma 3 / 3n, Phi-4 Reasoning, Olmo 3 Think, GLM-Z1, BitNet,
+dots.llm1, AFM, ERNIE PT, Apertus and Limite) have no tool role or reject
+OpenAI-style tool definitions. Their sources set `noTools`, which limits the
+template check to plain chat. With tools, llama.cpp falls back to its generic
+tool format or rejects the request. DeepSeek V3.1 / R1 concatenate tool-call
+arguments, so their check passes arguments as JSON strings, as llama.cpp does
+(`stringArguments`).
+
+Not profiled:
+
+- **Not chat models:** embedding, reranker, TTS, OCR, decision, diffusion
+  (including Clover), draft/MTP and encoder architectures, as well as legacy
+  architectures that only publish base weights.
+- **Gated with no verbatim mirror:** Cohere Command A and tiny-aya, Muse Spark.
+- **Sampling given only in code examples or as a range:** Jamba, Ling 2.0,
+  Maincoder, talkie, Phi-4 / Phi-4 mini instruct and Phi tiny MoE
+  (temperature-0 examples), Phi-4 mini flash reasoning, Trinity Nano Preview,
+  EXAONE 4.0 ("below 0.6"), Ministral 3 Instruct ("below 0.1").
+- **No published recipe:** Granite 4.x, Kimi Linear, Inkling 2 Small, Maple,
+  DFM Mimir, SenseNova U1.6, Step-3.7-Flash, OLMoE.
+- **Not verifiable:** Hunyuan 7B / A13B (the card's thinking switch is missing
+  from the repository template), Qwen2.5-VL (greedy generation config), MiniMax M1 (its
+  template needs typed content parts that the check cannot render).
+- **No template in the repository:** DeepSeek V3.2 / V4, Kimi K3 / K3.1. Their
+  templates exist only inside multi-hundred-GB GGUFs.
 
 `npm test` checks identity boundaries, advertised modes, CLI selections, numeric
 samplers, and complete extension HTTP requests through opaque remote IDs.

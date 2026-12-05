@@ -438,7 +438,7 @@ describe("resolveModelModes", () => {
     assert.equal(set.modes["No Think"], undefined);
   });
 
-  it("gives Gemma 4 Think / No Think and ignores Gemma 3", () => {
+  it("gives Gemma 4 Think / No Think and Gemma 3 its own instruct recipe", () => {
     const gemma4 = resolveModelModes(
       denseCaps({
         architecture: "gemma4",
@@ -454,9 +454,10 @@ describe("resolveModelModes", () => {
     assert.equal(gemma4.modes.Think.top_k, 64);
 
     assert.equal(
-      resolveModelModes(denseCaps({ architecture: "gemma3", path: "/models/gemma-3-12b-it.gguf" })),
-      undefined
+      resolveModelModes(denseCaps({ architecture: "gemma3", path: "/models/gemma-3-12b-it.gguf" }))?.familyLabel,
+      "Gemma 3"
     );
+    assert.equal(resolveModelModes(denseCaps({ architecture: "gemma3", path: "/models/gemma-3-12b-pt.gguf" })), undefined);
     assert.equal(resolveModelModes(undefined, "mtp-gemma-4-12B-it.gguf"), undefined);
   });
 });
@@ -538,5 +539,161 @@ describe("quickestModeName", () => {
     const real = resolveModelModes(undefined, "qwen3.5-2b-q4_k_m");
     assert.ok(real);
     assert.equal(real.modes[quickestModeName(real)].chat_template_kwargs?.enable_thinking, false);
+  });
+});
+
+describe("architecture survey profiles", () => {
+  const family = (id: string, arch?: string) => {
+    const match = arch
+      ? explainModelModes(denseCaps({ architecture: arch, name: "Huggingface", path: `/m/${id}-Q4_K_M.gguf` }))
+      : explainModelModes(undefined, id);
+    return match.via === "name" ? match.profile?.familyLabel : match.via;
+  };
+
+  it("names one verified checkpoint family per llama.cpp architecture", () => {
+    for (const [id, label] of [
+      ["meta-llama/Llama-3.1-8B-Instruct", "Llama 3.x Instruct"], ["unsloth/Llama-3.3-70B-Instruct", "Llama 3.x Instruct"],
+      ["Meta-Llama-3.1-8B-Instruct", "Llama 3.x Instruct"], ["meta-llama/Llama-4-Scout-17B-16E-Instruct", "Llama 4"],
+      ["google/gemma-3-27b-it", "Gemma 3"], ["google/gemma-3-27b-it-qat-q4_0-gguf", "Gemma 3"],
+      ["google/gemma-3n-E4B-it", "Gemma 3n"],
+      ["Qwen/Qwen3-VL-8B-Instruct", "Qwen3-VL Instruct"], ["Qwen/Qwen3-VL-8B-Thinking", "Qwen3-VL Thinking (2B-8B)"],
+      ["Qwen/Qwen3-VL-30B-A3B-Thinking", "Qwen3-VL Thinking (30B+)"], ["Qwen/Qwen3-Next-80B-A3B-Thinking", "Qwen3-Next Thinking"],
+      ["microsoft/Phi-4-reasoning-plus", "Phi-4 Reasoning"], ["microsoft/Phi-4-mini-reasoning", "Phi-4 Mini Reasoning"],
+      ["nvidia/Llama-3_3-Nemotron-Super-49B-v1_5", "Nemotron Super 49B v1.5"],
+      ["nvidia/NVIDIA-Nemotron-3-Super-120B-A12B-BF16", "Nemotron 3 Super 120B"],
+      ["nvidia/NVIDIA-Nemotron-3.5-Bolt-74B-A9B-BF16", "Nemotron 3.5 Bolt 74B"],
+      ["tiiuae/Falcon-H1R-7B", "Falcon-H1R 7B"], ["CohereLabs/North-Mini-Code-1.0", "North Mini Code 1.0"],
+      ["allenai/Olmo-3.1-32B-Think", "Olmo 3 Think"], ["allenai/Olmo-3-7B-Instruct", "Olmo 3 Instruct"],
+      ["deepseek-ai/DeepSeek-V3.1", "DeepSeek V3.1"], ["moonshotai/Kimi-K2-Thinking", "Kimi K2 Thinking"],
+      ["zai-org/GLM-4.7-Flash", "GLM-4.7-Flash"], ["zai-org/GLM-4.7", "GLM-4.7"], ["zai-org/GLM-5.2", "GLM-5.2"],
+      ["LGAI-EXAONE/K-EXAONE-2.0-750B-A37B", "K-EXAONE"], ["inclusionAI/Ling-3.1-flash", "Ling-3.1-flash"],
+      ["arcee-ai/Trinity-Large-Preview", "Trinity Large Preview"], ["poolside/Laguna-XS.2", "Laguna XS.2"], ["poolside/Laguna-S-2.1", "Laguna 2.1 (XS / S)"],
+      ["baidu/ERNIE-4.5-0.3B-PT", "ERNIE-4.5 PT"], ["tencent/Hy3", "Hy3"], ["tencent/Hy4", "Hy4"],
+      ["tencent/Hy4-flash", "Hy4-flash"], ["MiniMaxAI/MiniMax-M2.7", "MiniMax M2"], ["MiniMaxAI/MiniMax-M3", "MiniMax M3"],
+      ["unsloth/Mistral-Small-3.2-24B-Instruct-2506", "Mistral Small 3.2"],
+      ["mistralai/Ministral-3-14B-Reasoning-2512", "Ministral 3 14B Reasoning"],
+      ["mistralai/Ministral-3-3B-Reasoning-2512", "Ministral 3 Reasoning (3B / 8B)"],
+      ["mistralai/Mistral-Large-4-1T-A52B", "Mistral Large 4"], ["XiaomiMiMo/MiMo-V2.6-Pro-RL", "MiMo V2.5 / V2.6"],
+      ["IFM/K2-Horizon-MoVA-36B-A4B", "K2-Horizon"], ["Aleph-Alpha/Bienenelfe-1", "Kolibri-1"],
+      ["openbmb/MiniCPM5-1B", "MiniCPM5 1B"], ["openbmb/MiniCPM5-2B", "MiniCPM5 2B"],
+    ] as const) {
+      assert.equal(family(id), label, id);
+    }
+    // Local GGUFs: publisher prefixes and split or quant suffixes keep the identity.
+    assert.equal(family("bartowski_Kimi-K2-Instruct-0905", "deepseek2"), "Kimi K2 Instruct 0905");
+    assert.equal(family("gemma-3-12b-it-UD", "gemma3"), "Gemma 3");
+  });
+
+  it("leaves fine-tunes, base models and unlisted sizes unverified", () => {
+    for (const id of ["Llama-3.1-8B-Instruct-abliterated", "gemma-3-27b-it-uncensored", "Qwen3-VL-8B-Thinking-FP8-Dynamic-Distill",
+      "GLM-4.7-Flash-REAP-23B", "MiniMax-M2.9", "DeepSeek-R1-0528-Qwen3-8B", "Hy4-Flash-Maya"]) {
+      assert.equal(explainModelModes(undefined, id).via, "unverified", id);
+    }
+    assert.equal(explainModelModes(denseCaps({ architecture: "gemma3", path: "/m/gemma-3-12b-pt.gguf" })).profile, undefined);
+    for (const file of ["Llama-3.1-405B-Instruct", "Llama-3.1-70B-Instruct"]) {
+      assert.equal(explainModelModes(denseCaps({ architecture: "llama", path: `/m/${file}.gguf` })).profile, undefined, file);
+    }
+  });
+
+  it("uses each family's published sampler and template controls", () => {
+    const get = (id: string) => resolveModelModes(undefined, id)!;
+    const llama = get("Llama-3.2-3B-Instruct");
+    assert.deepEqual(Object.keys(llama.modes), ["No Think"]);
+    assert.equal(llama.modes["No Think"].temperature, 0.6);
+    assert.equal(llama.modes["No Think"].top_p, 0.9);
+    assert.equal(get("gemma-3-4b-it").modes["No Think"].top_k, 64);
+    assert.equal(get("Qwen3-VL-4B-Instruct").modes["No Think"].presence_penalty, 1.5);
+
+    const super120 = get("NVIDIA-Nemotron-3-Super-120B-A12B-BF16");
+    assert.deepEqual(Object.keys(super120.modes), ["Think", "Think (Low)", "No Think"]);
+    assert.deepEqual(super120.modes["Think (Low)"].chat_template_kwargs, { enable_thinking: true, low_effort: true });
+    assert.deepEqual(super120.modes.Think.chat_template_kwargs, { low_effort: false, enable_thinking: true });
+    assert.deepEqual(get("NVIDIA-Nemotron-3-Ultra-550B-A55B-BF16").modes["Think (Medium)"].chat_template_kwargs,
+      { enable_thinking: true, medium_effort: true });
+    // The 49B template only reads `/no_think` from the system prompt.
+    assert.deepEqual(Object.keys(get("Llama-3_3-Nemotron-Super-49B-v1_5").modes), ["Think"]);
+
+    assert.deepEqual(get("DeepSeek-V3.1").modes["No Think"].chat_template_kwargs, { thinking: false });
+    assert.deepEqual(get("North-Mini-Code-1.0").modes.Think.chat_template_kwargs, { reasoning: true });
+    assert.deepEqual(get("Seed-OSS-36B-Instruct").modes["No Think"].chat_template_kwargs, { thinking_budget: 0 });
+    assert.deepEqual(get("Seed-OSS-36B-Instruct").modes.Think.chat_template_kwargs, { thinking_budget: -1 });
+    assert.equal(get("Seed-OSS-36B-Instruct").modes.Think.temperature, 1.1);
+    // Laguna's template defaults thinking off, so Think must say so explicitly.
+    assert.deepEqual(get("Laguna-M.1").modes.Think.chat_template_kwargs, { enable_thinking: true });
+    assert.equal(get("Laguna-XS-2.1").modes.Think.top_k, 20);
+
+    const m3 = get("MiniMax-M3");
+    assert.equal(m3.defaultMode, "Think (Adaptive)");
+    assert.deepEqual(m3.modes["Think (Adaptive)"].chat_template_kwargs, { thinking_mode: "adaptive" });
+    assert.equal(buildModeConfigurationSchema(m3).properties.reasoningEffort && true, true);
+
+    const glm52 = get("GLM-5.2");
+    assert.deepEqual(Object.keys(glm52.modes), ["Think (Max)", "Think (High)", "No Think"]);
+    assert.equal(glm52.modes["Think (High)"].chat_template_kwargs?.reasoning_effort, "high");
+    assert.equal(get("GLM-4.6").modes.Think.top_k, 40);
+
+    const hy3 = get("Hy3");
+    assert.equal(hy3.defaultMode, "No Think");
+    assert.deepEqual(hy3.modes["Think (Low)"].chat_template_kwargs, { reasoning_effort: "low" });
+    assert.equal(get("Hy4").defaultMode, "Think (High)");
+
+    assert.deepEqual(get("Mistral-Small-4-119B-2603").modes["No Think"].chat_template_kwargs, { reasoning_effort: "none" });
+    assert.equal(get("Mistral-Small-4-119B-2603").defaultMode, "No Think");
+    assert.equal(get("Leanstral-1.5-119B-A6B").defaultMode, "Think (High)");
+    assert.deepEqual(Object.keys(get("Mistral-Large-4-1T-A52B").modes), ["Think (High)", "Think (Medium)", "Think (Low)"]);
+    assert.equal(get("Beam-1.0-501B-A23B").defaultMode, "Think (Max)");
+    assert.deepEqual(get("Kolibri-1").modes["No Think"].chat_template_kwargs, { reasoning_effort: "none" });
+    assert.deepEqual(get("Nanbeige4.2-3B").modes["No Think"].chat_template_kwargs, { preserve_thinking: true, enable_thinking: false });
+
+    const metis = get("Metis-1.6-Logos");
+    assert.equal(metis.modes.Think.repetition_penalty, 1.05);
+    assert.equal(metis.modes["No Think"].temperature, 0.3);
+    assert.equal(get("Trinity-Mini").modes["No Think"].min_p, 0.06);
+  });
+
+  it("resolves remote architecture tags only after every specific identity", () => {
+    const remote = (info: Parameters<typeof explainRemoteModelModes>[0]) => {
+      const match = explainRemoteModelModes(info);
+      return [match.via, match.profile?.familyLabel, match.identityField].join(" ");
+    };
+    // `minimax-m2` spells both a checkpoint and the M2.x architecture tag.
+    assert.equal(remote({ modelAlias: "minimax-m2", modelPath: "/models/MiniMax-M3-Q4_K_M.gguf" }), "name MiniMax M3 path");
+    assert.equal(remote({ modelAlias: "minimax-m3", modelPath: "/models/MiniMax-M2.7-Q4_K_M.gguf" }), "name MiniMax M2 path");
+    assert.equal(remote({ modelAlias: "minimax-m3", modelAliases: ["MiniMax-M2.7"] }), "name MiniMax M2 aliases");
+    // An unverified specific identity blocks the bare tag.
+    assert.equal(remote({ modelAlias: "minimax-m2", modelPath: "/models/MiniMax-M2.9-Q4_K_M.gguf" }), "unverified  path");
+    assert.equal(remote({ modelAlias: "kolibri1", modelName: "Kolibri-1-abliterated" }), "unverified  name");
+    // Alone, a bare tag uses that architecture's recipe.
+    assert.equal(remote({ modelAlias: "minimax-m2" }), "name MiniMax M2 alias");
+    assert.equal(remote({ modelAlias: "kolibri1" }), "architecture Kolibri-1 alias");
+    assert.equal(remote({ modelAliases: ["k2-horizon"] }), "architecture K2-Horizon aliases");
+    assert.equal(remote({ modelAlias: "xing4_0", modelPath: "/models/model.gguf" }), "architecture Xing4.0 29B-A4B alias");
+    assert.equal(remote({ modelAlias: "k2-horizon", modelPath: "/models/K2-Horizon-7B-Q4_K_M.gguf" }), "name K2-Horizon path");
+  });
+
+  it("picks each family's direct-answer preset for quick checks", () => {
+    for (const id of ["MiniMax-M3", "DeepSeek-V3.1", "North-Mini-Code-1.0", "Seed-OSS-36B-Instruct", "Hy3", "Kolibri-1",
+      "Mistral-Small-4-119B-2603", "NVIDIA-Nemotron-3-Super-120B-A12B-BF16"]) {
+      assert.equal(quickestModeName(resolveModelModes(undefined, id)!), "No Think", id);
+    }
+    // No off switch: the lowest effort.
+    assert.equal(quickestModeName(resolveModelModes(undefined, "Mistral-Large-4-1T-A52B")!), "Think (Low)");
+    assert.equal(quickestModeName(resolveModelModes(undefined, "Beam-1.0-501B-A23B")!), "Think (Minimal)");
+  });
+
+  it("falls back by architecture only where one recipe covers every published checkpoint", () => {
+    for (const [arch, label] of [["minimax-m2", "MiniMax M2"], ["minimax-m3", "MiniMax M3"], ["exaone-moe", "K-EXAONE"],
+      ["kolibri1", "Kolibri-1"], ["zaya1", "ZAYA1 8B"], ["k2-horizon", "K2-Horizon"], ["beam", "Beam 1.0"],
+      ["xing4_0", "Xing4.0 29B-A4B"], ["limite", "Limite 1B Violetto"], ["mistral-large4", "Mistral Large 4"],
+      ["ricursive", "Ripple 65B Preview"]] as const) {
+      const match = explainModelModes(denseCaps({ architecture: arch, name: "Huggingface", path: "/m/model-Q4_K_M.gguf" }));
+      assert.equal(match.via, "architecture", arch);
+      assert.equal(match.profile?.familyLabel, label, arch);
+    }
+    // Shared architectures stay generic without a named checkpoint.
+    for (const arch of ["llama", "gemma3", "seed_oss", "hy_v3", "olmo2", "laguna", "step35", "mistral3", "deepseek2"]) {
+      assert.equal(explainModelModes(denseCaps({ architecture: arch, name: "Huggingface", path: "/m/model-Q4_K_M.gguf" })).profile,
+        undefined, arch);
+    }
   });
 });
