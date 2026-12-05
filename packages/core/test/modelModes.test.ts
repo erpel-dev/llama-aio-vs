@@ -211,6 +211,16 @@ describe("resolveModelModes", () => {
     assert.equal(set.modes["No Think"].temperature, 0.7);
     assert.equal(set.modes["No Think"].top_p, 0.8);
     assert.equal(set.modes["No Think"].presence_penalty, 1.5);
+    // Later variants and fine-tunes may publish other samplers: no Qwen4 profile.
+    for (const id of ["Qwen4-35B-A3B-Thinking-2607", "Qwen4-35B-A3B-Instruct", "Qwen/Qwen4-35B-A3B-Coder",
+      "my-Qwen4-35B-A3B-abliterated-Q4_K_M.gguf", "Qwen4-122B-A10B"]) {
+      assert.notEqual(resolveModelModes(undefined, id)?.familyLabel, "Qwen4 35B-A3B", id);
+    }
+    // Every published layout still matches.
+    for (const id of ["ggml-org/Qwen4-35B-A3B-GGUF-old", "Qwen4-35B-A3B-Q4_K-00001-of-00003.gguf",
+      "Qwen4-35B-A3B-UD-IQ1_S-00001-of-00002.gguf", "unsloth/Qwen4-35B-A3B-GGUF:UD-IQ1_S"]) {
+      assert.equal(resolveModelModes(undefined, id)?.familyLabel, "Qwen4 35B-A3B", id);
+    }
     // Sidecars and the vision projector still get no chat profile.
     assert.equal(resolveModelModes(undefined, "mtp-Qwen4-35B-A3B-Q8_0.gguf"), undefined);
     assert.equal(resolveModelModes(undefined, "mmproj-Qwen4-35B-A3B-BF16.gguf"), undefined);
@@ -248,6 +258,19 @@ describe("resolveModelModes", () => {
       modelAliases: ["Qwen4-35B-A3B", "Qwen3.8-Flash-Next"] });
     assert.equal(mixed.profile, undefined);
     assert.equal(mixed.via, "unverified");
+    // The same bare-tag ordering applies to the other architecture-named families.
+    for (const [tag, family] of [["gemma4", "Gemma 4"], ["gemma4_unified", "Gemma 4"], ["muse-glimmer", "Glimmer"]]) {
+      // Alone, or with nothing more specific, the tag still selects its family.
+      assert.equal(resolveRemoteModelModes({ modelId: tag })?.familyLabel, family, tag);
+      assert.equal(resolveRemoteModelModes({ modelAlias: tag, modelPath: "/models/opaque.gguf" })?.familyLabel, family, tag);
+      // Behaviour change: a specific path naming another family now wins over the tag.
+      assert.equal(resolveRemoteModelModes({ modelAlias: tag, modelPath: "/models/Qwen4-35B-A3B-Q4_K_M.gguf" })?.familyLabel,
+        "Qwen4 35B-A3B", tag);
+      // Behaviour change: contradicting specific aliases are unverified instead of the tag's family.
+      const contradicted = explainRemoteModelModes({ modelId: tag, modelAliases: ["Qwen4-35B-A3B", "Qwen3.8-Flash-Next"] });
+      assert.equal(contradicted.profile, undefined, tag);
+      assert.equal(contradicted.via, "unverified", tag);
+    }
     // A descriptive alias keeps its precedence over the path.
     assert.equal(resolveRemoteModelModes({ modelAlias: "Qwen3.8-Flash-Next", modelPath: "/models/Qwen4-35B-A3B-Q4_K_M.gguf" })?.familyLabel,
       "Qwen3.8 Flash-Next");

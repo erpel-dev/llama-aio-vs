@@ -204,10 +204,11 @@ head, so they retain the Qwen3.8 reasoning picker. This exception does not
 apply to standalone `mtp-` sidecars or other unverified `-mtp.gguf` files.
 
 Qwen4-35B-A3B GGUFs report the `qwen4exp` architecture used by Flash-Next, so
-the profile is matched by name (`Qwen4-35B-A3B`, including GGUF names with
-spaces) before the architecture fallback. On a remote server, a bare
-architecture alias such as `qwen4exp` is consulted only after the path, name
-and ID, so a Qwen4 path wins over it. The template accepts only `xhigh`,
+the profile is matched by name before the architecture fallback. The name must
+be the base checkpoint (`Qwen4-35B-A3B`, including GGUF names with spaces),
+optionally followed by `GGUF` or a quant suffix. Later `-Thinking`, `-Instruct`
+or `-Coder` releases and fine-tunes may publish other samplers, so they fall
+through to the generic profile instead. The template accepts only `xhigh`,
 `high`, `low` and `off`, and raises if `enable_thinking` conflicts with the
 effort. No Think therefore sends `reasoning_effort: "off"` explicitly, which
 also overrides a server started with `--reasoning-effort`. A renamed Qwen4 GGUF
@@ -215,7 +216,14 @@ that matches only by architecture still gets the Flash-Next ladder; a server
 that advertises `reasoning_effort_levels` in `/props` drops Medium and adds High.
 
 Published `alias_of`, `aliases`, and `meta.aliases` can identify an opaque model
-too; conflicting alias families leave sampling free. Human-readable `meta.label`
+too; conflicting alias families leave sampling free. A bare GGUF architecture
+tag (`qwen4exp`, `gemma4`, `gemma4_unified`, `muse-glimmer`) is shared by several
+checkpoints, so remote resolution consults it last: first the specific alias,
+path, name and ID, then specific entries of the advertised alias list, then any
+bare tag. A bare tag therefore never overrides a specific identity that names
+another family, and contradicting specific aliases stay unverified rather than
+falling back to the tag's family. This applies equally to Gemma 4 and Glimmer
+servers, which previously took the tag's family in both cases. Human-readable `meta.label`
 is accepted from compatible forks as well as Strata. Alias changes invalidate
 picker probes so a reused served ID cannot keep another model's profile.
 See the [Strata/Maya catalog audit](remote-catalog-audit.md) for the complete
