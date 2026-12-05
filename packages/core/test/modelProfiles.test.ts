@@ -390,9 +390,9 @@ describe("profile identity boundaries", () => {
     assert.equal(resolveModelModes(undefined, "Swift-1.5-Qwen3.8-27B-Unverified-mtp.gguf"), undefined);
     assert.equal(resolveModelModes(undefined, "Swift-2.0-Qwen3.8-27B-GSQ-RCO-IQ3_XXS-mtp.gguf"), undefined);
   });
-  for (const id of ["Spark-X2.7-4B", "LFM2.5-7B", "Ornith-1.5-31B", "Ornith-2.0-9B", "GLM-4.7-Flash",
+  for (const id of ["Spark-X2.7-4B", "LFM2.5-7B", "Ornith-1.5-31B", "Ornith-2.0-9B", "GLM-4.8-Flash",
     "LFM3-1.7B-Base", "LFM3-1.7B-Unverified", "LFM3-7B", "LFM3-VL-2B-Base", "LFM3-Audio-2B-Base", "LFM3-Omni-2B-Base",
-    "Nanbeige4.3-33B-Base-Q4_K_M.gguf", "Nanbeige4.2-3B", "Nanbeige4.3-3B", "Nanbeige4.4-33B",
+    "Nanbeige4.3-33B-Base-Q4_K_M.gguf", "Nanbeige4.1-3B", "Nanbeige4.3-3B", "Nanbeige4.4-33B",
     "Nanbeige4.3-33B0", "Nanbeige4.3-33B-Unverified", "mtp-Nanbeige4.3-33B.gguf", "Nanbeige4.3-33B-DSpark.gguf",
     "MiniCPM5-2B-DSpark-GGUF", "Mellum2.1-12B-A2.5B-Base", "DeepSeek-V4.1-Flash-1018", "GLM-5.4",
     "gpt-oss-20b-Base", "Spark-X2.6-4B-Base", "mtp-Qwen3.8-27B.gguf", "mmproj-Qwen3.8.gguf",

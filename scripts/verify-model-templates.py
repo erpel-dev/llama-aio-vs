@@ -91,9 +91,9 @@ def main():
         "parameters": {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]}}}
     plain = [{"role": "user", "content": "Read README.md."}]
     history = plain + [{"role": "assistant", "content": "", "reasoning_content": "I need the file.",
-        "tool_calls": [{"id": "call_1", "type": "function", "function": {
+        "tool_calls": [{"id": "call00001", "type": "function", "function": {
             "name": "read_file", "arguments": {"path": "README.md"}}}]},
-        {"role": "tool", "name": "read_file", "tool_call_id": "call_1", "content": "Example project."},
+        {"role": "tool", "name": "read_file", "tool_call_id": "call00001", "content": "Example project."},
         {"role": "user", "content": "Summarize it."}]
     count = 0
     for source in sources:
@@ -141,10 +141,22 @@ def main():
         profile = json.loads(subprocess.check_output(["node", "-e", code, source["id"]], cwd=root))
         outputs = {}
         for mode, params in profile["modes"].items():
-            for fixture, messages in [("plain", plain), ("tools", history)]:
+            # `noTools`: the author template has no tool role (Gemma 3); llama.cpp
+            # falls back to its generic tool format, so only the plain prompt is ours.
+            fixtures = [("plain", plain)] + ([] if source.get("noTools") else [("tools", history)])
+            for fixture, messages in fixtures:
+                if source.get("stringArguments"):
+                    # OpenAI wire format: llama.cpp passes JSON-string arguments
+                    # to templates that concatenate them (DeepSeek V3.1 / R1).
+                    messages = copy.deepcopy(messages)
+                    for message in messages:
+                        for call in message.get("tool_calls", []):
+                            call["function"]["arguments"] = json.dumps(call["function"]["arguments"])
                 context = {key: (value.get("content", "") if isinstance(value, dict) else value)
                            for key, value in tokenizer.items() if key.endswith("_token")}
-                context.update(messages=messages, tools=[tool], add_generation_prompt=True)
+                context.update(messages=messages, add_generation_prompt=True)
+                if not source.get("noTools"):
+                    context.update(tools=[tool])
                 context.update(params.get("chat_template_kwargs", {}))
                 if encoder:
                     conversation = copy.deepcopy(messages)
@@ -169,7 +181,7 @@ def main():
         for index, (left, lp) in enumerate(modes):
             for right, rp in modes[index + 1:]:
                 if lp.get("chat_template_kwargs") != rp.get("chat_template_kwargs"):
-                    assert any(outputs[left, fixture] != outputs[right, fixture] for fixture in ["plain", "tools"]), (source["id"], left, right)
+                    assert any(outputs[left, fixture] != outputs[right, fixture] for fixture, _ in fixtures), (source["id"], left, right)
         if source["id"] == "Nanbeige/Nanbeige4.3-33B":
             assert "I need the file." in outputs["Think (Agent)", "tools"]
             assert "I need the file." not in outputs["Think (Chat)", "tools"]

@@ -539,6 +539,204 @@ const HY4_FLASH_MODES: ModelModeSet = {
   },
 };
 
+// ---------------------------------------------------------------------------
+// Architecture survey (llama.cpp master a105b192, December 5, 2026). One
+// profile per verified checkpoint family: sampling from the author's model card
+// or generation_config, controls from the author's template. Gated author
+// repos (Meta, Google) use Unsloth's verbatim copies of their config files.
+// ---------------------------------------------------------------------------
+const sampling = (o: ModelModeParams): ModelModeParams => ({ ...OPEN_SAMPLING, ...o });
+const thinkOnly = (label: string, o: ModelModeParams): ModelModeSet =>
+  ({ ...fixedMode(label, "Think", sampling(o)), preserveReasoning: true });
+const instructOnly = (label: string, o: ModelModeParams): ModelModeSet => fixedMode(label, "No Think", sampling(o));
+/** Think / No Think through `enable_thinking`, same sampler unless `off` is given. */
+function hybrid(label: string, on: ModelModeParams, off: ModelModeParams = on,
+  extra: Record<string, unknown> = {}): ModelModeSet {
+  return {
+    familyLabel: label, defaultMode: "Think", preserveReasoning: true,
+    modes: {
+      Think: { ...sampling(on), chat_template_kwargs: { ...extra, enable_thinking: true } },
+      "No Think": { ...sampling(off), chat_template_kwargs: { ...extra, enable_thinking: false } },
+    },
+  };
+}
+
+// Meta / Google generation_config (no thinking control in these templates).
+const LLAMA3_INSTRUCT_MODES = instructOnly("Llama 3.x Instruct", { temperature: 0.6, top_p: 0.9 });
+const LLAMA4_MODES = instructOnly("Llama 4", { temperature: 0.6, top_p: 0.9 });
+const GEMMA3_MODES = instructOnly("Gemma 3", { top_p: 0.95, top_k: 64 });
+const GEMMA3N_MODES = instructOnly("Gemma 3n", { top_p: 0.95, top_k: 64 });
+// Qwen3-VL cards: VL recipes. Instruct .7/.8/20, presence 1.5; Thinking presence 0.
+const QWEN3_VL_INSTRUCT_MODES = instructOnly("Qwen3-VL Instruct", { temperature: 0.7, top_p: 0.8, top_k: 20, presence_penalty: 1.5 });
+const QWEN3_VL_THINKING_SMALL_MODES = thinkOnly("Qwen3-VL Thinking (2B-8B)", { top_p: 0.95, top_k: 20 });
+const QWEN3_VL_THINKING_LARGE_MODES = thinkOnly("Qwen3-VL Thinking (30B+)", { temperature: 0.8, top_p: 0.95, top_k: 20 });
+const QWEN3_NEXT_INSTRUCT_MODES = instructOnly("Qwen3-Next Instruct", { temperature: 0.7, top_p: 0.8, top_k: 20 });
+const QWEN3_NEXT_THINKING_MODES = thinkOnly("Qwen3-Next Thinking", { temperature: 0.6, top_p: 0.95, top_k: 20 });
+// Microsoft Phi-4 reasoning cards: "inference must use" .8/.95/50; mini .8/.95.
+const PHI4_REASONING_MODES = thinkOnly("Phi-4 Reasoning", { temperature: 0.8, top_p: 0.95, top_k: 50 });
+const PHI4_MINI_REASONING_MODES = thinkOnly("Phi-4 Mini Reasoning", { temperature: 0.8, top_p: 0.95 });
+// NVIDIA: reasoning .6/.95. These templates switch reasoning off only for a
+// `/no_think` system prompt and ignore `enable_thinking`, so Think is the profile.
+const NEMOTRON_SUPER_49B_MODES = thinkOnly("Nemotron Super 49B v1.5", { temperature: 0.6, top_p: 0.95 });
+const NEMOTRON_NANO_9B_V2_MODES = thinkOnly("Nemotron Nano 9B v2", { temperature: 0.6, top_p: 0.95 });
+// Nemotron 3 / 3.5 cards: 1.0/.95 for every task; a reduced-effort switch.
+function nemotronEffortModes(label: string, effortKey: "low_effort" | "medium_effort"): ModelModeSet {
+  const set = hybrid(label, { top_p: 0.95 });
+  const name = effortKey === "low_effort" ? "Think (Low)" : "Think (Medium)";
+  set.modes = { Think: set.modes.Think, [name]: { ...sampling({ top_p: 0.95 }),
+    chat_template_kwargs: { enable_thinking: true, [effortKey]: true } }, "No Think": set.modes["No Think"] };
+  return set;
+}
+const NEMOTRON3_SUPER_MODES = nemotronEffortModes("Nemotron 3 Super 120B", "low_effort");
+const NEMOTRON3_PUZZLE_MODES = nemotronEffortModes("Nemotron Labs 3 Puzzle 75B", "low_effort");
+const NEMOTRON3_ULTRA_MODES = nemotronEffortModes("Nemotron 3 Ultra 550B", "medium_effort");
+const NEMOTRON35_BOLT74_MODES = nemotronEffortModes("Nemotron 3.5 Bolt 74B", "medium_effort");
+const NEMOTRON35_LIGHTNING_MODES = hybrid("Nemotron 3.5 Lightning 30B", { top_p: 0.95 });
+const FALCON_H1R_MODES = thinkOnly("Falcon-H1R 7B", { temperature: 0.6, top_p: 0.95 });
+// Cohere: reasoning follows `reasoning` (on unless reasoning_effort is "none").
+const NORTH_MINI_CODE_MODES: ModelModeSet = {
+  familyLabel: "North Mini Code 1.0", defaultMode: "Think", preserveReasoning: true,
+  modes: {
+    Think: { ...sampling({ top_p: 0.95 }), chat_template_kwargs: { reasoning: true } },
+    "No Think": { ...sampling({ top_p: 0.95 }), chat_template_kwargs: { reasoning: false } },
+  },
+};
+const OLMO3_INSTRUCT_MODES = instructOnly("Olmo 3 Instruct", { temperature: 0.6, top_p: 0.95 });
+const OLMO3_THINK_MODES = thinkOnly("Olmo 3 Think", { temperature: 0.6, top_p: 0.95 });
+// DeepSeek V3.1: hybrid through the template's `thinking` flag (default off).
+const DEEPSEEK_V31_MODES: ModelModeSet = {
+  familyLabel: "DeepSeek V3.1", defaultMode: "Think", preserveReasoning: true,
+  modes: {
+    Think: { ...sampling({ temperature: 0.6, top_p: 0.95 }), chat_template_kwargs: { thinking: true } },
+    "No Think": { ...sampling({ temperature: 0.6, top_p: 0.95 }), chat_template_kwargs: { thinking: false } },
+  },
+};
+const DEEPSEEK_R1_0528_MODES = thinkOnly("DeepSeek R1 0528", { temperature: 0.6, top_p: 0.95 });
+const KIMI_K2_THINKING_MODES = thinkOnly("Kimi K2 Thinking", {});
+const KIMI_K2_INSTRUCT_MODES = instructOnly("Kimi K2 Instruct 0905", { temperature: 0.6 });
+// Z.ai: GLM-4.7/-Flash and 5.1 1.0/.95; GLM-4.6 adds top-k 40; Z1 .6/.95/40.
+const GLM47_FLASH_MODES = hybrid("GLM-4.7-Flash", { top_p: 0.95 });
+const GLM47_MODES = hybrid("GLM-4.7", { top_p: 0.95 });
+const GLM46_MODES = hybrid("GLM-4.6", { top_p: 0.95, top_k: 40 });
+const GLM_Z1_MODES = thinkOnly("GLM-Z1 0414", { temperature: 0.6, top_p: 0.95, top_k: 40 });
+const GLM51_MODES = hybrid("GLM-5.1", { top_p: 0.95 });
+// GLM-5.2's template accepts reasoning_effort high, else max.
+const GLM52_MODES = effortModes("GLM-5.2", ["max", "high"], "max", sampling({ top_p: 0.95 }), { enable_thinking: true });
+GLM52_MODES.preserveReasoning = true;
+GLM52_MODES.modes["No Think"] = { ...sampling({ top_p: 0.95 }), chat_template_kwargs: { enable_thinking: false } };
+const BITNET_2B4T_MODES = instructOnly("BitNet b1.58 2B4T", { temperature: 0.6, top_p: 0.9 });
+// LG: EXAONE 4.5 1.0/.95, presence 1.5; K-EXAONE 1.0/.95, presence 0.
+const EXAONE45_MODES = hybrid("EXAONE 4.5 33B", { top_p: 0.95, presence_penalty: 1.5 });
+const K_EXAONE_MODES = hybrid("K-EXAONE", { top_p: 0.95 });
+// inclusionAI Ling 3.x: 3.0-flash .6/.95/20; 3.1-flash 1.0/.95/20.
+const LING30_FLASH_MODES = hybrid("Ling-3.0-flash", { temperature: 0.6, top_p: 0.95, top_k: 20 });
+const LING31_FLASH_MODES = hybrid("Ling-3.1-flash", { top_p: 0.95, top_k: 20 });
+const DOTS_LLM1_MODES = instructOnly("dots.llm1.inst", { temperature: 0.7, top_p: 0.8 });
+// Arcee: AFM .5/.95/50, repeat 1.1; Trinity Mini .15/.75/50, min-p .06;
+// Large Preview .8/.8 (generation_config); Large Thinking .45–.6
+// recommended, .6 in the card's example.
+const AFM45_MODES = instructOnly("AFM-4.5B", { temperature: 0.5, top_p: 0.95, top_k: 50, repetition_penalty: 1.1 });
+const TRINITY_MINI_MODES = instructOnly("Trinity Mini", { temperature: 0.15, top_p: 0.75, top_k: 50, min_p: 0.06 });
+const TRINITY_LARGE_PREVIEW_MODES = instructOnly("Trinity Large Preview", { temperature: 0.8, top_p: 0.8 });
+const TRINITY_LARGE_THINKING_MODES = thinkOnly("Trinity Large Thinking", { temperature: 0.6, top_p: 0.95, top_k: 50 });
+// poolside Laguna generation_config; the template defaults thinking off.
+const LAGUNA_XS2_MODES = hybrid("Laguna XS.2", {});
+const LAGUNA_21_MODES = hybrid("Laguna 2.1 (XS / S)", { top_k: 20 });
+const LAGUNA_M1_MODES = hybrid("Laguna M.1", {});
+// Baidu ERNIE 4.5 generation_config.
+const ERNIE45_THINKING_MODES = thinkOnly("ERNIE-4.5 21B-A3B Thinking", { temperature: 0.6, top_p: 0.95 });
+const ERNIE45_PT_MODES = instructOnly("ERNIE-4.5 PT", { temperature: 0.8, top_p: 0.8 });
+// Tencent Hy3: reasoning_effort no_think (template default) | low | high; .9/1.
+const HY3_MODES: ModelModeSet = {
+  familyLabel: "Hy3", defaultMode: "No Think", preserveReasoning: true,
+  modes: {
+    "Think (High)": { ...HY4_FLASH_SAMPLING, chat_template_kwargs: { reasoning_effort: "high" } },
+    "Think (Low)": { ...HY4_FLASH_SAMPLING, chat_template_kwargs: { reasoning_effort: "low" } },
+    "No Think": { ...HY4_FLASH_SAMPLING, chat_template_kwargs: { reasoning_effort: "no_think" } },
+  },
+};
+const HY4_MODES: ModelModeSet = { ...HY4_FLASH_MODES, familyLabel: "Hy4" };
+const LFM25_8B_MODES = thinkOnly("LFM2.5 8B-A1B", { temperature: 0.2, top_k: 80, repetition_penalty: 1.05 });
+// Zyphra ZAYA1: general 1.0/.95; agent and code .6/.95 (top-k disabled).
+const ZAYA1_MODES: ModelModeSet = {
+  familyLabel: "ZAYA1 8B", defaultMode: "Think (General)", preserveReasoning: true,
+  modes: {
+    "Think (General)": { ...sampling({ top_p: 0.95 }), chat_template_kwargs: { enable_thinking: true } },
+    "Think (Coding)": { ...sampling({ temperature: 0.6, top_p: 0.95 }), chat_template_kwargs: { enable_thinking: true } },
+    "No Think": { ...sampling({ top_p: 0.95 }), chat_template_kwargs: { enable_thinking: false } },
+  },
+};
+// ByteDance Seed-OSS: 1.1/.95; thinking_budget 0 answers directly, -1 (default) is unlimited.
+const SEED_OSS_MODES: ModelModeSet = {
+  familyLabel: "Seed-OSS 36B", defaultMode: "Think", preserveReasoning: true,
+  modes: {
+    Think: { ...sampling({ temperature: 1.1, top_p: 0.95 }), chat_template_kwargs: {} },
+    "No Think": { ...sampling({ temperature: 1.1, top_p: 0.95 }), chat_template_kwargs: { thinking_budget: 0 } },
+  },
+};
+// Swiss AI Apertus: .8/.9. The template's deliberation switch is off by default
+// and the cards never describe a reasoning mode, so the profile leaves it off.
+const APERTUS_MODES = instructOnly("Apertus Instruct", { temperature: 0.8, top_p: 0.9 });
+// MiniMax: M2.x always reasons (1.0/.95/40); M3 thinking_mode enabled /
+// adaptive (template default) / disabled at 1.0/.95.
+const MINIMAX_M2_MODES = thinkOnly("MiniMax M2", { top_p: 0.95, top_k: 40 });
+const MINIMAX_M3_MODES: ModelModeSet = {
+  familyLabel: "MiniMax M3", defaultMode: "Think (Adaptive)", preserveReasoning: true,
+  modes: {
+    Think: { ...sampling({ top_p: 0.95 }), chat_template_kwargs: { thinking_mode: "enabled" } },
+    "Think (Adaptive)": { ...sampling({ top_p: 0.95 }), chat_template_kwargs: { thinking_mode: "adaptive" } },
+    "No Think": { ...sampling({ top_p: 0.95 }), chat_template_kwargs: { thinking_mode: "disabled" } },
+  },
+};
+// Mistral cards. Small 4's "none" may use 0.0–0.7; .7 is the card's reasoning value.
+const MISTRAL_SMALL32_MODES = instructOnly("Mistral Small 3.2", { temperature: 0.15 });
+const DEVSTRAL_SMALL2_MODES = instructOnly("Devstral Small 2", { temperature: 0.15 });
+const MINISTRAL3_14B_REASONING_MODES = thinkOnly("Ministral 3 14B Reasoning", { top_p: 0.95 });
+const MINISTRAL3_REASONING_MODES = thinkOnly("Ministral 3 Reasoning (3B / 8B)", { temperature: 0.7, top_p: 0.95 });
+function mistralNoneHigh(label: string, o: ModelModeParams, defaultMode: string): ModelModeSet {
+  return {
+    familyLabel: label, defaultMode, preserveReasoning: true,
+    modes: {
+      "Think (High)": { ...sampling(o), chat_template_kwargs: { reasoning_effort: "high" } },
+      "No Think": { ...sampling(o), chat_template_kwargs: { reasoning_effort: "none" } },
+    },
+  };
+}
+const LEANSTRAL15_MODES = mistralNoneHigh("Leanstral 1.5", {}, "Think (High)");
+const MISTRAL_SMALL4_MODES = mistralNoneHigh("Mistral Small 4", { temperature: 0.7 }, "No Think");
+const MISTRAL_LARGE4_MODES = effortModes("Mistral Large 4", ["high", "medium", "low"], "high", sampling({ top_p: 0.95 }));
+MISTRAL_LARGE4_MODES.preserveReasoning = true;
+const MIMO_V2_MODES = hybrid("MiMo V2.5 / V2.6", { top_p: 0.95 });
+// StepFun Step-3.5-Flash: chat .6/.95; reasoning and agent 1.0/.95.
+const STEP35_FLASH_MODES: ModelModeSet = {
+  familyLabel: "Step-3.5-Flash", defaultMode: "Think (Agent)", preserveReasoning: true,
+  modes: {
+    "Think (Agent)": { ...sampling({ top_p: 0.95 }), chat_template_kwargs: {} },
+    "Think (Chat)": { ...sampling({ temperature: 0.6, top_p: 0.95 }), chat_template_kwargs: {} },
+  },
+};
+const NANBEIGE42_MODES = hybrid("Nanbeige4.2 3B", { temperature: 0.6, top_p: 0.95, top_k: 20 },
+  { temperature: 0.6, top_p: 0.95, top_k: 20 }, { preserve_thinking: true });
+// IFM K2-Horizon: "always high"; medium and low trade accuracy for speed.
+const K2_HORIZON_MODES = effortModes("K2-Horizon", ["high", "medium", "low"], "high", sampling({ top_p: 0.95 }));
+K2_HORIZON_MODES.preserveReasoning = true;
+// Reflection Beam: generation_config .7/.99; effort ladder defaults to max.
+const BEAM1_MODES = effortModes("Beam 1.0", ["max", "xhigh", "high", "medium", "low", "minimal"], "max",
+  sampling({ temperature: 0.7, top_p: 0.99 }));
+BEAM1_MODES.preserveReasoning = true;
+// Aleph Alpha Kolibri / Bienenelfe: 1.0/.97/128; effort none | low | medium | high.
+const KOLIBRI1_MODES = effortModes("Kolibri-1", ["high", "medium", "low"], "high",
+  sampling({ top_p: 0.97, top_k: 128 }), { enable_thinking: true });
+KOLIBRI1_MODES.preserveReasoning = true;
+KOLIBRI1_MODES.modes["No Think"] = { ...sampling({ top_p: 0.97, top_k: 128 }), chat_template_kwargs: { reasoning_effort: "none" } };
+const RIPPLE65_MODES = thinkOnly("Ripple 65B Preview", { top_p: 0.95 });
+const LIMITE_MODES = instructOnly("Limite 1B Violetto", { temperature: 0.6, top_p: 0.95 });
+const XING40_MODES = hybrid("Xing4.0 29B-A4B", { top_p: 0.95, repetition_penalty: 1.05 });
+// Lernex Metis-1.6 Logos: thinking .8/.95/20, repeat 1.05; direct .3/.95/20.
+const METIS16_LOGOS_MODES = hybrid("Metis-1.6 Logos", { temperature: 0.8, top_p: 0.95, top_k: 20, repetition_penalty: 1.05 },
+  { temperature: 0.3, top_p: 0.95, top_k: 20 });
+const MINICPM5_1B_MODES = hybrid("MiniCPM5 1B", { temperature: 0.9, top_p: 0.95 }, { temperature: 0.7, top_p: 0.95 });
+
 /** Checkpoints matched by {@link classifyCheckpoint}: base name plus publishing suffixes only. */
 const NAMED_CHECKPOINTS: ReadonlyArray<{ name: RegExp; profile: ModelModeSet }> = [
   { name: /qwen[-_ ]?4[-_ ]35b[-_ ]a3b/, profile: QWEN4_MODES },
@@ -546,6 +744,82 @@ const NAMED_CHECKPOINTS: ReadonlyArray<{ name: RegExp; profile: ModelModeSet }> 
   { name: /minicpm[-_ ]?5[-_ ]15b[-_ ]a2[._]5b/, profile: MINICPM5_MOE_MODES },
   { name: /raon[-_ ]?1[-_ ]mini/, profile: RAON1_MINI_MODES },
   { name: /hy[-_ ]?4[-_ ]flash/, profile: HY4_FLASH_MODES },
+  // Architecture survey. A name that prefixes another (GLM-4.7 / -Flash,
+  // Hy4 / -flash) is listed after it: the first match decides.
+  // Llama 3.x sizes whose generation_config was read (3.1-70B's mirror is gated).
+  { name: /(?:meta[-_ ])?llama[-_ ]?3[._](?:1[-_ ]8b|2[-_ ][13]b|3[-_ ]70b)[-_ ]instruct/, profile: LLAMA3_INSTRUCT_MODES },
+  { name: /(?:meta[-_ ])?llama[-_ ]?4[-_ ](?:scout[-_ ]17b[-_ ]16e|maverick[-_ ]17b[-_ ]128e)[-_ ]instruct/, profile: LLAMA4_MODES },
+  { name: /gemma[-_ ]?3[-_ ](?:1|4|12|27)b[-_ ]it(?:[-_ ]qat)?/, profile: GEMMA3_MODES },
+  { name: /gemma[-_ ]?3n[-_ ]e[24]b[-_ ]it/, profile: GEMMA3N_MODES },
+  { name: /qwen3[-_ ]?vl[-_ ](?:2b|4b|8b|32b|30b[-_ ]a3b|235b[-_ ]a22b)[-_ ]instruct/, profile: QWEN3_VL_INSTRUCT_MODES },
+  { name: /qwen3[-_ ]?vl[-_ ](?:2b|4b|8b)[-_ ]thinking/, profile: QWEN3_VL_THINKING_SMALL_MODES },
+  { name: /qwen3[-_ ]?vl[-_ ](?:32b|30b[-_ ]a3b|235b[-_ ]a22b)[-_ ]thinking/, profile: QWEN3_VL_THINKING_LARGE_MODES },
+  { name: /qwen3[-_ ]next[-_ ]80b[-_ ]a3b[-_ ]instruct/, profile: QWEN3_NEXT_INSTRUCT_MODES },
+  { name: /qwen3[-_ ]next[-_ ]80b[-_ ]a3b[-_ ]thinking/, profile: QWEN3_NEXT_THINKING_MODES },
+  { name: /phi[-_ ]?4[-_ ]mini[-_ ]reasoning/, profile: PHI4_MINI_REASONING_MODES },
+  { name: /phi[-_ ]?4[-_ ]reasoning(?:[-_ ]plus)?/, profile: PHI4_REASONING_MODES },
+  { name: /llama[-_ ]3[._]3[-_ ]nemotron[-_ ]super[-_ ]49b[-_ ]v1[._]5/, profile: NEMOTRON_SUPER_49B_MODES },
+  { name: /(?:nvidia[-_ ])?nemotron[-_ ]nano[-_ ]9b[-_ ]v2/, profile: NEMOTRON_NANO_9B_V2_MODES },
+  { name: /(?:nvidia[-_ ])?nemotron[-_ ]3[-_ ]super[-_ ]120b[-_ ]a12b/, profile: NEMOTRON3_SUPER_MODES },
+  { name: /(?:nvidia[-_ ])?nemotron[-_ ]labs[-_ ]3[-_ ]puzzle[-_ ]75b[-_ ]a9b/, profile: NEMOTRON3_PUZZLE_MODES },
+  { name: /(?:nvidia[-_ ])?nemotron[-_ ]3[-_ ]ultra[-_ ]550b[-_ ]a55b/, profile: NEMOTRON3_ULTRA_MODES },
+  { name: /(?:nvidia[-_ ])?nemotron[-_ ]3[._]5[-_ ]bolt[-_ ]74b[-_ ]a9b/, profile: NEMOTRON35_BOLT74_MODES },
+  { name: /(?:nvidia[-_ ])?nemotron[-_ ]3[._]5[-_ ]lightning[-_ ]30b[-_ ]a3b/, profile: NEMOTRON35_LIGHTNING_MODES },
+  { name: /falcon[-_ ]h1r[-_ ]7b/, profile: FALCON_H1R_MODES },
+  { name: /north[-_ ]mini[-_ ]code[-_ ]1[._]0/, profile: NORTH_MINI_CODE_MODES },
+  { name: /olmo[-_ ]3(?:[._]1)?[-_ ](?:7|32)b[-_ ]instruct/, profile: OLMO3_INSTRUCT_MODES },
+  { name: /olmo[-_ ]3(?:[._]1)?[-_ ](?:7|32)b[-_ ]think/, profile: OLMO3_THINK_MODES },
+  { name: /deepseek[-_ ]v3[._]1/, profile: DEEPSEEK_V31_MODES },
+  { name: /deepseek[-_ ]r1[-_ ]0528/, profile: DEEPSEEK_R1_0528_MODES },
+  { name: /kimi[-_ ]k2[-_ ]thinking/, profile: KIMI_K2_THINKING_MODES },
+  { name: /kimi[-_ ]k2[-_ ]instruct[-_ ]0905/, profile: KIMI_K2_INSTRUCT_MODES },
+  { name: /glm[-_ ]4[._]7[-_ ]flash/, profile: GLM47_FLASH_MODES },
+  { name: /glm[-_ ]4[._]7/, profile: GLM47_MODES },
+  { name: /glm[-_ ]4[._]6/, profile: GLM46_MODES },
+  { name: /glm[-_ ]z1[-_ ](?:9|32)b[-_ ]0414/, profile: GLM_Z1_MODES },
+  { name: /glm[-_ ]5[._]2/, profile: GLM52_MODES },
+  { name: /glm[-_ ]5[._]1/, profile: GLM51_MODES },
+  { name: /bitnet[-_ ]b1[._]58[-_ ]2b[-_ ]4t/, profile: BITNET_2B4T_MODES },
+  { name: /exaone[-_ ]4[._]5[-_ ]33b/, profile: EXAONE45_MODES },
+  { name: /k[-_ ]exaone[-_ ](?:236b[-_ ]a23b|2[._]0[-_ ]750b[-_ ]a37b)/, profile: K_EXAONE_MODES },
+  { name: /ling[-_ ]3[._]0[-_ ]flash/, profile: LING30_FLASH_MODES },
+  { name: /ling[-_ ]3[._]1[-_ ]flash/, profile: LING31_FLASH_MODES },
+  { name: /dots[._]llm1[._]inst/, profile: DOTS_LLM1_MODES },
+  { name: /afm[-_ ]4[._]5b/, profile: AFM45_MODES },
+  { name: /trinity[-_ ]mini/, profile: TRINITY_MINI_MODES },
+  { name: /trinity[-_ ]large[-_ ]thinking/, profile: TRINITY_LARGE_THINKING_MODES },
+  { name: /trinity[-_ ]large[-_ ]preview/, profile: TRINITY_LARGE_PREVIEW_MODES },
+  { name: /laguna[-_ ]xs[._]2/, profile: LAGUNA_XS2_MODES },
+  { name: /laguna[-_ ](?:xs|s)[-_ ]2[._]1/, profile: LAGUNA_21_MODES },
+  { name: /laguna[-_ ]m[._]1/, profile: LAGUNA_M1_MODES },
+  { name: /ernie[-_ ]4[._]5[-_ ]21b[-_ ]a3b[-_ ]thinking/, profile: ERNIE45_THINKING_MODES },
+  { name: /ernie[-_ ]4[._]5[-_ ](?:0[._]3b|21b[-_ ]a3b|300b[-_ ]a47b)[-_ ]pt/, profile: ERNIE45_PT_MODES },
+  { name: /hy[-_ ]?3/, profile: HY3_MODES },
+  { name: /hy[-_ ]?4/, profile: HY4_MODES },
+  { name: /lfm2[._]5[-_ ]8b[-_ ]a1b/, profile: LFM25_8B_MODES },
+  { name: /zaya1[-_ ]8b/, profile: ZAYA1_MODES },
+  { name: /seed[-_ ]oss[-_ ]36b[-_ ]instruct/, profile: SEED_OSS_MODES },
+  { name: /apertus[-_ ](?:8b[-_ ]instruct[-_ ]2509|v1[._]1[-_ ]4b[-_ ]instruct)/, profile: APERTUS_MODES },
+  { name: /minimax[-_ ]m2(?:[._][157])?/, profile: MINIMAX_M2_MODES },
+  { name: /minimax[-_ ]m3/, profile: MINIMAX_M3_MODES },
+  { name: /mistral[-_ ]small[-_ ]3[._]2[-_ ]24b[-_ ]instruct[-_ ]2506/, profile: MISTRAL_SMALL32_MODES },
+  { name: /devstral[-_ ]small[-_ ]2[-_ ]24b[-_ ]instruct[-_ ]2512/, profile: DEVSTRAL_SMALL2_MODES },
+  { name: /ministral[-_ ]3[-_ ]14b[-_ ]reasoning[-_ ]2512/, profile: MINISTRAL3_14B_REASONING_MODES },
+  { name: /ministral[-_ ]3[-_ ](?:3|8)b[-_ ]reasoning[-_ ]2512/, profile: MINISTRAL3_REASONING_MODES },
+  { name: /leanstral[-_ ]1[._]5[-_ ]119b[-_ ]a6b/, profile: LEANSTRAL15_MODES },
+  { name: /mistral[-_ ]small[-_ ]4[-_ ]119b[-_ ]2603/, profile: MISTRAL_SMALL4_MODES },
+  { name: /mistral[-_ ]large[-_ ]4[-_ ]1t[-_ ]a52b/, profile: MISTRAL_LARGE4_MODES },
+  { name: /mimo[-_ ]v2[._](?:5|6[-_ ](?:flash|pro)[-_ ](?:rl|mopd))/, profile: MIMO_V2_MODES },
+  { name: /step[-_ ]3[._]5[-_ ]flash/, profile: STEP35_FLASH_MODES },
+  { name: /nanbeige[-_ ]?4[._]2[-_ ]3b/, profile: NANBEIGE42_MODES },
+  { name: /k2[-_ ]horizon[-_ ](?:7b|32b|mova[-_ ]36b[-_ ]a4b)/, profile: K2_HORIZON_MODES },
+  { name: /beam[-_ ]1[._]0[-_ ]501b[-_ ]a23b/, profile: BEAM1_MODES },
+  { name: /(?:kolibri|bienenelfe)[-_ ]1/, profile: KOLIBRI1_MODES },
+  { name: /ripple[-_ ]65b[-_ ]preview/, profile: RIPPLE65_MODES },
+  { name: /limite[-_ ]1b[-_ ]violetto/, profile: LIMITE_MODES },
+  { name: /xing[-_ ]?4[._]0[-_ ]29b[-_ ]a4b/, profile: XING40_MODES },
+  { name: /metis[-_ ]1[._]6[-_ ]logos/, profile: METIS16_LOGOS_MODES },
+  { name: /minicpm[-_ ]?5[-_ ]1b/, profile: MINICPM5_1B_MODES },
 ];
 
 const BONSAI2_MODES = effortModes("Ternary Bonsai 2 27B", ["xhigh", "medium"], "xhigh",
@@ -786,6 +1060,18 @@ export function explainModelModes(caps?: ModelCapabilities, modelId?: string): P
   if (arch === "minicpm5_moe") return byArch(MINICPM5_MOE_MODES);
   if (arch === "raon1") return byArch(RAON1_MINI_MODES);
   if (arch === "hy_v4_flash") return byArch(HY4_FLASH_MODES);
+  // Survey architectures with one verified recipe across their published checkpoints.
+  if (arch === "minimax-m2") return byArch(MINIMAX_M2_MODES);
+  if (arch === "minimax-m3") return byArch(MINIMAX_M3_MODES);
+  if (arch === "exaone-moe") return byArch(K_EXAONE_MODES);
+  if (arch === "kolibri1") return byArch(KOLIBRI1_MODES);
+  if (arch === "zaya1") return byArch(ZAYA1_MODES);
+  if (arch === "k2-horizon") return byArch(K2_HORIZON_MODES);
+  if (arch === "beam") return byArch(BEAM1_MODES);
+  if (arch === "xing4_0") return byArch(XING40_MODES);
+  if (arch === "limite") return byArch(LIMITE_MODES);
+  if (arch === "mistral-large4") return byArch(MISTRAL_LARGE4_MODES);
+  if (arch === "ricursive") return byArch(RIPPLE65_MODES);
   if (/^qwen(?:35|3_5)/.test(arch)) return byArch(QWEN35_THINKING_MODES);
   if (/^qwen3(?:moe)?$/.test(arch)) return byArch(QWEN3_THINKING_MODES);
   // Spark X2.5 and X2.6 share spark2_5; architecture alone cannot select
@@ -898,6 +1184,7 @@ const MODE_EFFORT_VALUES: Record<string, string> = {
   "Think (Medium)": "medium",
   "Think (Low)": "low",
   "Think (Minimal)": "minimal",
+  "Think (Adaptive)": "medium",
   "Think (General)": "high",
   "Think (Math / STEM)": "medium",
   "Think (Coding)": "medium",
