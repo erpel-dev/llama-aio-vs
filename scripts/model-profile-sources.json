@@ -302,23 +302,99 @@
   },
   {
     "id": "nvidia/NVIDIA-Nemotron-3-Super-120B-A12B-BF16",
-    "revision": "2dc98e2afe4face0e4ce40972a915c45368bd34a"
+    "revision": "2dc98e2afe4face0e4ce40972a915c45368bd34a",
+    "expect": {
+      "Think": {
+        "endsWith": "assistant\n<think>",
+        "excludes": [
+          "{reasoning effort"
+        ]
+      },
+      "Think (Low)": {
+        "endsWith": "assistant\n<think>",
+        "contains": [
+          "{reasoning effort: low}"
+        ]
+      },
+      "No Think": {
+        "endsWith": "assistant\n<think></think>"
+      }
+    }
   },
   {
     "id": "nvidia/NVIDIA-Nemotron-Labs-3-Puzzle-75B-A9B-BF16",
-    "revision": "8fe5546888e9bd03fdbf52d808adebdfca901b52"
+    "revision": "8fe5546888e9bd03fdbf52d808adebdfca901b52",
+    "expect": {
+      "Think": {
+        "endsWith": "assistant\n<think>",
+        "excludes": [
+          "{reasoning effort"
+        ]
+      },
+      "Think (Low)": {
+        "endsWith": "assistant\n<think>",
+        "contains": [
+          "{reasoning effort: low}"
+        ]
+      },
+      "No Think": {
+        "endsWith": "assistant\n<think></think>"
+      }
+    }
   },
   {
     "id": "nvidia/NVIDIA-Nemotron-3-Ultra-550B-A55B-BF16",
-    "revision": "77df655d5e9f8362164ed14dd8b48f8bce657498"
+    "revision": "77df655d5e9f8362164ed14dd8b48f8bce657498",
+    "expect": {
+      "Think": {
+        "endsWith": "assistant\n<think>",
+        "excludes": [
+          "{reasoning effort"
+        ]
+      },
+      "Think (Medium)": {
+        "endsWith": "assistant\n<think>",
+        "contains": [
+          "{reasoning effort: efficient}"
+        ]
+      },
+      "No Think": {
+        "endsWith": "assistant\n<think></think>"
+      }
+    }
   },
   {
     "id": "nvidia/NVIDIA-Nemotron-3.5-Bolt-74B-A9B-BF16",
-    "revision": "e09a4cedb1787db1760375ee5539f222cae0c672"
+    "revision": "e09a4cedb1787db1760375ee5539f222cae0c672",
+    "expect": {
+      "Think": {
+        "endsWith": "assistant\n<think>",
+        "excludes": [
+          "{reasoning effort"
+        ]
+      },
+      "Think (Medium)": {
+        "endsWith": "assistant\n<think>",
+        "contains": [
+          "{reasoning effort: efficient}"
+        ]
+      },
+      "No Think": {
+        "endsWith": "assistant\n<think></think>"
+      }
+    }
   },
   {
     "id": "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16",
-    "revision": "a9904d24bcc1d289a1950fa9d2b978c47cf903b9"
+    "revision": "a9904d24bcc1d289a1950fa9d2b978c47cf903b9",
+    "expect": {
+      "Think": {
+        "endsWith": "assistant\n<think>"
+      },
+      "No Think": {
+        "endsWith": "assistant\n<think></think>"
+      }
+    }
   },
   {
     "id": "Qwen/Qwen3-VL-8B-Instruct",
@@ -356,7 +432,15 @@
   },
   {
     "id": "CohereLabs/North-Mini-Code-1.0",
-    "revision": "d11e61a842617a22dc328552fa5bb86231ee4f37"
+    "revision": "d11e61a842617a22dc328552fa5bb86231ee4f37",
+    "expect": {
+      "Think": {
+        "endsWith": "<|CHATBOT_TOKEN|><|START_THINKING|>"
+      },
+      "No Think": {
+        "endsWith": "<|START_THINKING|><|END_THINKING|>"
+      }
+    }
   },
   {
     "id": "allenai/Olmo-3-7B-Instruct",
@@ -370,7 +454,15 @@
   {
     "id": "deepseek-ai/DeepSeek-V3.1",
     "revision": "c0781d039fb7a1ba2abc4add0bdc293e92d2b8db",
-    "stringArguments": true
+    "stringArguments": true,
+    "expect": {
+      "Think": {
+        "endsWith": "<｜Assistant｜><think>"
+      },
+      "No Think": {
+        "endsWith": "<｜Assistant｜></think>"
+      }
+    }
   },
   {
     "id": "deepseek-ai/DeepSeek-R1-0528",
@@ -387,15 +479,45 @@
   },
   {
     "id": "zai-org/GLM-4.7-Flash",
-    "revision": "7dd20894a642a0aa287e9827cb1a1f7f91386b67"
+    "revision": "7dd20894a642a0aa287e9827cb1a1f7f91386b67",
+    "expect": {
+      "Think": {
+        "endsWith": "<|assistant|><think>"
+      },
+      "No Think": {
+        "endsWith": "<|assistant|></think>"
+      }
+    }
   },
   {
     "id": "zai-org/GLM-4.7",
-    "revision": "602d01efcdd332c5238ca4bcede555defbe83eb7"
+    "revision": "602d01efcdd332c5238ca4bcede555defbe83eb7",
+    "expect": {
+      "Think": {
+        "endsWith": "<|assistant|><think>"
+      },
+      "No Think": {
+        "endsWith": "<|assistant|></think>"
+      }
+    }
   },
   {
     "id": "zai-org/GLM-4.6",
-    "revision": "be72194883d968d7923a07e2f61681ea9a2826d1"
+    "revision": "be72194883d968d7923a07e2f61681ea9a2826d1",
+    "expect": {
+      "Think": {
+        "endsWith": "<|assistant|>",
+        "excludes": [
+          "/nothink"
+        ]
+      },
+      "No Think": {
+        "endsWith": "<|assistant|>\n<think></think>",
+        "contains": [
+          "/nothink"
+        ]
+      }
+    }
   },
   {
     "id": "zai-org/GLM-Z1-9B-0414",
@@ -404,11 +526,39 @@
   },
   {
     "id": "zai-org/GLM-5.2",
-    "revision": "cf457fa734ab149ffef225f80893eb38c6ff5cdc"
+    "revision": "cf457fa734ab149ffef225f80893eb38c6ff5cdc",
+    "expect": {
+      "Think (Max)": {
+        "endsWith": "<|assistant|><think>",
+        "contains": [
+          "Reasoning Effort: Max"
+        ]
+      },
+      "Think (High)": {
+        "endsWith": "<|assistant|><think>",
+        "contains": [
+          "Reasoning Effort: High"
+        ]
+      },
+      "No Think": {
+        "endsWith": "<|assistant|><think></think>",
+        "excludes": [
+          "Reasoning Effort:"
+        ]
+      }
+    }
   },
   {
     "id": "zai-org/GLM-5.1",
-    "revision": "26e1bd6e011feb778d25ae34b09b07074139d92d"
+    "revision": "26e1bd6e011feb778d25ae34b09b07074139d92d",
+    "expect": {
+      "Think": {
+        "endsWith": "<|assistant|><think>"
+      },
+      "No Think": {
+        "endsWith": "<|assistant|></think>"
+      }
+    }
   },
   {
     "id": "microsoft/bitnet-b1.58-2B-4T",
@@ -417,23 +567,75 @@
   },
   {
     "id": "LGAI-EXAONE/EXAONE-4.5-33B",
-    "revision": "570aa4b15a4f45ba1133072b45f50198f6e3b4fd"
+    "revision": "570aa4b15a4f45ba1133072b45f50198f6e3b4fd",
+    "expect": {
+      "Think": {
+        "endsWith": "<|assistant|>\n<think>"
+      },
+      "No Think": {
+        "endsWith": "<|assistant|>\n<think>\n\n</think>"
+      }
+    }
   },
   {
     "id": "LGAI-EXAONE/K-EXAONE-236B-A23B",
-    "revision": "61e6d578eb102b578e5704e2916ac841df9eca0a"
+    "revision": "61e6d578eb102b578e5704e2916ac841df9eca0a",
+    "expect": {
+      "Think": {
+        "endsWith": "<|assistant|>\n<think>"
+      },
+      "No Think": {
+        "endsWith": "<|assistant|>\n<think>\n\n</think>"
+      }
+    }
   },
   {
     "id": "LGAI-EXAONE/K-EXAONE-2.0-750B-A37B",
-    "revision": "fec0c8dd25fdd20ffd09869d5af5277966d5523d"
+    "revision": "fec0c8dd25fdd20ffd09869d5af5277966d5523d",
+    "expect": {
+      "Think": {
+        "endsWith": "<|assistant|>\n<think>"
+      },
+      "No Think": {
+        "endsWith": "<|assistant|>\n<think>\n\n</think>"
+      }
+    }
   },
   {
     "id": "inclusionAI/Ling-3.0-flash",
-    "revision": "fcc60a52b34c69c6271d0ac8a8cb0815020b6a43"
+    "revision": "fcc60a52b34c69c6271d0ac8a8cb0815020b6a43",
+    "expect": {
+      "Think": {
+        "endsWith": "<role>ASSISTANT</role>\n<think>",
+        "contains": [
+          "detailed thinking on"
+        ]
+      },
+      "No Think": {
+        "endsWith": "<role>ASSISTANT</role>\n<think></think>",
+        "contains": [
+          "detailed thinking off"
+        ]
+      }
+    }
   },
   {
     "id": "inclusionAI/Ling-3.1-flash",
-    "revision": "c252f7838ab7192c982ec503f3a32b32bad0bd1f"
+    "revision": "c252f7838ab7192c982ec503f3a32b32bad0bd1f",
+    "expect": {
+      "Think": {
+        "endsWith": "<role>ASSISTANT</role>\n<think>",
+        "contains": [
+          "detailed thinking on"
+        ]
+      },
+      "No Think": {
+        "endsWith": "<role>ASSISTANT</role>\n<think></think>",
+        "contains": [
+          "detailed thinking off"
+        ]
+      }
+    }
   },
   {
     "id": "dots-studio/dots.llm1.inst",
@@ -459,19 +661,51 @@
   },
   {
     "id": "poolside/Laguna-XS.2",
-    "revision": "a397bde04501591d0ac3d74a5d9d0a4ec298ffb8"
+    "revision": "a397bde04501591d0ac3d74a5d9d0a4ec298ffb8",
+    "expect": {
+      "Think": {
+        "endsWith": "<assistant>\n<think>"
+      },
+      "No Think": {
+        "endsWith": "<assistant>\n</think>"
+      }
+    }
   },
   {
     "id": "poolside/Laguna-XS-2.1",
-    "revision": "c5f36269bbdbd3f27fddc9a9f9dbae0cf2cf57db"
+    "revision": "c5f36269bbdbd3f27fddc9a9f9dbae0cf2cf57db",
+    "expect": {
+      "Think": {
+        "endsWith": "<assistant><think>"
+      },
+      "No Think": {
+        "endsWith": "<assistant></think>"
+      }
+    }
   },
   {
     "id": "poolside/Laguna-S-2.1",
-    "revision": "0f573140834b11cfac0c2af97a101a7a69a13e22"
+    "revision": "0f573140834b11cfac0c2af97a101a7a69a13e22",
+    "expect": {
+      "Think": {
+        "endsWith": "<assistant><think>"
+      },
+      "No Think": {
+        "endsWith": "<assistant></think>"
+      }
+    }
   },
   {
     "id": "poolside/Laguna-M.1",
-    "revision": "2bf8a4ab6d2e8e1e0d92a41318532a0fee1640d6"
+    "revision": "2bf8a4ab6d2e8e1e0d92a41318532a0fee1640d6",
+    "expect": {
+      "Think": {
+        "endsWith": "<assistant>\n<think>"
+      },
+      "No Think": {
+        "endsWith": "<assistant>\n</think>"
+      }
+    }
   },
   {
     "id": "baidu/ERNIE-4.5-21B-A3B-Thinking",
@@ -484,11 +718,39 @@
   },
   {
     "id": "tencent/Hy3",
-    "revision": "a960ebc3da325ba167f069f76c41eb62c9280d22"
+    "revision": "a960ebc3da325ba167f069f76c41eb62c9280d22",
+    "expect": {
+      "Think (High)": {
+        "endsWith": "<think:opensource>",
+        "contains": [
+          "reasoning_effort:high"
+        ]
+      },
+      "Think (Low)": {
+        "endsWith": "<think:opensource>",
+        "contains": [
+          "reasoning_effort:low"
+        ]
+      },
+      "No Think": {
+        "endsWith": "<think:opensource></think:opensource>",
+        "contains": [
+          "reasoning_effort:no_think"
+        ]
+      }
+    }
   },
   {
     "id": "tencent/Hy4",
-    "revision": "d5189e504c89ca3bcf58a2d1b58e5a9f2ecdbe3d"
+    "revision": "d5189e504c89ca3bcf58a2d1b58e5a9f2ecdbe3d",
+    "expect": {
+      "Think (High)": {
+        "endsWith": "<think:opensource>"
+      },
+      "No Think": {
+        "endsWith": "<think:opensource></think:opensource>"
+      }
+    }
   },
   {
     "id": "LiquidAI/LFM2.5-8B-A1B",
@@ -496,11 +758,36 @@
   },
   {
     "id": "Zyphra/ZAYA1-8B",
-    "revision": "67d34da515b30409ee8daa67c3605c4402d03f6f"
+    "revision": "67d34da515b30409ee8daa67c3605c4402d03f6f",
+    "expect": {
+      "Think (General)": {
+        "endsWith": "assistant\n<think>"
+      },
+      "Think (Coding)": {
+        "endsWith": "assistant\n<think>"
+      },
+      "No Think": {
+        "endsWith": "assistant\n<think>\n</think>"
+      }
+    }
   },
   {
     "id": "ByteDance-Seed/Seed-OSS-36B-Instruct",
-    "revision": "497f1dca95ebdec98e41d517b9f060ee753c902f"
+    "revision": "497f1dca95ebdec98e41d517b9f060ee753c902f",
+    "expect": {
+      "Think": {
+        "endsWith": "<seed:bos>assistant",
+        "excludes": [
+          "thinking budget is 0"
+        ]
+      },
+      "No Think": {
+        "endsWith": "</seed:think>",
+        "contains": [
+          "The current thinking budget is 0"
+        ]
+      }
+    }
   },
   {
     "id": "swiss-ai/Apertus-8B-Instruct-2509",
@@ -522,7 +809,18 @@
   },
   {
     "id": "MiniMaxAI/MiniMax-M3",
-    "revision": "8f11016727d9e05be3ca12d45ce8ad88ccb2bafe"
+    "revision": "8f11016727d9e05be3ca12d45ce8ad88ccb2bafe",
+    "expect": {
+      "Think": {
+        "endsWith": "]~b]ai\n<mm:think>"
+      },
+      "Think (Adaptive)": {
+        "endsWith": "]~b]ai"
+      },
+      "No Think": {
+        "endsWith": "]~b]ai\n</mm:think>"
+      }
+    }
   },
   {
     "id": "unsloth/Mistral-Small-3.2-24B-Instruct-2506",
@@ -542,23 +840,80 @@
   },
   {
     "id": "mistralai/Leanstral-1.5-119B-A6B",
-    "revision": "bd2ed6eadc8dcf9dc9a1f206c17388bcf558c8b9"
+    "revision": "bd2ed6eadc8dcf9dc9a1f206c17388bcf558c8b9",
+    "expect": {
+      "Think (High)": {
+        "contains": [
+          "[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS]"
+        ]
+      },
+      "No Think": {
+        "contains": [
+          "[MODEL_SETTINGS]{\"reasoning_effort\": \"none\"}[/MODEL_SETTINGS]"
+        ]
+      }
+    }
   },
   {
     "id": "mistralai/Mistral-Small-4-119B-2603",
-    "revision": "7ecb947bde3885a67436a956c76681660eb32456"
+    "revision": "7ecb947bde3885a67436a956c76681660eb32456",
+    "expect": {
+      "Think (High)": {
+        "contains": [
+          "[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS]"
+        ]
+      },
+      "No Think": {
+        "contains": [
+          "[MODEL_SETTINGS]{\"reasoning_effort\": \"none\"}[/MODEL_SETTINGS]"
+        ]
+      }
+    }
   },
   {
     "id": "mistralai/Mistral-Large-4-1T-A52B",
-    "revision": "6c0166e17ab8a3d504ff1553804abec9fb0993dc"
+    "revision": "6c0166e17ab8a3d504ff1553804abec9fb0993dc",
+    "expect": {
+      "Think (High)": {
+        "contains": [
+          "[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS]"
+        ]
+      },
+      "Think (Medium)": {
+        "contains": [
+          "[MODEL_SETTINGS]{\"reasoning_effort\": \"medium\"}[/MODEL_SETTINGS]"
+        ]
+      },
+      "Think (Low)": {
+        "contains": [
+          "[MODEL_SETTINGS]{\"reasoning_effort\": \"low\"}[/MODEL_SETTINGS]"
+        ]
+      }
+    }
   },
   {
     "id": "XiaomiMiMo/MiMo-V2.5",
-    "revision": "e810e497e21470fcaa726f403ecbf2c369cddb13"
+    "revision": "e810e497e21470fcaa726f403ecbf2c369cddb13",
+    "expect": {
+      "Think": {
+        "endsWith": "<|im_start|>assistant"
+      },
+      "No Think": {
+        "endsWith": "<|im_start|>assistant\n<think></think>"
+      }
+    }
   },
   {
     "id": "XiaomiMiMo/MiMo-V2.6-Flash-MOPD",
-    "revision": "a4e75e0c97f418be3bca40d6371c3a09638c0b94"
+    "revision": "a4e75e0c97f418be3bca40d6371c3a09638c0b94",
+    "expect": {
+      "Think": {
+        "endsWith": "<|im_start|>assistant"
+      },
+      "No Think": {
+        "endsWith": "<|im_start|>assistant\n<think></think>"
+      }
+    }
   },
   {
     "id": "stepfun-ai/Step-3.5-Flash",
@@ -566,19 +921,96 @@
   },
   {
     "id": "Nanbeige/Nanbeige4.2-3B",
-    "revision": "b82e54bd609793562a75cbf9337970a93369eab5"
+    "revision": "b82e54bd609793562a75cbf9337970a93369eab5",
+    "expect": {
+      "Think": {
+        "endsWith": "assistant\n<think>"
+      },
+      "No Think": {
+        "endsWith": "assistant\n<think>\n\n</think>"
+      }
+    }
   },
   {
     "id": "IFM/K2-Horizon-32B",
-    "revision": "ddf8fe2bf05b403790061f7d458cb31f22d9761f"
+    "revision": "ddf8fe2bf05b403790061f7d458cb31f22d9761f",
+    "expect": {
+      "Think (High)": {
+        "endsWith": "assistant\n<ifm|think>"
+      },
+      "Think (Medium)": {
+        "endsWith": "assistant\n<ifm|think_fast>"
+      },
+      "Think (Low)": {
+        "endsWith": "assistant\n<ifm|think_faster>"
+      }
+    }
   },
   {
     "id": "reflection/Beam-1.0-501B-A23B",
-    "revision": "c44fcf32af1019a6d7761d9bf3488dfec85d0b82"
+    "revision": "c44fcf32af1019a6d7761d9bf3488dfec85d0b82",
+    "expect": {
+      "Think (Max)": {
+        "contains": [
+          "Reasoning effort: 512\n"
+        ]
+      },
+      "Think (XHigh)": {
+        "contains": [
+          "Reasoning effort: 256\n"
+        ]
+      },
+      "Think (High)": {
+        "contains": [
+          "Reasoning effort: 128\n"
+        ]
+      },
+      "Think (Medium)": {
+        "contains": [
+          "Reasoning effort: 64\n"
+        ]
+      },
+      "Think (Low)": {
+        "contains": [
+          "Reasoning effort: 32\n"
+        ]
+      },
+      "Think (Minimal)": {
+        "contains": [
+          "Reasoning effort: 8\n"
+        ]
+      }
+    }
   },
   {
     "id": "Aleph-Alpha/Kolibri-1",
-    "revision": "89dc958db810bb8d6371403b129b246d88095ddb"
+    "revision": "89dc958db810bb8d6371403b129b246d88095ddb",
+    "expect": {
+      "Think (High)": {
+        "endsWith": "<|im_start|>assistant",
+        "contains": [
+          "Reasoning effort is set to high."
+        ]
+      },
+      "Think (Medium)": {
+        "endsWith": "<|im_start|>assistant",
+        "contains": [
+          "Reasoning effort is set to medium."
+        ]
+      },
+      "Think (Low)": {
+        "endsWith": "<|im_start|>assistant",
+        "contains": [
+          "Reasoning effort is set to low."
+        ]
+      },
+      "No Think": {
+        "endsWith": "assistant\n<think>\n\n</think>",
+        "contains": [
+          "Reasoning is disabled."
+        ]
+      }
+    }
   },
   {
     "id": "ricursiveAI/Ripple-65B-Preview",
@@ -591,14 +1023,38 @@
   },
   {
     "id": "XingChen-AGI/Xing4.0-29B-A4B",
-    "revision": "5da69480f442c90d452124f821a36c5ffe5f7fc8"
+    "revision": "5da69480f442c90d452124f821a36c5ffe5f7fc8",
+    "expect": {
+      "Think": {
+        "endsWith": "<_bot><think>"
+      },
+      "No Think": {
+        "endsWith": "<_bot></think>"
+      }
+    }
   },
   {
     "id": "Lernex/Metis-1.6-Logos",
-    "revision": "f965c9a571686ef6e31ec74b478c4c0bf7f151ae"
+    "revision": "f965c9a571686ef6e31ec74b478c4c0bf7f151ae",
+    "expect": {
+      "Think": {
+        "endsWith": "<|fim_suffix|><think>"
+      },
+      "No Think": {
+        "endsWith": "<think>\n\n</think>"
+      }
+    }
   },
   {
     "id": "openbmb/MiniCPM5-1B",
-    "revision": "ac83f813ba7da263c51a9f3ec37c2072597e54af"
+    "revision": "ac83f813ba7da263c51a9f3ec37c2072597e54af",
+    "expect": {
+      "Think": {
+        "endsWith": "assistant\n<think>"
+      },
+      "No Think": {
+        "endsWith": "assistant\n<think>\n\n</think>"
+      }
+    }
   }
 ]

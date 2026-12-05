@@ -580,8 +580,9 @@ const PHI4_MINI_REASONING_MODES = thinkOnly("Phi-4 Mini Reasoning", { temperatur
 const NEMOTRON_SUPER_49B_MODES = thinkOnly("Nemotron Super 49B v1.5", { temperature: 0.6, top_p: 0.95 });
 const NEMOTRON_NANO_9B_V2_MODES = thinkOnly("Nemotron Nano 9B v2", { temperature: 0.6, top_p: 0.95 });
 // Nemotron 3 / 3.5 cards: 1.0/.95 for every task; a reduced-effort switch.
+// Every mode sets the effort key, so a server-side default cannot change Think.
 function nemotronEffortModes(label: string, effortKey: "low_effort" | "medium_effort"): ModelModeSet {
-  const set = hybrid(label, { top_p: 0.95 });
+  const set = hybrid(label, { top_p: 0.95 }, { top_p: 0.95 }, { [effortKey]: false });
   const name = effortKey === "low_effort" ? "Think (Low)" : "Think (Medium)";
   set.modes = { Think: set.modes.Think, [name]: { ...sampling({ top_p: 0.95 }),
     chat_template_kwargs: { enable_thinking: true, [effortKey]: true } }, "No Think": set.modes["No Think"] };
@@ -666,11 +667,12 @@ const ZAYA1_MODES: ModelModeSet = {
     "No Think": { ...sampling({ top_p: 0.95 }), chat_template_kwargs: { enable_thinking: false } },
   },
 };
-// ByteDance Seed-OSS: 1.1/.95; thinking_budget 0 answers directly, -1 (default) is unlimited.
+// ByteDance Seed-OSS: 1.1/.95; thinking_budget 0 answers directly, -1 (the
+// template default, set explicitly against server defaults) is unlimited.
 const SEED_OSS_MODES: ModelModeSet = {
   familyLabel: "Seed-OSS 36B", defaultMode: "Think", preserveReasoning: true,
   modes: {
-    Think: { ...sampling({ temperature: 1.1, top_p: 0.95 }), chat_template_kwargs: {} },
+    Think: { ...sampling({ temperature: 1.1, top_p: 0.95 }), chat_template_kwargs: { thinking_budget: -1 } },
     "No Think": { ...sampling({ temperature: 1.1, top_p: 0.95 }), chat_template_kwargs: { thinking_budget: 0 } },
   },
 };
@@ -1030,6 +1032,25 @@ export interface ProfileMatch {
   identity?: string;
 }
 
+/**
+ * Survey architectures with one verified recipe across their published
+ * checkpoints. Remote servers can advertise these tags as model aliases; they
+ * resolve only after every specific identity (see {@link explainRemoteModelModes}).
+ */
+const SURVEY_ARCHITECTURE_PROFILES: Readonly<Record<string, ModelModeSet>> = {
+  "minimax-m2": MINIMAX_M2_MODES,
+  "minimax-m3": MINIMAX_M3_MODES,
+  "exaone-moe": K_EXAONE_MODES,
+  kolibri1: KOLIBRI1_MODES,
+  zaya1: ZAYA1_MODES,
+  "k2-horizon": K2_HORIZON_MODES,
+  beam: BEAM1_MODES,
+  xing4_0: XING40_MODES,
+  limite: LIMITE_MODES,
+  "mistral-large4": MISTRAL_LARGE4_MODES,
+  ricursive: RIPPLE65_MODES,
+};
+
 /** `resolveModelModes` with the reason; the single implementation of profile matching. */
 export function explainModelModes(caps?: ModelCapabilities, modelId?: string): ProfileMatch {
   const h = haystack(caps, modelId);
@@ -1060,18 +1081,8 @@ export function explainModelModes(caps?: ModelCapabilities, modelId?: string): P
   if (arch === "minicpm5_moe") return byArch(MINICPM5_MOE_MODES);
   if (arch === "raon1") return byArch(RAON1_MINI_MODES);
   if (arch === "hy_v4_flash") return byArch(HY4_FLASH_MODES);
-  // Survey architectures with one verified recipe across their published checkpoints.
-  if (arch === "minimax-m2") return byArch(MINIMAX_M2_MODES);
-  if (arch === "minimax-m3") return byArch(MINIMAX_M3_MODES);
-  if (arch === "exaone-moe") return byArch(K_EXAONE_MODES);
-  if (arch === "kolibri1") return byArch(KOLIBRI1_MODES);
-  if (arch === "zaya1") return byArch(ZAYA1_MODES);
-  if (arch === "k2-horizon") return byArch(K2_HORIZON_MODES);
-  if (arch === "beam") return byArch(BEAM1_MODES);
-  if (arch === "xing4_0") return byArch(XING40_MODES);
-  if (arch === "limite") return byArch(LIMITE_MODES);
-  if (arch === "mistral-large4") return byArch(MISTRAL_LARGE4_MODES);
-  if (arch === "ricursive") return byArch(RIPPLE65_MODES);
+  const surveyed = SURVEY_ARCHITECTURE_PROFILES[arch];
+  if (surveyed) return byArch(surveyed);
   if (/^qwen(?:35|3_5)/.test(arch)) return byArch(QWEN35_THINKING_MODES);
   if (/^qwen3(?:moe)?$/.test(arch)) return byArch(QWEN3_THINKING_MODES);
   // Spark X2.5 and X2.6 share spark2_5; architecture alone cannot select
@@ -1115,8 +1126,21 @@ export function explainLocalModelModes(
 }
 
 /** GGUF architecture names that the name matchers also accept as a family identity. */
+/** The survey profile for an advertised bare architecture tag (`minimax-m3`, `kolibri1`). */
+function bareArchitectureProfile(identity?: string): ModelModeSet | undefined {
+  if (!identity) return undefined;
+  const tag = haystack(undefined, identity).trim();
+  return Object.hasOwn(SURVEY_ARCHITECTURE_PROFILES, tag) ? SURVEY_ARCHITECTURE_PROFILES[tag] : undefined;
+}
+
+/**
+ * A tag shared by several checkpoints. Some also spell a checkpoint name
+ * (`minimax-m2` is both MiniMax M2 and the architecture M2.1–M2.7 use), so
+ * they wait until every specific identity has been checked.
+ */
 function isBareArchitectureIdentity(identity?: string): boolean {
-  return !!identity && /^(?:qwen4-?exp|muse-glimmer|gemma4(?:-unified)?)$/.test(haystack(undefined, identity).trim());
+  return !!identity && (/^(?:qwen4-?exp|muse-glimmer|gemma4(?:-unified)?)$/.test(haystack(undefined, identity).trim())
+    || bareArchitectureProfile(identity) !== undefined);
 }
 
 /** Shared by remote chat and the sidebar; never consult local model settings. */
@@ -1168,6 +1192,8 @@ export function explainRemoteModelModes(
   for (const [field, identity] of bare) {
     const match = explainModelModes(undefined, identity);
     if (match.profile) return { ...match, identityField: field, identity };
+    const profile = bareArchitectureProfile(identity);
+    if (profile) return { profile, via: "architecture", identityField: field, identity };
   }
   return { via: "generic", identity: info.modelId || info.modelAlias || info.modelName };
 }
@@ -1242,6 +1268,14 @@ export function resolveModeParams(
 // Template-specific "thinking off" values rank below every reasoning level.
 const EFFORT_ORDER = ["no_think", "off", "none", ...SERVER_EFFORTS];
 
+/** Each template's direct-answer switch, as the profiles in this file set it. */
+function thinkingSwitchedOff(kwargs: Record<string, unknown> | undefined): boolean {
+  if (!kwargs) return false;
+  return kwargs.enable_thinking === false || kwargs.thinking === false || kwargs.reasoning === false
+    || kwargs.thinking_mode === "disabled" || kwargs.thinking_budget === 0
+    || kwargs.reasoning_effort === "none" || kwargs.reasoning_effort === "no_think" || kwargs.reasoning_effort === "off";
+}
+
 /**
  * The mode that answers soonest: one that turns thinking off, else the lowest
  * reasoning effort, else the default. Used for quick checks such as the
@@ -1249,7 +1283,8 @@ const EFFORT_ORDER = ["no_think", "off", "none", ...SERVER_EFFORTS];
  */
 export function quickestModeName(modeSet: ModelModeSet): string {
   const entries = Object.entries(modeSet.modes);
-  const noThink = entries.find(([, p]) => p.chat_template_kwargs?.enable_thinking === false);
+  const noThink = entries.find(([name]) => name === "No Think")
+    ?? entries.find(([, p]) => thinkingSwitchedOff(p.chat_template_kwargs));
   if (noThink) return noThink[0];
   let best: { name: string; rank: number } | undefined;
   for (const [name, p] of entries) {

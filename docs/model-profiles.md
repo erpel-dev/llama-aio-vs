@@ -117,7 +117,7 @@ presets are likewise scenario recipes, not an effort ladder.
 | Hy4 | **Think (High)**, No Think | .9/1; same controls as Hy4-flash |
 | LFM2.5 8B-A1B | **Think** only | .2, top-k 80, repeat penalty 1.05 |
 | ZAYA1 8B | **General**, Coding, No Think | General/off 1/.95; Coding .6/.95 |
-| Seed-OSS 36B Instruct | **Think**, No Think | 1.1/.95; No Think sets `thinking_budget` 0 |
+| Seed-OSS 36B Instruct | **Think**, No Think | 1.1/.95; `thinking_budget` -1 (unlimited) or 0 |
 | Apertus 8B 2509 / v1.1 4B Instruct | **No Think** only | .8/.9. The cards describe no reasoning mode, so the template's deliberation switch stays off |
 | MiniMax M2 / M2.1 / M2.5 / M2.7 | **Think** only | 1/.95/40 |
 | MiniMax M3 | Think, **Adaptive**, No Think | 1/.95; `thinking_mode` enabled / adaptive / disabled |
@@ -414,7 +414,22 @@ fallback is used only where every published checkpoint shares one recipe:
 `beam`, `xing4_0`, `limite`, `mistral-large4` and `ricursive`. Architectures
 such as `llama`, `gemma3`, `mistral3`, `seed_oss`, `hy_v3`, `olmo2`,
 `laguna`, `step35` and `deepseek2` carry many unrelated fine-tunes, so they
-stay generic unless a named checkpoint matches.
+stay generic unless a named checkpoint matches. On remote connections the
+eleven tags above count as bare architecture identities, like `qwen4exp`. Some
+also spell a checkpoint name (`minimax-m2`), so they are resolved only after
+every specific alias, path, name and id. An unverified specific identity
+still blocks them.
+
+Each surveyed source with more than one mode lists the prompt markers its
+modes must produce (`expect` in the sources file), written per pinned
+template rather than derived from the profile. Examples are the generation
+prompt's opening or closing think tag, MiniMax M3's adaptive prompt with
+neither tag, Seed-OSS's zero-budget reflection, and the effort line in GLM-5.2,
+Beam, Kolibri, Hy3 and Mistral's `[MODEL_SETTINGS]`. A swapped or inert preset
+fails the check. The check also renders every mode under each other mode's
+controls as server defaults (llama-server merges `--chat-template-kwargs`
+under the request). That is why Nemotron's Think sets `low_effort` /
+`medium_effort` to false and Seed-OSS's Think sets `thinking_budget` to -1.
 
 Some templates (Gemma 3 / 3n, Phi-4 Reasoning, Olmo 3 Think, GLM-Z1, BitNet,
 dots.llm1, AFM, ERNIE PT, Apertus and Limite) have no tool role or reject

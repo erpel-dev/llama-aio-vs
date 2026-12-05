@@ -607,6 +607,7 @@ describe("architecture survey profiles", () => {
     const super120 = get("NVIDIA-Nemotron-3-Super-120B-A12B-BF16");
     assert.deepEqual(Object.keys(super120.modes), ["Think", "Think (Low)", "No Think"]);
     assert.deepEqual(super120.modes["Think (Low)"].chat_template_kwargs, { enable_thinking: true, low_effort: true });
+    assert.deepEqual(super120.modes.Think.chat_template_kwargs, { low_effort: false, enable_thinking: true });
     assert.deepEqual(get("NVIDIA-Nemotron-3-Ultra-550B-A55B-BF16").modes["Think (Medium)"].chat_template_kwargs,
       { enable_thinking: true, medium_effort: true });
     // The 49B template only reads `/no_think` from the system prompt.
@@ -615,6 +616,7 @@ describe("architecture survey profiles", () => {
     assert.deepEqual(get("DeepSeek-V3.1").modes["No Think"].chat_template_kwargs, { thinking: false });
     assert.deepEqual(get("North-Mini-Code-1.0").modes.Think.chat_template_kwargs, { reasoning: true });
     assert.deepEqual(get("Seed-OSS-36B-Instruct").modes["No Think"].chat_template_kwargs, { thinking_budget: 0 });
+    assert.deepEqual(get("Seed-OSS-36B-Instruct").modes.Think.chat_template_kwargs, { thinking_budget: -1 });
     assert.equal(get("Seed-OSS-36B-Instruct").modes.Think.temperature, 1.1);
     // Laguna's template defaults thinking off, so Think must say so explicitly.
     assert.deepEqual(get("Laguna-M.1").modes.Think.chat_template_kwargs, { enable_thinking: true });
@@ -647,6 +649,36 @@ describe("architecture survey profiles", () => {
     assert.equal(metis.modes.Think.repetition_penalty, 1.05);
     assert.equal(metis.modes["No Think"].temperature, 0.3);
     assert.equal(get("Trinity-Mini").modes["No Think"].min_p, 0.06);
+  });
+
+  it("resolves remote architecture tags only after every specific identity", () => {
+    const remote = (info: Parameters<typeof explainRemoteModelModes>[0]) => {
+      const match = explainRemoteModelModes(info);
+      return [match.via, match.profile?.familyLabel, match.identityField].join(" ");
+    };
+    // `minimax-m2` spells both a checkpoint and the M2.x architecture tag.
+    assert.equal(remote({ modelAlias: "minimax-m2", modelPath: "/models/MiniMax-M3-Q4_K_M.gguf" }), "name MiniMax M3 path");
+    assert.equal(remote({ modelAlias: "minimax-m3", modelPath: "/models/MiniMax-M2.7-Q4_K_M.gguf" }), "name MiniMax M2 path");
+    assert.equal(remote({ modelAlias: "minimax-m3", modelAliases: ["MiniMax-M2.7"] }), "name MiniMax M2 aliases");
+    // An unverified specific identity blocks the bare tag.
+    assert.equal(remote({ modelAlias: "minimax-m2", modelPath: "/models/MiniMax-M2.9-Q4_K_M.gguf" }), "unverified  path");
+    assert.equal(remote({ modelAlias: "kolibri1", modelName: "Kolibri-1-abliterated" }), "unverified  name");
+    // Alone, a bare tag uses that architecture's recipe.
+    assert.equal(remote({ modelAlias: "minimax-m2" }), "name MiniMax M2 alias");
+    assert.equal(remote({ modelAlias: "kolibri1" }), "architecture Kolibri-1 alias");
+    assert.equal(remote({ modelAliases: ["k2-horizon"] }), "architecture K2-Horizon aliases");
+    assert.equal(remote({ modelAlias: "xing4_0", modelPath: "/models/model.gguf" }), "architecture Xing4.0 29B-A4B alias");
+    assert.equal(remote({ modelAlias: "k2-horizon", modelPath: "/models/K2-Horizon-7B-Q4_K_M.gguf" }), "name K2-Horizon path");
+  });
+
+  it("picks each family's direct-answer preset for quick checks", () => {
+    for (const id of ["MiniMax-M3", "DeepSeek-V3.1", "North-Mini-Code-1.0", "Seed-OSS-36B-Instruct", "Hy3", "Kolibri-1",
+      "Mistral-Small-4-119B-2603", "NVIDIA-Nemotron-3-Super-120B-A12B-BF16"]) {
+      assert.equal(quickestModeName(resolveModelModes(undefined, id)!), "No Think", id);
+    }
+    // No off switch: the lowest effort.
+    assert.equal(quickestModeName(resolveModelModes(undefined, "Mistral-Large-4-1T-A52B")!), "Think (Low)");
+    assert.equal(quickestModeName(resolveModelModes(undefined, "Beam-1.0-501B-A23B")!), "Think (Minimal)");
   });
 
   it("falls back by architecture only where one recipe covers every published checkpoint", () => {

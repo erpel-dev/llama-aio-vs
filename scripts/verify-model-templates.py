@@ -182,6 +182,37 @@ def main():
             for right, rp in modes[index + 1:]:
                 if lp.get("chat_template_kwargs") != rp.get("chat_template_kwargs"):
                     assert any(outputs[left, fixture] != outputs[right, fixture] for fixture, _ in fixtures), (source["id"], left, right)
+        # llama-server merges --chat-template-kwargs (and --reasoning-effort)
+        # defaults under each request's kwargs. A mode must set every control
+        # another mode sets, or a server default for that control changes it.
+        if not encoder:
+            for mode, params in modes:
+                own = params.get("chat_template_kwargs", {})
+                for other, other_params in modes:
+                    default = other_params.get("chat_template_kwargs", {})
+                    if other == mode or not set(default) - set(own):
+                        continue
+                    merged = {key: (value.get("content", "") if isinstance(value, dict) else value)
+                              for key, value in tokenizer.items() if key.endswith("_token")}
+                    merged.update(messages=plain, add_generation_prompt=True, **{**default, **own})
+                    if not source.get("noTools"):
+                        merged["tools"] = [tool]
+                    assert compiled.render(**merged) == outputs[mode, "plain"], (
+                        source["id"], mode, f"changes under a server default of {other}'s {sorted(set(default) - set(own))}")
+        # Semantic markers per mode (plain chat, generation prompt included):
+        # the prompt must say what the preset claims, not merely differ.
+        # Expectations are written per pinned source, independently of the
+        # profile: they must name exactly the modes the profile advertises.
+        if "expect" in source:
+            assert set(source["expect"]) == set(profile["modes"]), (source["id"], sorted(source["expect"]), sorted(profile["modes"]))
+        for mode, expected in source.get("expect", {}).items():
+            rendered = outputs[mode, "plain"]
+            if "endsWith" in expected:
+                assert rendered.rstrip().endswith(expected["endsWith"]), (source["id"], mode, rendered[-160:])
+            for marker in expected.get("contains", []):
+                assert marker in rendered, (source["id"], mode, marker, rendered[-160:])
+            for marker in expected.get("excludes", []):
+                assert marker not in rendered, (source["id"], mode, marker, rendered[-160:])
         if source["id"] == "Nanbeige/Nanbeige4.3-33B":
             assert "I need the file." in outputs["Think (Agent)", "tools"]
             assert "I need the file." not in outputs["Think (Chat)", "tools"]
