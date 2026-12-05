@@ -189,11 +189,20 @@ def main():
             assert "I need the file." in compiled.render(**context), "current tool-turn reasoning must survive"
         if "Qwen4-35B-A3B" in source["id"]:
             # llama-server merges a --reasoning-effort default under the request's
-            # kwargs; No Think's explicit `off` must win over it.
-            for default in ["xhigh", "high", "low"]:
-                context.update(messages=plain, **{"reasoning_effort": default,
-                                                  **profile["modes"]["No Think"]["chat_template_kwargs"]})
-                assert compiled.render(**context).rstrip().endswith("<think></think>"), (source["id"], default)
+            # kwargs. Request kwargs win, so one default proves No Think's `off`
+            # overrides it; dropping `off` must fail, or this guard proves nothing.
+            no_think = profile["modes"]["No Think"]["chat_template_kwargs"]
+            assert no_think.get("reasoning_effort") == "off", (source["id"], no_think)
+            context.update(messages=plain, **{"reasoning_effort": "high", **no_think})
+            assert compiled.render(**context).rstrip().endswith("<think></think>"), source["id"]
+            without_off = {key: value for key, value in no_think.items() if key != "reasoning_effort"}
+            context.update(messages=plain, **{"reasoning_effort": "high", **without_off})
+            try:
+                compiled.render(**context)
+            except ValueError as error:
+                assert "Conflicting thinking settings" in str(error), (source["id"], error)
+            else:
+                raise AssertionError(f"{source['id']}: No Think without `off` rendered under a merged default")
             for level in ["XHigh", "High", "Low"]:
                 assert outputs[f"Think ({level})", "plain"].rstrip().endswith("<think>")
         if source["id"] == "unsloth/Inkling-2-Mini-GGUF":

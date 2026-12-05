@@ -11,6 +11,7 @@ import {
   quickestModeName,
   resolveModeParams,
   resolveModelModes,
+  explainModelModes,
   explainRemoteModelModes,
   resolveRemoteModelModes,
   resolveServerModelModes,
@@ -211,6 +212,51 @@ describe("resolveModelModes", () => {
     assert.equal(set.modes["No Think"].temperature, 0.7);
     assert.equal(set.modes["No Think"].top_p, 0.8);
     assert.equal(set.modes["No Think"].presence_penalty, 1.5);
+    // Later variants and fine-tunes may publish other samplers: no curated
+    // profile at all, and in particular no qwen4exp (Flash-Next) fallback,
+    // whose Medium mode the Qwen4 template rejects.
+    const variants = ["Qwen4-35B-A3B-Thinking-2607", "Qwen4-35B-A3B-Instruct", "Qwen/Qwen4-35B-A3B-Coder",
+      "my-Qwen4-35B-A3B-abliterated-Q4_K_M.gguf", "Qwen4-35B-A3B-QAT", "Qwen4-35B-A3B-QLoRA-Q4_K_M.gguf",
+      "Qwen4 35B A3B Thinking", "Qwen4-35B-A3B-Q4_K_M-Thinking.gguf", "unsloth/Qwen4-35B-A3B-Instruct-GGUF:Q4_K_M"];
+    const fileOf = (id: string) => id.split("/").pop()!.replace(/:.*$/, "").replace(/\.gguf$/, "");
+    for (const id of variants) {
+      const byId = explainModelModes(undefined, id);
+      assert.equal(byId.profile, undefined, id);
+      assert.equal(byId.via, "unverified", id);
+      // A local GGUF: the architecture must not supply Flash-Next.
+      const local = explainModelModes(denseCaps({ architecture: "qwen4exp", name: "Qwen4-35B-A3B", path: `/models/${fileOf(id)}.gguf` }));
+      assert.equal(local.profile, undefined, `local ${id}`);
+      assert.equal(local.via, "unverified", `local ${id}`);
+      // A remote server that also advertises the bare qwen4exp tag.
+      const remote = explainRemoteModelModes({ modelId: "qwen4exp", modelPath: `/models/${fileOf(id)}.gguf` });
+      assert.equal(remote.profile, undefined, `remote ${id}`);
+      assert.equal(remote.via, "unverified", `remote ${id}`);
+      const remoteAlias = explainRemoteModelModes({ modelId: "qwen4exp", modelAliases: ["qwen4exp", id] });
+      assert.equal(remoteAlias.profile, undefined, `remote alias ${id}`);
+      assert.equal(remoteAlias.via, "unverified", `remote alias ${id}`);
+    }
+    // A variant named in GGUF metadata only also stops the architecture fallback.
+    assert.equal(explainModelModes(denseCaps({ architecture: "qwen4exp", name: "Qwen4 35B A3B Thinking",
+      path: "/models/model-Q4_K_M.gguf" })).via, "unverified");
+    // Other sizes are not this checkpoint at all.
+    assert.notEqual(resolveModelModes(undefined, "Qwen4-122B-A10B")?.familyLabel, "Qwen4 35B-A3B");
+    // Every published layout and common GGUF spelling still matches.
+    for (const id of ["ggml-org/Qwen4-35B-A3B-GGUF-old", "Qwen4-35B-A3B-Q4_K-00001-of-00003.gguf",
+      "Qwen4-35B-A3B-UD-IQ1_S-00001-of-00002.gguf", "unsloth/Qwen4-35B-A3B-GGUF:UD-IQ1_S",
+      "/models/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf", "Qwen4-35B-A3B-Q8_0.gguf",
+      "Qwen4-35B-A3B-BF16.gguf", "Qwen4-35B-A3B.Q4_K_M.gguf", "Qwen4-35B-A3B_Q4_K_M.gguf",
+      "Qwen4-35B-A3B-IQ2_XXS.gguf", "Qwen4-35B-A3B-Q4_0_4_4.gguf", "Qwen4 35B A3B", "qwen4_35b_a3b"]) {
+      assert.equal(resolveModelModes(undefined, id)?.familyLabel, "Qwen4 35B-A3B", id);
+    }
+    // Same for a local GGUF whose metadata and file name agree.
+    const localBase = explainModelModes(denseCaps({ architecture: "qwen4exp", name: "Qwen4 35B A3B",
+      path: "/models/Qwen4-35B-A3B-Q4_K_M.gguf" }));
+    assert.equal(localBase.profile?.familyLabel, "Qwen4 35B-A3B");
+    assert.equal(localBase.nameSource, "file");
+    // A renamed file keeps the metadata match, reported as such.
+    const metadataOnly = explainModelModes(denseCaps({ architecture: "qwen4exp", name: "Qwen4-35B-A3B", path: "/models/q4.gguf" }));
+    assert.equal(metadataOnly.profile?.familyLabel, "Qwen4 35B-A3B");
+    assert.equal(metadataOnly.nameSource, "metadata");
     // Sidecars and the vision projector still get no chat profile.
     assert.equal(resolveModelModes(undefined, "mtp-Qwen4-35B-A3B-Q8_0.gguf"), undefined);
     assert.equal(resolveModelModes(undefined, "mmproj-Qwen4-35B-A3B-BF16.gguf"), undefined);
@@ -248,6 +294,19 @@ describe("resolveModelModes", () => {
       modelAliases: ["Qwen4-35B-A3B", "Qwen3.8-Flash-Next"] });
     assert.equal(mixed.profile, undefined);
     assert.equal(mixed.via, "unverified");
+    // The same bare-tag ordering applies to the other architecture-named families.
+    for (const [tag, family] of [["gemma4", "Gemma 4"], ["gemma4_unified", "Gemma 4"], ["muse-glimmer", "Glimmer"]]) {
+      // Alone, or with nothing more specific, the tag still selects its family.
+      assert.equal(resolveRemoteModelModes({ modelId: tag })?.familyLabel, family, tag);
+      assert.equal(resolveRemoteModelModes({ modelAlias: tag, modelPath: "/models/opaque.gguf" })?.familyLabel, family, tag);
+      // Behaviour change: a specific path naming another family now wins over the tag.
+      assert.equal(resolveRemoteModelModes({ modelAlias: tag, modelPath: "/models/Qwen4-35B-A3B-Q4_K_M.gguf" })?.familyLabel,
+        "Qwen4 35B-A3B", tag);
+      // Behaviour change: contradicting specific aliases are unverified instead of the tag's family.
+      const contradicted = explainRemoteModelModes({ modelId: tag, modelAliases: ["Qwen4-35B-A3B", "Qwen3.8-Flash-Next"] });
+      assert.equal(contradicted.profile, undefined, tag);
+      assert.equal(contradicted.via, "unverified", tag);
+    }
     // A descriptive alias keeps its precedence over the path.
     assert.equal(resolveRemoteModelModes({ modelAlias: "Qwen3.8-Flash-Next", modelPath: "/models/Qwen4-35B-A3B-Q4_K_M.gguf" })?.familyLabel,
       "Qwen3.8 Flash-Next");
