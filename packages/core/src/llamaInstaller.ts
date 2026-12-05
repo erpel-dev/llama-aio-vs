@@ -25,7 +25,7 @@ import {
   whichOnPath,
   withBinaryDirEnv,
 } from "./paths";
-import { stopLlamaServersUsingDir, isPidAlive, executableIsUnderDir } from "./processIdentity";
+import { findLlamaServerPidsUsingDir, stopLlamaServersUsingDir, isPidAlive, executableIsUnderDir } from "./processIdentity";
 import { SettingsStore } from "./settings";
 import { resetAmdGpuDetectionCache, rocmSupport, withRocmRuntimeEnv } from "./rocmRuntime";
 import { syclSupport, withSyclRuntimeEnv } from "./syclRuntime";
@@ -70,6 +70,17 @@ export class InstallCancelledError extends Error {
   constructor() {
     super("Install cancelled.");
     this.name = "InstallCancelledError";
+  }
+}
+
+/**
+ * An unattended update found a llama-server running from the binaries it would
+ * replace, so it left the install untouched instead of stopping that server.
+ */
+export class InstallDeferredError extends Error {
+  constructor(readonly pids: number[]) {
+    super("llama-server is running from this build; the update was left for later.");
+    this.name = "InstallDeferredError";
   }
 }
 
@@ -758,7 +769,8 @@ export async function resolveLatestReleaseTag(signal?: AbortSignal): Promise<str
 }
 
 const LATEST_TAG_CACHE_MS = 45 * 60 * 1000;
-let latestTagCache: { tag: string; fetchedAt: number } | undefined;
+/** `verified`: from a release lookup; false when seeded by installing that tag. */
+let latestTagCache: { tag: string; fetchedAt: number; verified: boolean } | undefined;
 
 /**
  * Compare release tags (`b10173`). Positive if `a` is newer than `b`.
@@ -789,6 +801,15 @@ function tryNormalizeReleaseTag(input: string): string | undefined {
   }
 }
 
+/**
+ * The cached latest tag only when a release lookup returned it. Use this
+ * before telling someone no newer release exists: installing an older tag
+ * seeds the cache with that tag.
+ */
+export function peekVerifiedLatestReleaseTag(): string | undefined {
+  return latestTagCache?.verified ? peekCachedLatestReleaseTag() : undefined;
+}
+
 export function peekCachedLatestReleaseTag(): string | undefined {
   if (!latestTagCache) {
     return undefined;
@@ -810,7 +831,7 @@ export async function getLatestReleaseTagCached(force = false, signal?: AbortSig
   }
   try {
     const tag = await resolveLatestReleaseTag(signal);
-    latestTagCache = { tag, fetchedAt: Date.now() };
+    latestTagCache = { tag, fetchedAt: Date.now(), verified: true };
     return tag;
   } catch (err) {
     if (err instanceof InstallCancelledError) {
@@ -1442,6 +1463,13 @@ export class LlamaInstaller {
     return this.resolveActiveUiBackend(configured);
   }
 
+  /** llama-server processes running from the active backend's binaries (any port, any window). */
+  runningServersForActiveBackend(): number[] {
+    const backend = this.resolveActiveUiBackend();
+    if (backend === "path") return [];
+    return findLlamaServerPidsUsingDir(path.join(this.getActiveInstallDir(backend), "bin"));
+  }
+
   getActiveInstallDir(backend?: UiBackend): string {
     const active = backend || this.resolveActiveUiBackend();
     if (active === "path") {
@@ -1817,7 +1845,7 @@ export class LlamaInstaller {
   async installOrUpgrade(
     progress?: ProgressReporter,
     backendOverride?: LlamaBackend,
-    options?: { force?: boolean; signal?: AbortSignal }
+    options?: { force?: boolean; signal?: AbortSignal; deferIfServerRunning?: boolean }
   ): Promise<string> {
     const backendSetting = backendOverride || this.getBackend();
     if (backendSetting === "path" || (!backendOverride && this.resolveActiveUiBackend() === "path")) {
@@ -1861,7 +1889,7 @@ export class LlamaInstaller {
       return current;
     }
 
-    return this.installByTag(tag, progress, backendOverride, { signal: options?.signal });
+    return this.installByTag(tag, progress, backendOverride, { signal: options?.signal, deferIfServerRunning: options?.deferIfServerRunning });
   }
 
   /**
@@ -1885,10 +1913,10 @@ export class LlamaInstaller {
     tagInput: string,
     progress?: ProgressReporter,
     backendOverride?: LlamaBackend,
-    options?: { signal?: AbortSignal }
+    options?: { signal?: AbortSignal; deferIfServerRunning?: boolean }
   ): Promise<string> {
     return withInstallLock(
-      () => this.installByTagUnlocked(tagInput, progress, backendOverride, options?.signal),
+      () => this.installByTagUnlocked(tagInput, progress, backendOverride, options?.signal, options?.deferIfServerRunning),
       { progress }
     );
   }
@@ -1897,7 +1925,8 @@ export class LlamaInstaller {
     tagInput: string,
     progress?: ProgressReporter,
     backendOverride?: LlamaBackend,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    deferIfServerRunning?: boolean
   ): Promise<string> {
     this.migrateLegacyInstallIfNeeded();
     const stable = parseStableReleaseTag(tagInput);
@@ -1946,6 +1975,7 @@ export class LlamaInstaller {
         cudartArchivePath: downloaded.cudartPath,
         progress,
         signal,
+        deferIfServerRunning,
       });
     } finally {
       fs.rmSync(downloaded.workDir, { recursive: true, force: true });
@@ -2071,6 +2101,8 @@ export class LlamaInstaller {
       cudartArchivePath?: string;
       progress?: ProgressReporter;
       signal?: AbortSignal;
+      /** Unattended update: do not stop a running server, throw InstallDeferredError instead. */
+      deferIfServerRunning?: boolean;
     } = {}
   ): Promise<string> {
     return withInstallLock(() => this.installFromArchiveUnlocked(archivePath, options), {
@@ -2087,6 +2119,8 @@ export class LlamaInstaller {
       cudartArchivePath?: string;
       progress?: ProgressReporter;
       signal?: AbortSignal;
+      /** Unattended update: do not stop a running server, throw InstallDeferredError instead. */
+      deferIfServerRunning?: boolean;
     } = {}
   ): Promise<string> {
     const workDir = createInstallWorkDir("extract-");
@@ -2107,6 +2141,8 @@ export class LlamaInstaller {
       cudartArchivePath?: string;
       progress?: ProgressReporter;
       signal?: AbortSignal;
+      /** Unattended update: do not stop a running server, throw InstallDeferredError instead. */
+      deferIfServerRunning?: boolean;
     } = {}
   ): Promise<string> {
     this.migrateLegacyInstallIfNeeded();
@@ -2210,6 +2246,15 @@ export class LlamaInstaller {
       fs.rmSync(stageDir, { recursive: true, force: true });
       throw new InstallCancelledError();
     }
+    // Checked here, right before the swap: a server may have started during the download.
+    if (options.deferIfServerRunning) {
+      const running = findLlamaServerPidsUsingDir(binDir);
+      if (running.length) {
+        fs.rmSync(extractTo, { recursive: true, force: true });
+        fs.rmSync(stageDir, { recursive: true, force: true });
+        throw new InstallDeferredError(running);
+      }
+    }
     emitInstall(progress, {
       phase: "replace",
       message: "Stopping llama-server so binaries can be replaced…",
@@ -2278,7 +2323,8 @@ export class LlamaInstaller {
       const cached = peekCachedLatestReleaseTag();
       const cmp = cached ? compareReleaseTags(tag, cached) : undefined;
       if (!cached || (cmp !== undefined && cmp >= 0)) {
-        latestTagCache = { tag, fetchedAt: Date.now() };
+        // Only known to exist, not to be the newest release.
+        latestTagCache = { tag, fetchedAt: Date.now(), verified: false };
       }
     }
 

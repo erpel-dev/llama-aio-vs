@@ -117,6 +117,12 @@ export type ModelActions = {
   installLlamaCppFromArchive: () => Promise<void>;
   /** Install the newest release now if auto-update is on and no local server runs. */
   autoUpdateLlamaCpp: () => Promise<void>;
+  /**
+   * The shared start / reload flow (automatic update, llama.cpp build check,
+   * launch claim, spill confirmation, progress, failure diagnosis). `prepare`
+   * runs first, before any check, to apply pending sidebar settings.
+   */
+  launch: (kind: "start" | "reload", prepare?: () => Promise<void>) => Promise<boolean>;
   cancelLlamaInstall: () => void;
   retryLlamaInstall: () => Promise<void>;
   switchBackend: (backend: UiBackend) => Promise<void>;
@@ -454,79 +460,25 @@ export class SettingsViewProvider implements vscode.WebviewViewProvider {
             await this.discardUnappliedChanges();
             await this.pushState();
             break;
-          case "reload": {
-            if (await this.refuseRemote("reload")) {
-              break;
-            }
-            const token = this.processManager.claimLaunch("reload", "Reloading llama-server…");
-            if (!token) {
-              void vscode.window.showWarningMessage(LAUNCH_IN_PROGRESS_MSG);
-              break;
-            }
-            this.postBootProgress("Reloading llama-server…");
-            let readyMessage: string | undefined;
-            try {
-              if (msg.payload) await this.store.updateLoadSettings(msg.payload as Partial<LlamaLoadSettings>);
-              this.syncSpeculativeMode();
-              if (!(await this.confirmIfMemorySpill())) {
-                break;
-              }
-              await this.onReload(token);
-              readyMessage = this.processManager.getStatus().message;
-            } finally {
-              this.processManager.releaseLaunch(token);
-              await this.postStatusNow();
-              await this.pushState();
-            }
-            if (readyMessage) {
-              void promptUseInCopilotChat(this.store, readyMessage, this.globalState);
-            }
-            break;
-          }
+          case "reload":
           case "start": {
-            if (await this.refuseRemote("start")) {
+            const kind = msg.type;
+            if (await this.refuseRemote(kind)) {
               break;
             }
-            const token = this.processManager.claimLaunch("start", "Starting llama-server…");
-            if (!token) {
-              void vscode.window.showWarningMessage(LAUNCH_IN_PROGRESS_MSG);
-              break;
-            }
-            this.postBootProgress("Starting llama-server…");
-            let readyMessage: string | undefined;
+            this.postBootProgress(kind === "reload" ? "Reloading llama-server…" : "Starting llama-server…");
             try {
-              if (msg.payload) {
-                await this.store.updateLoadSettings(msg.payload as Partial<LlamaLoadSettings>);
+              // The shared launch flow claims the launch, confirms memory
+              // spill, checks the llama.cpp build and reports failures with
+              // the update offer; it applies this panel's pending settings first.
+              await this.modelActions.launch(kind, async () => {
+                if (msg.payload) await this.store.updateLoadSettings(msg.payload as Partial<LlamaLoadSettings>);
                 this.syncSpeculativeMode();
-              }
-              if (!(await this.confirmIfMemorySpill())) {
-                break;
-              }
-              const status = await vscode.window.withProgress(
-                {
-                  location: vscode.ProgressLocation.Notification,
-                  title: "Llama AIO: Starting llama-server…",
-                  cancellable: false,
-                },
-                async (progress) =>
-                  this.processManager.start(
-                    undefined,
-                    (m) => {
-                      progress.report({ message: m });
-                      this.postBootProgress(m);
-                    },
-                    token
-                  )
-              );
+              });
               this.notifyChatModels();
-              readyMessage = status.message;
             } finally {
-              this.processManager.releaseLaunch(token);
               await this.postStatusNow();
               await this.pushState();
-            }
-            if (readyMessage) {
-              void promptUseInCopilotChat(this.store, readyMessage, this.globalState);
             }
             break;
           }

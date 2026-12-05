@@ -67,8 +67,13 @@ export async function copyServerCommandLine(): Promise<void> {
 /** What the failure report needs to offer a llama.cpp update. */
 export interface LaunchFailureUpdateContext {
   installed?: { tag?: string; binaryVersion?: string };
-  /** Cached latest release tag, if known; no update is offered when installed is already that new. */
+  /**
+   * Latest release tag from an actual release lookup (not one seeded by
+   * installing a tag); no update is offered when installed is already that new.
+   */
   latestTag?: string;
+  /** When this launch began: only a log it wrote is diagnosed. */
+  launchStartedAt: number;
   /** System (PATH) binaries are updated by their package manager, not here. */
   pathBackend?: boolean;
   updateAndRetry: () => Promise<unknown>;
@@ -107,7 +112,10 @@ export async function reportLaunchFailure(
   }
   // llama.cpp loader errors ("unknown pre-tokenizer type: 'qwen4'") are long
   // and cryptic; most mean the model is newer than the installed build.
-  const diagnosis = diagnoseModelLoadFailure(`${message}\n${processManager?.readRecentLogLines(80) || ""}`);
+  // A failure before spawn (missing model, invalid settings) leaves the
+  // previous server's log in place: diagnose only a log this launch wrote.
+  const launchLog = update ? processManager?.readLaunchLogLines(update.launchStartedAt, 80) || "" : "";
+  const diagnosis = update ? diagnoseModelLoadFailure(`${message}\n${launchLog}`) : undefined;
   if (diagnosis && update) {
     out.appendLine("");
     out.appendLine(`# diagnosis: ${diagnosis.summary} (${diagnosis.evidence})`);
@@ -131,7 +139,8 @@ export async function reportLaunchFailure(
         (update.pathBackend ? " Update the system llama-server package, or switch to a Vulkan, CUDA, or CPU build." : ""),
       ...(action ? [action, "Show output"] : ["Show output"])
     );
-    if (pick === action) {
+    // Dismissing the toast also resolves undefined: require the defined action.
+    if (action !== undefined && pick === action) {
       void update.updateAndRetry();
     } else if (pick === "Show output") {
       out.show(true);
