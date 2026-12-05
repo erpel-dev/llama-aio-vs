@@ -313,6 +313,12 @@ function* pidsOnPortSteps(port: number): ExecSteps<number[] | undefined> {
 
 /** Opaque handle from {@link ProcessManager.claimLaunch}; pass into start/reload. */
 export type LaunchToken = { readonly id: number };
+/**
+ * Handle from {@link ProcessManager.reserveLaunch}: holds a start/reload's place
+ * while it prepares (settings, llama.cpp updates, dialogs) before it claims a
+ * {@link LaunchToken}. `cancelled` turns true when Stop runs in that time.
+ */
+export type LaunchReservation = { readonly id: number; readonly cancelled: boolean };
 
 export const LAUNCH_IN_PROGRESS_MSG = "A server start/reload is already in progress.";
 
@@ -345,6 +351,8 @@ export class ProcessManager {
   private launchToken: LaunchToken | undefined;
   /** Set by {@link stop} while a launch is in flight; checked between start steps. */
   private launchCancelled = false;
+  /** A start/reload still in its preflight, before {@link claimLaunch}. */
+  private reservation: { id: number; cancelled: boolean } | undefined;
   private nextLaunchId = 1;
   /**
    * Child spawned by the launch in flight, recorded the moment spawn returns —
@@ -464,9 +472,19 @@ export class ProcessManager {
    * Claim exclusive start/reload before any awaits (confirm dialogs, withProgress).
    * Returns undefined if another launch is already in flight.
    */
-  claimLaunch(kind: "start" | "reload", message?: string): LaunchToken | undefined {
+  claimLaunch(kind: "start" | "reload", message?: string, reservation?: LaunchReservation): LaunchToken | undefined {
     if (this.launchToken) {
       return undefined;
+    }
+    if (this.reservation !== reservation) {
+      // Another launch is preparing, or this reservation was already released.
+      return undefined;
+    }
+    if (reservation) {
+      this.reservation = undefined;
+      if (reservation.cancelled) {
+        return undefined;
+      }
     }
     const token: LaunchToken = { id: this.nextLaunchId++ };
     this.launchToken = token;
@@ -478,9 +496,31 @@ export class ProcessManager {
     return token;
   }
 
-  /** True while a start or reload holds the launch claim. */
-  isLaunchClaimed(): boolean {
-    return this.launchToken !== undefined;
+  /**
+   * Reserve a start/reload before its first await. Returns undefined while
+   * another launch is claimed or preparing. Pass the reservation to
+   * {@link claimLaunch}, or {@link releaseReservation} when giving up.
+   */
+  reserveLaunch(): LaunchReservation | undefined {
+    if (this.launchToken || this.reservation) {
+      return undefined;
+    }
+    this.reservation = { id: this.nextLaunchId++, cancelled: false };
+    return this.reservation;
+  }
+
+  releaseReservation(reservation: LaunchReservation | undefined): void {
+    if (reservation && this.reservation === reservation) {
+      this.reservation = undefined;
+    }
+  }
+
+  /**
+   * True while a start or reload holds the launch claim or is preparing one.
+   * `except` ignores the caller's own reservation.
+   */
+  isLaunchClaimed(except?: LaunchReservation): boolean {
+    return this.launchToken !== undefined || (this.reservation !== undefined && this.reservation !== except);
   }
 
   /** Release a claim when canceling before start/reload, or after they finish. */
@@ -1370,6 +1410,9 @@ export class ProcessManager {
     this.assertLocal("stop");
     if (this.launchToken) {
       this.launchCancelled = true;
+    }
+    if (this.reservation) {
+      this.reservation.cancelled = true;
     }
     await this.stopServer(force);
   }

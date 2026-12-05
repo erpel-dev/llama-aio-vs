@@ -89,6 +89,24 @@ describe("ProcessManager stop during start", { skip: process.platform === "win32
     assert.equal(pm.getStatus().starting, false, "launch lock released");
   });
 
+  it("cancels a launch that Stop catches in its preflight", async () => {
+    const reservation = pm.reserveLaunch();
+    assert.ok(reservation);
+    assert.equal(pm.reserveLaunch(), undefined, "a second Start waits for the first");
+    assert.equal(pm.claimLaunch("start"), undefined, "nothing claims past a preparing launch");
+    assert.equal(pm.isLaunchClaimed(), true);
+    assert.equal(pm.isLaunchClaimed(reservation), false, "the preparing launch may still update llama.cpp");
+    await pm.stop(true);
+    assert.equal(reservation.cancelled, true);
+    assert.equal(pm.claimLaunch("start", undefined, reservation), undefined, "a stopped preflight never spawns");
+    assert.equal(pm.isLaunchClaimed(), false);
+    const next = pm.reserveLaunch();
+    const token = pm.claimLaunch("start", undefined, next);
+    assert.ok(token, "the next Start claims normally");
+    assert.equal(pm.isLaunchClaimed(), true);
+    pm.releaseLaunch(token);
+  });
+
   it("reaps a child when Stop lands before the provisional lock exists", async () => {
     // Press Stop on the child's `spawn` event: the launch has a child but has
     // not yet recorded its pid or written the lock, and nothing listens yet.

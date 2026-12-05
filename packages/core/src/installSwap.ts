@@ -357,6 +357,8 @@ export async function swapInstallDir(
     now?: () => number;
     sleep?: (ms: number) => Promise<void>;
     progress?: ProgressSink;
+    /** When false, a directory that stays busy throws its busy error instead of being replaced file by file. */
+    replaceInPlace?: boolean;
   }
 ): Promise<void> {
   const rename = options?.renameSync ?? fs.renameSync;
@@ -387,7 +389,7 @@ export async function swapInstallDir(
     }
   }
 
-  if (!isBusyFsError(lastErr)) {
+  if (!isBusyFsError(lastErr) || options?.replaceInPlace === false) {
     throw lastErr;
   }
 

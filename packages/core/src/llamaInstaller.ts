@@ -6,7 +6,7 @@ import { pipeline } from "stream/promises";
 import { execFile, execFileSync } from "child_process";
 import { promisify } from "util";
 import { execText } from "./execRunner";
-import { swapInstallDir, withInstallLock, activeInstallLock } from "./installSwap";
+import { swapInstallDir, withInstallLock, activeInstallLock, isBusyFsError } from "./installSwap";
 import {
   findSteamRun,
   invalidateLlamaServerProbeCache,
@@ -810,6 +810,24 @@ export function peekVerifiedLatestReleaseTag(): string | undefined {
   return latestTagCache?.verified ? peekCachedLatestReleaseTag() : undefined;
 }
 
+/** Record a latest-release tag: `verified` when a release lookup returned it. */
+export function rememberLatestReleaseTag(tag: string, verified: boolean): void {
+  latestTagCache = { tag, fetchedAt: Date.now(), verified };
+}
+
+/**
+ * Keep the release cache in step with a tag just installed. Installing the
+ * verified latest tag keeps its verification and lookup time; a newer tag (or
+ * an empty cache) is recorded as only known to exist, not to be the newest.
+ */
+export function noteInstalledReleaseTag(tag: string): void {
+  const cached = peekCachedLatestReleaseTag();
+  const cmp = cached ? compareReleaseTags(tag, cached) : undefined;
+  if (!cached || (cmp !== undefined && cmp > 0) || (cmp === 0 && !latestTagCache?.verified)) {
+    rememberLatestReleaseTag(tag, false);
+  }
+}
+
 export function peekCachedLatestReleaseTag(): string | undefined {
   if (!latestTagCache) {
     return undefined;
@@ -831,7 +849,7 @@ export async function getLatestReleaseTagCached(force = false, signal?: AbortSig
   }
   try {
     const tag = await resolveLatestReleaseTag(signal);
-    latestTagCache = { tag, fetchedAt: Date.now(), verified: true };
+    rememberLatestReleaseTag(tag, true);
     return tag;
   } catch (err) {
     if (err instanceof InstallCancelledError) {
@@ -2255,25 +2273,39 @@ export class LlamaInstaller {
         throw new InstallDeferredError(running);
       }
     }
-    emitInstall(progress, {
-      phase: "replace",
-      message: "Stopping llama-server so binaries can be replaced…",
-      assetName,
-      releaseTag: tag,
-    });
-    await stopLlamaServersUsingDir(binDir);
-    clearServerLockIfUsingDir(binDir);
-    if (process.platform === "win32") {
-      // Mapped DLLs can linger after taskkill returns.
-      await sleep(400);
+    // Only a manual install may stop servers. An unattended one never does:
+    // a server started after the scan above keeps running, and if it holds the
+    // binaries the swap is deferred instead of replacing files in place.
+    if (!options.deferIfServerRunning) {
+      emitInstall(progress, {
+        phase: "replace",
+        message: "Stopping llama-server so binaries can be replaced…",
+        assetName,
+        releaseTag: tag,
+      });
+      await stopLlamaServersUsingDir(binDir);
+      clearServerLockIfUsingDir(binDir);
+      if (process.platform === "win32") {
+        // Mapped DLLs can linger after taskkill returns.
+        await sleep(400);
+      }
     }
     try {
-      await swapInstallDir(stageDir, binDir, { progress });
+      await swapInstallDir(stageDir, binDir, {
+        progress,
+        ...(options.deferIfServerRunning ? { retries: 0, replaceInPlace: false } : {}),
+      });
     } catch (err) {
       try {
         fs.rmSync(stageDir, { recursive: true, force: true });
+        if (options.deferIfServerRunning) {
+          fs.rmSync(extractTo, { recursive: true, force: true });
+        }
       } catch {
         // ignore
+      }
+      if (options.deferIfServerRunning && isBusyFsError(err)) {
+        throw new InstallDeferredError(findLlamaServerPidsUsingDir(binDir));
       }
       throw err;
     }
@@ -2320,12 +2352,7 @@ export class LlamaInstaller {
     );
     // Keep update UI in sync when we just installed this tag.
     if (tag && tag !== "local") {
-      const cached = peekCachedLatestReleaseTag();
-      const cmp = cached ? compareReleaseTags(tag, cached) : undefined;
-      if (!cached || (cmp !== undefined && cmp >= 0)) {
-        // Only known to exist, not to be the newest release.
-        latestTagCache = { tag, fetchedAt: Date.now(), verified: false };
-      }
+      noteInstalledReleaseTag(tag);
     }
 
     emitInstall(progress, {

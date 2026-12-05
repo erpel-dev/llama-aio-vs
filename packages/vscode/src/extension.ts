@@ -17,6 +17,7 @@ import {
   InstallCancelledError,
   InstallDeferredError,
   installNotificationPercent,
+  LaunchReservation,
   LaunchToken,
   LAUNCH_IN_PROGRESS_MSG,
   LlamaInstaller,
@@ -367,22 +368,32 @@ export function activate(context: vscode.ExtensionContext): void {
     } = {}
   ): Promise<boolean> => {
     const title = kind === "reload" ? "Reloading llama-server…" : "Starting llama-server…";
-    if (processManager.isLaunchClaimed()) {
+    // Reserved before the first await, so a second Start waits its turn and a
+    // Stop during the preflight below cancels this launch.
+    const reservation = processManager.reserveLaunch();
+    if (!reservation) {
       void vscode.window.showWarningMessage(LAUNCH_IN_PROGRESS_MSG);
       return false;
     }
-    await opts.prepare?.();
-    // Before claiming the launch: updating llama.cpp takes the install lock
-    // and must not run inside a held launch claim.
-    if (!store.isRemote()) {
-      await autoUpdateLlamaCpp().catch(() => undefined);
+    let token: LaunchToken | undefined;
+    try {
+      await opts.prepare?.();
+      // Before claiming the launch: updating llama.cpp takes the install lock
+      // and must not run inside a held launch claim.
+      if (!store.isRemote() && !reservation.cancelled) {
+        await autoUpdateLlamaCpp(false, reservation).catch(() => undefined);
+      }
+      if (reservation.cancelled || !(await confirmModelBuildSupport())) {
+        return false;
+      }
+      token = processManager.claimLaunch(kind, title, reservation);
+    } finally {
+      processManager.releaseReservation(reservation);
     }
-    if (!(await confirmModelBuildSupport())) {
-      return false;
-    }
-    const token = processManager.claimLaunch(kind, title);
     if (!token) {
-      void vscode.window.showWarningMessage(LAUNCH_IN_PROGRESS_MSG);
+      if (!reservation.cancelled) {
+        void vscode.window.showWarningMessage(LAUNCH_IN_PROGRESS_MSG);
+      }
       return false;
     }
     let message: string;
@@ -746,12 +757,12 @@ export function activate(context: vscode.ExtensionContext): void {
    * Uses the cached release check; skips System (PATH) and backends that are
    * not installed. `force` ignores the back-off (the checkbox was switched on).
    */
-  const autoUpdateLlamaCpp = async (force = false): Promise<void> => {
+  const autoUpdateLlamaCpp = async (force = false, forLaunch?: LaunchReservation): Promise<void> => {
     if (store.getConfig().get<boolean>("autoUpdateLlamaCpp") !== true || installBusy) return;
     if (!force && Date.now() - autoUpdateFailedAt < AUTO_UPDATE_RETRY_MS) return;
     const backend = installer.resolveActiveUiBackend();
     if (backend === "path" || !installer.hasBackendInstalled(backend)) return;
-    if (processManager.isLaunchClaimed() || installer.runningServersForActiveBackend().length) return;
+    if (processManager.isLaunchClaimed(forLaunch) || installer.runningServersForActiveBackend().length) return;
     const check = await installer.getUpdateCheck(false);
     if (check.checkFailed) {
       autoUpdateFailedAt = Date.now();

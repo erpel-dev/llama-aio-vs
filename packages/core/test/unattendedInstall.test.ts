@@ -5,21 +5,33 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { describe, it } from "node:test";
 import * as processIdentity from "../src/processIdentity";
-import { InstallDeferredError, LlamaInstaller } from "../src/llamaInstaller";
+import {
+  InstallDeferredError,
+  LlamaInstaller,
+  peekCachedLatestReleaseTag,
+  peekVerifiedLatestReleaseTag,
+  rememberLatestReleaseTag,
+} from "../src/llamaInstaller";
 import { logStartedAt, ProcessManager } from "../src/processManager";
 import type { SettingsStore } from "../src/settings";
 
-/** A temp home with an installed CPU build and a newer archive to install over it. */
-/** Point the data root (`~/.llama-aio-vs`) at `root` for one test. */
+/**
+ * Point the data root (`~/.llama-aio-vs`) at `root` for one test. `os.homedir()`
+ * reads `HOME` on POSIX and `USERPROFILE` on Windows, so both are set.
+ */
 function withHome(t: { after(fn: () => void): void }, root: string): void {
-  const prev = process.env.HOME;
-  process.env.HOME = root;
-  t.after(() => {
-    if (prev === undefined) delete process.env.HOME;
-    else process.env.HOME = prev;
-  });
+  for (const key of ["HOME", "USERPROFILE"] as const) {
+    const prev = process.env[key];
+    process.env[key] = root;
+    t.after(() => {
+      if (prev === undefined) delete process.env[key];
+      else process.env[key] = prev;
+    });
+  }
+  assert.equal(os.homedir(), root);
 }
 
+/** A temp home with an installed CPU build and a newer archive to install over it. */
 function fixture(t: { after(fn: () => void): void }) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "llama-unattended-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -55,10 +67,12 @@ describe("unattended llama.cpp install", { skip: process.platform === "win32" },
     assert.deepEqual(fs.readdirSync(path.join(installRoot, "cpu")).filter((n) => n.startsWith("bin.new-")), []);
   });
 
-  it("installs when nothing runs from it", async (t) => {
+  it("installs when nothing runs from it, without stopping anything", async (t) => {
     const { installer, live, archive } = fixture(t);
     t.mock.method(processIdentity, "findLlamaServerPidsUsingDir", () => []);
+    const stop = t.mock.method(processIdentity, "stopLlamaServersUsingDir", async () => []);
     await installer.installFromArchive(archive, { uiBackend: "cpu", deferIfServerRunning: true });
+    assert.equal(stop.mock.callCount(), 0, "a server started after the scan is never stopped");
     assert.match(fs.readFileSync(path.join(live, "llama-server"), "utf8"), /new/);
   });
 
@@ -69,6 +83,28 @@ describe("unattended llama.cpp install", { skip: process.platform === "win32" },
     await installer.installFromArchive(archive, { uiBackend: "cpu" });
     assert.equal(stop.mock.callCount(), 1);
     assert.match(fs.readFileSync(path.join(live, "llama-server"), "utf8"), /new/);
+  });
+});
+
+describe("release cache after an install", { skip: process.platform === "win32" }, () => {
+  it("keeps the verification when the verified latest tag is installed", async (t) => {
+    const { installer, live, archive } = fixture(t);
+    t.mock.method(processIdentity, "findLlamaServerPidsUsingDir", () => []);
+    t.mock.method(processIdentity, "stopLlamaServersUsingDir", async () => []);
+    rememberLatestReleaseTag("b200", true);
+    await installer.installFromArchive(archive, { uiBackend: "cpu" });
+    assert.match(fs.readFileSync(path.join(live, "llama-server"), "utf8"), /new/);
+    assert.equal(peekVerifiedLatestReleaseTag(), "b200", "a later diagnosis knows b200 is the newest release");
+  });
+
+  it("records a tag newer than the lookup as unverified", async (t) => {
+    const { installer, archive } = fixture(t);
+    t.mock.method(processIdentity, "findLlamaServerPidsUsingDir", () => []);
+    t.mock.method(processIdentity, "stopLlamaServersUsingDir", async () => []);
+    rememberLatestReleaseTag("b150", true);
+    await installer.installFromArchive(archive, { uiBackend: "cpu" });
+    assert.equal(peekCachedLatestReleaseTag(), "b200");
+    assert.equal(peekVerifiedLatestReleaseTag(), undefined);
   });
 });
 
