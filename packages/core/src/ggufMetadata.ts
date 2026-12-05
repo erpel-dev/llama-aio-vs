@@ -139,13 +139,36 @@ const GGUF_READ_CHUNK = 1024 * 1024;
  * model with hundreds of thousands of tensors is not one `readSync` per field.
  * The returned buffer view is only valid until the next read that refills.
  */
+/** Bytes a GgufReader can pull from: a file descriptor or an in-memory prefix. */
+interface GgufByteSource {
+  /** Full file size; may exceed what `read` can serve for a prefix. */
+  readonly size: number;
+  read(buffer: Buffer, offset: number, length: number, position: number): number;
+}
+
+function fdSource(fd: number): GgufByteSource {
+  return {
+    size: fs.fstatSync(fd).size,
+    read: (buffer, offset, length, position) => fs.readSync(fd, buffer, offset, length, position),
+  };
+}
+
+/** The first `prefix.length` bytes of a remote file of `size` bytes. */
+function prefixSource(prefix: Buffer, size: number): GgufByteSource {
+  return {
+    size,
+    read: (buffer, offset, length, position) =>
+      position >= prefix.length ? 0 : prefix.copy(buffer, offset, position, Math.min(prefix.length, position + length)),
+  };
+}
+
 class GgufReader {
   private window: Buffer = Buffer.alloc(0);
   private windowPos = 0;
   private readonly fileSize: number;
 
-  constructor(private readonly fd: number) {
-    this.fileSize = fs.fstatSync(fd).size;
+  constructor(private readonly source: GgufByteSource) {
+    this.fileSize = source.size;
   }
 
   skipBytes(pos: number, size: number): number {
@@ -167,7 +190,7 @@ class GgufReader {
     const buf = Buffer.alloc(want);
     let got = 0;
     while (got < size) {
-      const n = fs.readSync(this.fd, buf, got, want - got, position + got);
+      const n = this.source.read(buf, got, want - got, position + got);
       if (n <= 0) {
         break;
       }
@@ -552,7 +575,7 @@ function readGgufHeaderFromFile(filePath: string): GgufHeaderScan {
   }
   const fd = fs.openSync(filePath, "r");
   try {
-    const scan = readGgufHeader(new GgufReader(fd));
+    const scan = readGgufHeader(new GgufReader(fdSource(fd)));
     const bytes = JSON.stringify(scan.meta).length * 2 + scan.tensors.reduce((sum, t) => sum + 64 + t.name.length * 2 + t.dimensions.length * 8, 0);
     rememberHeader(key, { mtimeMs: st.mtimeMs, ctimeMs: st.ctimeMs, ino: st.ino, size: st.size, scan, bytes });
     return scan;
@@ -616,6 +639,29 @@ export function isLinearRecurrentHybrid(caps?: {
 /** llama.cpp `per_layer_token_embd` / `ple_ngram` — not the small `*.ple.*` projections. */
 function isPleTensorName(name: string): boolean {
   return /per_layer_token_embd/i.test(name) || /ple_ngram/i.test(name);
+}
+
+/**
+ * PLE / engram table bytes in one GGUF (or one split shard) of `fileSize`
+ * bytes, from only the first bytes of the file: a not-yet-downloaded Hugging
+ * Face shard. Returns `"truncated"` when the header runs past `prefix` (retry
+ * with a longer prefix), `undefined` when the bytes are not a valid GGUF.
+ */
+export function pleBytesFromGgufPrefix(prefix: Buffer, fileSize: number): number | "truncated" | undefined {
+  if (!(fileSize > 0) || prefix.length < 4 || prefix.readUInt32LE(0) !== GGUF_MAGIC) {
+    return undefined;
+  }
+  let scan: GgufHeaderScan;
+  try {
+    scan = readGgufHeader(new GgufReader(prefixSource(prefix, fileSize)));
+  } catch {
+    // The reader only sees `prefix`; running out of it is not corruption.
+    return prefix.length < fileSize ? "truncated" : undefined;
+  }
+  if (!scan.tensors.length) {
+    return 0;
+  }
+  return tensorByteTotals(scan.tensors, scan.dataStart, fileSize, isPleTensorName)?.matched ?? 0;
 }
 
 function tensorByteTotals(

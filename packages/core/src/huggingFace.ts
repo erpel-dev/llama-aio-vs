@@ -6,7 +6,7 @@ import * as fs from "fs";
 import * as https from "https";
 import * as path from "path";
 import { downloadHttpFile, resolveRedirect, sendsTokenTo } from "./httpDownload";
-import { shardFileNames } from "./ggufMetadata";
+import { heuristicPleShare, isQwen4expArchitecture, pleBytesFromGgufPrefix, shardFileNames } from "./ggufMetadata";
 import {
   licenseFromModelDetail,
   licenseFromTags,
@@ -399,6 +399,97 @@ async function requestJsonPages<T>(url: string, token?: string): Promise<T[]> {
   return all;
 }
 
+/** Prefix sizes tried per shard: split-shard headers are tiny, a first shard carries the tokenizer. */
+const PLE_PROBE_PREFIXES = [256 * 1024, 4 * 1024 * 1024];
+const PLE_PROBE_CONCURRENCY = 3;
+const PLE_PROBE_MAX_SHARDS = 48;
+const PLE_PROBE_CACHE_MAX = 512;
+const plePrefixCache = new Map<string, number>();
+
+/** First `maxBytes` of a file, following redirects without moving the credential's origin. */
+async function requestPrefix(initialUrl: string, maxBytes: number, token?: string): Promise<Buffer> {
+  let url = initialUrl;
+  for (let hops = 0; ; hops++) {
+    if (hops > MAX_METADATA_REDIRECTS) throw new Error("Too many redirects");
+    const result = await new Promise<{ location?: string; body?: Buffer }>((resolve, reject) => {
+      const headers = { ...hfHeaders(sendsTokenTo(initialUrl, url) ? token : undefined), Accept: "*/*", Range: `bytes=0-${maxBytes - 1}` };
+      https.get(url, { headers }, (res) => {
+        const status = res.statusCode || 0;
+        res.on("error", reject);
+        if (status >= 300 && status < 400 && res.headers.location) {
+          res.resume();
+          resolve({ location: res.headers.location });
+          return;
+        }
+        if (status !== 200 && status !== 206) {
+          res.resume();
+          reject(new Error(`HF HTTP ${status}`));
+          return;
+        }
+        // A server that ignores Range sends the whole file: keep the prefix only.
+        // Resolve before destroy(): destroying emits `aborted`/`close` synchronously.
+        const chunks: Buffer[] = [];
+        let size = 0;
+        let settled = false;
+        const finish = () => {
+          if (settled) return;
+          settled = true;
+          resolve({ body: Buffer.concat(chunks).subarray(0, maxBytes) });
+        };
+        res.on("data", (c: Buffer) => {
+          chunks.push(c);
+          size += c.length;
+          if (size >= maxBytes) {
+            finish();
+            res.destroy();
+          }
+        });
+        res.on("end", finish);
+        res.on("aborted", () => {
+          if (!settled) reject(new Error("HF response aborted"));
+        });
+      }).on("error", reject);
+    });
+    if (result.location) {
+      url = resolveRedirect(url, result.location);
+      continue;
+    }
+    return result.body!;
+  }
+}
+
+/** Architectures whose `per_layer_token_embd` table llama.cpp keeps as a host-side lookup. */
+export function hasHostPleTable(architecture?: string): boolean {
+  return isQwen4expArchitecture(architecture) || (architecture || "").toLowerCase() === "gemma3n";
+}
+
+export interface HostPleEstimate {
+  /** PLE / engram bytes inside the row's total size; never loaded into VRAM. */
+  bytes: number;
+  /** False when estimated from the architecture's typical share instead of the shard headers. */
+  measured: boolean;
+}
+
+/**
+ * Combine per-shard measurements for one picker row. `later` holds the table
+ * bytes found in shards 2…N (`undefined` where a probe failed or was skipped).
+ * The first shard is not read: its header carries the tokenizer and is
+ * megabytes long. When the table was not found there, fall back to the
+ * architecture's typical share, as the local estimate does for unmeasured files.
+ */
+export function combineHostPleProbe(
+  rowBytes: number,
+  later: Array<number | undefined>,
+  architecture?: string
+): HostPleEstimate | undefined {
+  if (later.length && later.every((b): b is number => typeof b === "number")) {
+    const bytes = later.reduce((sum, b) => sum + b, 0);
+    if (bytes > 0 && bytes < rowBytes) return { bytes, measured: true };
+  }
+  const share = heuristicPleShare(architecture);
+  return share > 0 && rowBytes > 0 ? { bytes: rowBytes * share, measured: false } : undefined;
+}
+
 export class HuggingFaceClient {
   constructor(private readonly store: SettingsStore) {}
 
@@ -464,6 +555,69 @@ export class HuggingFaceClient {
     const query = options?.recursive ? "?recursive=true" : "";
     const url = huggingfaceUrl(`/api/models/${modelId}/tree/main${suffix}${query}`);
     return requestJsonPages(url, this.token());
+  }
+
+  /** Repo-level GGUF architecture from the Hub's `gguf` summary, if it has one. */
+  async ggufArchitecture(modelId: string): Promise<string | undefined> {
+    try {
+      const detail = await requestJson<{ gguf?: { architecture?: unknown } }>(
+        huggingfaceUrl(`/api/models/${modelId}?expand[]=gguf`), this.token());
+      const arch = detail.gguf?.architecture;
+      return typeof arch === "string" && arch.trim() ? arch.trim() : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /**
+   * Host-side PLE / engram table bytes per picker row (keyed by row path), for
+   * architectures that have one. Reads only the small headers of split shards
+   * 2…N with bounded Range requests; stops probing on the first failure (such
+   * as an HTTP 429) and falls back to the architecture's typical share.
+   */
+  async hostPleBytes(modelId: string, files: HfFileHit[], rows: HfFileHit[]): Promise<Map<string, HostPleEstimate>> {
+    const out = new Map<string, HostPleEstimate>();
+    const architecture = await this.ggufArchitecture(modelId);
+    if (!hasHostPleTable(architecture)) return out;
+    const byPath = new Map(files.map((f) => [f.path, f]));
+    const plan = rows.map((row) => ({
+      row,
+      later: remoteShardPaths(row.path).slice(1).map((p) => byPath.get(p)),
+    }));
+    const queue = plan.flatMap((p) => p.later).filter((f): f is HfFileHit => !!f && f.size > 0).slice(0, PLE_PROBE_MAX_SHARDS);
+    const results = new Map<HfFileHit, number>();
+    let failed = false;
+    const token = this.token();
+    const worker = async () => {
+      for (let shard = queue.shift(); shard && !failed; shard = queue.shift()) {
+        const key = `${shard.url}|${shard.size}|${shard.sha256 || ""}`;
+        const cached = plePrefixCache.get(key);
+        if (cached !== undefined) {
+          results.set(shard, cached);
+          continue;
+        }
+        try {
+          for (const prefix of PLE_PROBE_PREFIXES) {
+            const value = pleBytesFromGgufPrefix(await requestPrefix(shard.url, Math.min(prefix, shard.size), token), shard.size);
+            if (value === "truncated") continue;
+            if (value !== undefined) {
+              results.set(shard, value);
+              if (plePrefixCache.size >= PLE_PROBE_CACHE_MAX) plePrefixCache.delete(plePrefixCache.keys().next().value!);
+              plePrefixCache.set(key, value);
+            }
+            break;
+          }
+        } catch {
+          failed = true;
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: PLE_PROBE_CONCURRENCY }, worker));
+    for (const { row, later } of plan) {
+      const estimate = combineHostPleProbe(row.size, later.map((f) => (f ? results.get(f) : undefined)), architecture);
+      if (estimate) out.set(row.path, estimate);
+    }
+    return out;
   }
 
   async listGgufFiles(modelId: string): Promise<HfFileHit[]> {

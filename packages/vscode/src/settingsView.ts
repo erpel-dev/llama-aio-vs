@@ -1,6 +1,6 @@
 import { randomBytes } from "crypto";
 import * as fs from "fs";
-import { estimateRemoteFit, formatBytes } from "@llama-aio/core";
+import { estimateRemoteFit, formatBytes, lazyModeReadsFromDisk, type HostPleEstimate } from "@llama-aio/core";
 import { joinServerUrl, openChatStream, parseChatStream, serverJson, WebUiGateway } from "@llama-aio/core";
 import { explainLocalModelModes, explainRemoteModelModes, resolveServerModelModes, serverReasoningLevels, type ModelCapabilities } from "@llama-aio/core";
 import { readLocalApiKey } from "@llama-aio/core";
@@ -2219,7 +2219,8 @@ export class SettingsViewProvider implements vscode.WebviewViewProvider {
         gpus.reduce((sum, g) => sum + Math.max(0, g.totalBytes - (g.usedBytes ?? 0)), 0);
       const capacityLabel = `${formatBytes(capacity)} ${usesRam ? "total system RAM" :
         gpus.length > 1 ? "total free VRAM across GPUs now" : "free VRAM now"}`;
-      this.post({
+      const load = this.store.getState().loadSettings;
+      const post = (ple?: Map<string, HostPleEstimate>) => this.post({
         type: "libraryHfFiles",
         requestId,
         modelId,
@@ -2232,11 +2233,30 @@ export class SettingsViewProvider implements vscode.WebviewViewProvider {
           label: listingBaseName(file.path),
           detail: describeLanguageGgufFile(file, files),
           ...(() => {
-            const est = picker.companionOnly || (usesRam && capacity <= 0) ? undefined : estimateRemoteFit(file.size, capacity);
-            return est ? { fit: est.fit, needLabel: formatBytes(est.needBytes) } : {};
+            if (picker.companionOnly || (usesRam && capacity <= 0)) return {};
+            const table = ple?.get(file.path);
+            // The PLE / engram table is a host-side lookup: never in VRAM. In
+            // RAM it is resident only unless mmap + --lazy-mode read it from disk.
+            const offCapacity = !!table && (!usesRam ||
+              (load.tryMmap && lazyModeReadsFromDisk(load.lazyMode || "auto", table.bytes)));
+            const est = estimateRemoteFit(file.size, capacity, offCapacity ? table!.bytes : 0);
+            if (!est) return {};
+            const size = `${table?.measured ? "" : "≈"}${formatBytes(table?.bytes ?? 0)}`;
+            const pleNote = !table ? undefined : offCapacity
+              ? `Includes a ${size} PLE table that ${usesRam ? "is read from disk" : "is kept outside VRAM"}.`
+              : `Includes a ${size} PLE table kept in RAM.`;
+            return { fit: est.fit, needLabel: formatBytes(est.needBytes), ...(pleNote ? { pleNote } : {}) };
           })(),
         })),
       });
+      post();
+      // Second pass: architectures with a host-side PLE table re-post with the
+      // table measured from shard headers. The webview replaces the list for
+      // the same requestId and ignores it once the user has moved on.
+      if (!picker.companionOnly) {
+        const ple = await this.hf().hostPleBytes(modelId, files, picker.files);
+        if (ple.size && this.view) post(ple);
+      }
     } catch (e) {
       this.post({
         type: "libraryHfError",
