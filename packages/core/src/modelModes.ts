@@ -517,6 +517,28 @@ function haystack(caps?: ModelCapabilities, modelId?: string): string {
     .replace(/(?<!\d)_|_(?!\d)/g, "-");
 }
 
+/** One token of a GGUF publishing suffix: quant type, `UD`, `GGUF`, or ggml-org's `-old` rename. */
+const QWEN4_SUFFIX_TOKEN =
+  /^(?:gguf|old|ud|bf16|f16|f32|fp8|fp16|mxfp4|nvfp4|[it]?q[1-8](?:_(?:\d+|k|s|m|l|xl|xs|xxs|nl))*)$/;
+
+/**
+ * Classify one identity (GGUF `general.name`, file path, or served/repo id)
+ * against Qwen4-35B-A3B. `base`: the base checkpoint, optionally followed only
+ * by publishing suffixes (quant type, `UD`, `GGUF`, split numbering, `:quant`
+ * tag). `variant`: names the checkpoint plus anything else (-Thinking, -QAT,
+ * a fine-tune prefix …), which may publish other samplers. Each identity is
+ * classified on its own, so one field's suffix cannot satisfy another's.
+ */
+function qwen4Identity(identity?: string): "base" | "variant" | undefined {
+  if (!identity) return undefined;
+  const name = identity.toLowerCase().split(/[/\\]/).pop()!.trim();
+  const base = /qwen[-_ ]?4[-_ ]35b[-_ ]a3b/.exec(name);
+  if (!base) return undefined;
+  if (base.index > 0) return "variant";
+  const rest = name.slice(base[0].length).replace(/\.gguf$/, "").replace(/[-_]\d{5}-of-\d{5}$/, "");
+  return rest.replace(/^_/, "").split(/[-\s:.]+/).filter(Boolean).every(token => QWEN4_SUFFIX_TOKEN.test(token)) ? "base" : "variant";
+}
+
 function namedProfile(h: string): ModelModeSet | undefined {
   const groot = /\bgroot[-_ ](19b[-_ ]a3b|65b[-_ ]a6b|238b[-_ ]a18b|280b[-_ ]a16b)[-_ ]261023(?=$|[.\s]|[-_](?:gguf|(?:ud[-_ ])?(?:iq|q|fp|bf|mxfp|nvfp)[\w.-]*)(?:$|[-_.\s]))/.exec(h);
   if (groot) {
@@ -566,12 +588,6 @@ function namedProfile(h: string): ModelModeSet | undefined {
   if (/\bqwen3[-_ ]coder[-_ ](?:30b[-_ ]a3b|480b[-_ ]a35b)[-_ ]instruct(?:\b|_)/.test(h)) return QWEN_CODER_MODES;
   if (/\bqwen3[-_ ].*?[-_ ]instruct[-_ ]2507(?:\b|_)/.test(h)) return QWEN3_INSTRUCT_MODES;
   if (/\bqwen3[-_ ].*?[-_ ]thinking[-_ ]2507(?:\b|_)/.test(h)) return QWEN3_THINKING_ONLY_MODES;
-  // Before the qwen4exp architecture/name fallback: same GGUF architecture tag.
-  // Only the base checkpoint name, optionally followed by a GGUF/quant suffix:
-  // a later -Thinking/-Instruct/-Coder or fine-tune may publish other samplers.
-  if (/\bqwen[-_ ]?4[-_ ]35b[-_ ]a3b(?=$|[.\s:]|[-_](?:gguf|(?:ud[-_ ])?(?:iq|q|fp|bf|mxfp|nvfp)[\w.-]*)(?:$|[-_.\s:]))/.test(h)) {
-    return QWEN4_MODES;
-  }
   if (isQwen4expFamily(h)) return QWEN4EXP_THINKING_MODES;
   if (isQwen38Family(h)) return QWEN38_THINKING_MODES;
   if (isGlimmerFamily(h)) return GLIMMER_THINKING_MODES;
@@ -673,6 +689,14 @@ export function explainModelModes(caps?: ModelCapabilities, modelId?: string): P
   const h = haystack(caps, modelId);
   const arch = (caps?.architecture || "").toLowerCase();
   if (/^(?:dflash|gemma4[-_]assistant)$/.test(arch) || profileVariantExcluded(h)) return { via: "excluded" };
+  // Qwen4-35B-A3B shares the qwen4exp architecture with Flash-Next. A named
+  // variant must stop here: neither the base recipe nor the architecture
+  // fallback (whose Medium mode the Qwen4 template rejects) is verified for it.
+  const qwen4 = [caps?.name, caps?.path, modelId].map(qwen4Identity);
+  if (qwen4.includes("variant")) return { via: "unverified" };
+  if (qwen4.includes("base")) {
+    return { profile: QWEN4_MODES, via: "name", nameSource: qwen4[1] === "base" || qwen4[2] === "base" ? "file" : "metadata" };
+  }
   const named = namedProfile(h);
   if (named) {
     // Same matcher, narrower input: does the file name / id alone match?
@@ -749,15 +773,22 @@ export function explainRemoteModelModes(
   if (excluded) return { via: "excluded", identityField: excluded[0], identity: excluded[1] };
   // A bare architecture tag (e.g. `qwen4exp`) is shared by several checkpoints.
   // Order: specific fields, specific advertised aliases, then any bare tag.
+  // A specific identity that names an unverified variant (e.g. a Qwen4
+  // -Thinking path) blocks the bare-tag fallback instead of being ignored.
+  let unverified: { identityField: ProfileMatch["identityField"]; identity: string } | undefined;
   for (const [field, identity] of fields) {
-    if (isBareArchitectureIdentity(identity)) continue;
+    if (!identity || isBareArchitectureIdentity(identity)) continue;
     const match = explainModelModes(undefined, identity);
     if (match.profile) return { ...match, identityField: field, identity };
+    if (match.via === "unverified") unverified ??= { identityField: field, identity };
   }
   const aliasList = info.modelAliases ?? [];
   const aliases = aliasList.filter(alias => !isBareArchitectureIdentity(alias))
-    .map(alias => ({ alias, profile: resolveModelModes(undefined, alias) }))
-    .filter((hit): hit is { alias: string; profile: ModelModeSet } => !!hit.profile);
+    .map(alias => ({ alias, match: explainModelModes(undefined, alias) }))
+    .flatMap(({ alias, match }) => {
+      if (match.via === "unverified") unverified ??= { identityField: "aliases", identity: alias };
+      return match.profile ? [{ alias, profile: match.profile }] : [];
+    });
   // An arbitrary alias list may name different families. Leave sampling free
   // if it contradicts itself instead of choosing whichever alias appeared first.
   if (aliases.length) {
@@ -766,6 +797,7 @@ export function explainRemoteModelModes(
     }
     return { via: "unverified", identity: info.modelId || info.modelAlias || info.modelName };
   }
+  if (unverified) return { via: "unverified", ...unverified };
   const bare: Array<readonly [ProfileMatch["identityField"], string | undefined]> = [
     ...fields.filter(([, id]) => isBareArchitectureIdentity(id)),
     ...aliasList.filter(isBareArchitectureIdentity).map(alias => ["aliases", alias] as const),

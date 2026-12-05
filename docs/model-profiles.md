@@ -204,11 +204,16 @@ head, so they retain the Qwen3.8 reasoning picker. This exception does not
 apply to standalone `mtp-` sidecars or other unverified `-mtp.gguf` files.
 
 Qwen4-35B-A3B GGUFs report the `qwen4exp` architecture used by Flash-Next, so
-the profile is matched by name before the architecture fallback. The name must
-be the base checkpoint (`Qwen4-35B-A3B`, including GGUF names with spaces),
-optionally followed by `GGUF` or a quant suffix. Later `-Thinking`, `-Instruct`
-or `-Coder` releases and fine-tunes may publish other samplers, so they fall
-through to the generic profile instead. The template accepts only `xhigh`,
+the profile is matched by name before the architecture fallback. Each identity
+(GGUF `general.name`, file name, served or repo ID) is checked on its own. It
+matches when it is the base checkpoint (`Qwen4-35B-A3B`, including GGUF names
+with spaces) followed only by publishing suffixes: a quant type such as
+`UD-Q4_K_XL` or `IQ2_XXS`, `GGUF`, split numbering or a `:quant` tag. Any other
+word, such as `-Thinking`, `-Instruct`, `-QAT` or a fine-tune prefix, names a
+variant that may publish other samplers. A variant is reported as unverified and
+gets no curated profile: neither the base recipe, nor the `qwen4exp`
+architecture fallback, nor a bare `qwen4exp` server tag, whose Flash-Next
+ladder includes a Medium mode that the Qwen4 template rejects. The template accepts only `xhigh`,
 `high`, `low` and `off`, and raises if `enable_thinking` conflicts with the
 effort. No Think therefore sends `reasoning_effort: "off"` explicitly, which
 also overrides a server started with `--reasoning-effort`. A renamed Qwen4 GGUF
@@ -222,7 +227,8 @@ checkpoints, so remote resolution consults it last: first the specific alias,
 path, name and ID, then specific entries of the advertised alias list, then any
 bare tag. A bare tag therefore never overrides a specific identity that names
 another family, and contradicting specific aliases stay unverified rather than
-falling back to the tag's family. This applies equally to Gemma 4 and Glimmer
+falling back to the tag's family. A specific identity that names an
+unverified variant also blocks the bare-tag fallback. This applies equally to Gemma 4 and Glimmer
 servers, which previously took the tag's family in both cases. Human-readable `meta.label`
 is accepted from compatible forks as well as Strata. Alias changes invalidate
 picker probes so a reused served ID cannot keep another model's profile.
