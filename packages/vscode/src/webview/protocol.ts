@@ -202,7 +202,7 @@ export type ToWebviewMessage =
       companionHint: string;
       capacityLabel?: string;
       usesRam?: boolean;
-      files: Array<{ path: string; label: string; detail: string; fit?: "fits" | "tight" | "wont-fit"; needLabel?: string }>;
+      files: Array<{ path: string; label: string; detail: string; fit?: "fits" | "tight" | "wont-fit"; needLabel?: string; pleNote?: string }>;
     };
 
 export type ToWebviewType = ToWebviewMessage["type"];

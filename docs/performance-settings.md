@@ -35,6 +35,23 @@ backbone shard may be absent only when the remaining declared tensor count
 confirms that one tensor is missing. External PLE files are not automatically
 deleted with a model, since several quants may share them.
 
+### Download estimates
+
+The library's Hugging Face file list estimates fit before download. For
+repositories whose GGUF architecture keeps a host-side PLE table (`qwen4exp`,
+`gemma3n`), it leaves the table out of the requirement. Against free VRAM the
+table never counts, because llama.cpp keeps it as a host-side lookup. Against
+system RAM it counts unless mmap is enabled and `--lazy-mode` would read it from
+disk, the same rule the Memory card uses. Each row names the table it left out.
+
+The table size is measured from the headers of split shards 2…N, which are only
+a few kilobytes: Unsloth stores the table alone in the last shard, while ggml-org
+mixes it into a shard with experts. The first shard is not read, since its
+header carries the tokenizer. If the table is not in a later shard (single-file
+GGUFs), or Hugging Face refuses a request such as with HTTP 429, a `qwen4exp`
+row falls back to the typical 40% share and shows the size with `≈`. The list
+appears immediately and updates once the measurement finishes.
+
 ## Compatibility
 
 The launcher probes the exact executable's `--help` using the same environment and runtime wrapper as server start. Each flag is checked independently; probabilistic drafting also requires that the help lists the `probabilistic` choice. This supports intermediate versions and forks/backports without assuming release numbers have the same meaning everywhere.

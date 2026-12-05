@@ -341,6 +341,7 @@ export function renderLibraryList() {
       if (file.detail) html += '<span class="lib-detail">' + escText(file.detail) + '</span>';
       if (file.fit) {
         html += '<span class="lib-fit ' + file.fit + '">' + fitText[file.fit] + ' · needs ≈ ' + escText(file.needLabel || '') + '</span>';
+        if (file.pleNote) html += '<span class="lib-detail">' + escText(file.pleNote) + '</span>';
       } else if (!companionOnly) {
         html += '<span class="lib-fit unknown">Fit unknown</span>';
       }

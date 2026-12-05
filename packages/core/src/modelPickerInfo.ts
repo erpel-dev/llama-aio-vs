@@ -212,12 +212,18 @@ export interface RemoteFitEstimate {
  * deliberately rough lower bound: weights ≈ file size, plus 10% (at least
  * 1 GiB) for runtime overhead and a modest context. Callers label it as an
  * estimate; the exact verdict comes from the Memory card after download.
+ *
+ * `excludedBytes` is part of the file that the measured memory does not hold:
+ * a PLE / engram table, which llama.cpp keeps as a host-side lookup (never in
+ * VRAM) and, with `--lazy-mode`, reads from disk instead of keeping in RAM.
  */
-export function estimateRemoteFit(fileBytes: number, capacityBytes: number): RemoteFitEstimate | undefined {
+export function estimateRemoteFit(fileBytes: number, capacityBytes: number, excludedBytes = 0): RemoteFitEstimate | undefined {
   if (!(fileBytes > 0) || !Number.isFinite(capacityBytes) || capacityBytes < 0) {
     return undefined;
   }
-  const needBytes = fileBytes + Math.max(1024 ** 3, fileBytes * 0.1);
+  const resident = Number.isFinite(excludedBytes) && excludedBytes > 0 && excludedBytes < fileBytes
+    ? fileBytes - excludedBytes : fileBytes;
+  const needBytes = resident + Math.max(1024 ** 3, resident * 0.1);
   const fit = needBytes > capacityBytes ? "wont-fit" : needBytes > capacityBytes - 1.5 * 1024 ** 3 ? "tight" : "fits";
   return { fit, needBytes, capacityBytes };
 }
