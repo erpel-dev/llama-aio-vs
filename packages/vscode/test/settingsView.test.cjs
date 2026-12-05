@@ -366,7 +366,7 @@ function setup(loadOverrides = {}, remoteInfo, serverFeatures = core.NO_SERVER_F
     installer,
     perf,
     async () => undefined,
-    {},
+    opts.actions || {},
     () => undefined
   );
   // Deterministic GPUs instead of probing the test machine.
@@ -1426,5 +1426,63 @@ describe("onboarding test message", () => {
     el("setupSecondary").querySelector('[data-setup="dismiss"]').click();
     result("done", { text: "Result sent before the host handled dismiss" });
     assert.equal(el("setupBox").classList.contains("hidden"), true);
+  });
+});
+
+describe("sidebar launch and llama.cpp auto-update", () => {
+  for (const kind of ["start", "reload"]) {
+    it(`routes sidebar ${kind} through the shared launch flow with pending settings applied first`, async () => {
+      const calls = [];
+      const ui = setup({}, undefined, core.NO_SERVER_FEATURES, caps, {
+        actions: {
+          launch: async (k, prepare) => {
+            calls.push({ kind: k, before: ui.getState().loadSettings.contextLength });
+            await prepare();
+            calls.push({ after: ui.getState().loadSettings.contextLength });
+            return true;
+          },
+        },
+      });
+      await ui.send({ type: kind, payload: { contextLength: 12345 } });
+      assert.equal(calls.length, 2);
+      assert.equal(calls[0].kind, kind);
+      // The shared flow (build check, claim) runs prepare, so settings land inside it.
+      assert.notEqual(calls[0].before, 12345);
+      assert.equal(calls[1].after, 12345);
+    });
+  }
+
+  it("stores the auto-update preference and runs an update right away when switched on", async () => {
+    let updates = 0;
+    const ui = setup({}, undefined, core.NO_SERVER_FEATURES, caps, {
+      actions: { autoUpdateLlamaCpp: async () => { updates++; } },
+    });
+    await ui.send({ type: "setAutoUpdateLlamaCpp", payload: { enabled: true } });
+    assert.equal(updates, 1);
+    assert.equal(ui.posted.filter(m => m.type === "state").at(-1).payload.autoUpdateLlamaCpp, true);
+    await ui.send({ type: "setAutoUpdateLlamaCpp", payload: { enabled: false } });
+    assert.equal(updates, 1, "switching off does not update");
+    assert.equal(ui.posted.filter(m => m.type === "state").at(-1).payload.autoUpdateLlamaCpp, false);
+  });
+
+  it("renders the checkbox in the real sidebar bundle and posts changes", async t => {
+    const { JSDOM } = require("jsdom");
+    const html = fs.readFileSync(path.join(__dirname, "../src/webview/sidebar.html"), "utf8").replace(/\{\{\w+\}\}/g, "");
+    const dom = new JSDOM(html, { runScripts: "outside-only", pretendToBeVisual: true, url: "https://preview.invalid" });
+    t.after(() => dom.window.close());
+    const sent = [];
+    dom.window.acquireVsCodeApi = () => ({ postMessage: m => sent.push(m), getState: () => null, setState() {} });
+    dom.window.eval(fs.readFileSync(path.join(__dirname, "../out/webview/sidebar.js"), "utf8"));
+    const ui = setup({}, undefined, core.NO_SERVER_FEATURES, caps, { actions: { autoUpdateLlamaCpp: async () => undefined } });
+    await ui.provider.pushState();
+    const payload = ui.posted.filter(m => m.type === "state").at(-1).payload;
+    const box = dom.window.document.getElementById("autoUpdateLlamaCpp");
+    assert.ok(box, "checkbox exists in the llama.cpp card");
+    assert.ok(box.closest("#backendCard"));
+    dom.window.dispatchEvent(new dom.window.MessageEvent("message", { data: { type: "state", payload: { ...payload, autoUpdateLlamaCpp: true } } }));
+    assert.equal(box.checked, true);
+    box.checked = false;
+    box.dispatchEvent(new dom.window.Event("change"));
+    assert.deepEqual(JSON.parse(JSON.stringify(sent.at(-1))), { type: "setAutoUpdateLlamaCpp", payload: { enabled: false } });
   });
 });

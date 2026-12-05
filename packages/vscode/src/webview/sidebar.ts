@@ -3219,6 +3219,7 @@ function applyState(payload) {
   setChecked('promptReplacementsEnabled', !!payload.promptReplacementsEnabled);
   setChecked('wikipediaLookupEnabled', !!payload.wikipediaLookupEnabled);
   setChecked('duplicateToolCallGuardEnabled', !!payload.duplicateToolCallGuardEnabled);
+  setChecked('autoUpdateLlamaCpp', !!payload.autoUpdateLlamaCpp);
   const prStats = $('replacementStats');
   if (prStats) {
     const pr = perf.promptReplacements;
@@ -3904,6 +3905,15 @@ if (wikiToggle) {
     vscode.postMessage({
       type: 'setWikipediaLookupEnabled',
       payload: { enabled: !!wikiToggle.checked },
+    });
+  });
+}
+const autoUpdateToggle = $('autoUpdateLlamaCpp');
+if (autoUpdateToggle) {
+  autoUpdateToggle.addEventListener('change', () => {
+    vscode.postMessage({
+      type: 'setAutoUpdateLlamaCpp',
+      payload: { enabled: !!autoUpdateToggle.checked },
     });
   });
 }

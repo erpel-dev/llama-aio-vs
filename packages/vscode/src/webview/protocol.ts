@@ -64,6 +64,7 @@ export type ToHostMessage =
   | { type: "setPromptReplacementsEnabled"; payload: { enabled: boolean } }
   | { type: "setWikipediaLookupEnabled"; payload: { enabled: boolean } }
   | { type: "setDuplicateToolCallGuardEnabled"; payload: { enabled: boolean } }
+  | { type: "setAutoUpdateLlamaCpp"; payload: { enabled: boolean } }
   // Remote server
   | { type: "refreshRemote" }
   | { type: "testRemote"; url: string; apiKey?: string; keyOrigin?: string; requestId: number }

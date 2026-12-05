@@ -13,6 +13,7 @@ export * from "./events";
 export * from "./execRunner";
 export * from "./externalTerminal";
 export * from "./ggufMetadata";
+export * from "./llamaBuildRequirements";
 export * from "./loraAdapter";
 export * from "./attachmentCandidates";
 export * from "./gpuInfo";

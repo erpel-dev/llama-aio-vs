@@ -1,5 +1,6 @@
 import * as fs from "fs";
 import * as path from "path";
+import { LLAMA_BUILD_GUARD_KEYS } from "./llamaBuildRequirements";
 import { isMtpBakedInFile, isMtpSidecarFile } from "./modelLibrary";
 import { LlamaLoadSettings, speculativeUsesMtp, speculativeUsesNgram } from "./types";
 
@@ -7,6 +8,10 @@ export interface ModelCapabilities {
   path: string;
   name?: string;
   architecture?: string;
+  /** `tokenizer.ggml.pre`: some models need a newer llama.cpp only for their tokenizer. */
+  tokenizerPre?: string;
+  /** Metadata keys from LLAMA_BUILD_GUARD_KEYS present in the file (newer formats of an existing architecture). */
+  guardKeys?: string[];
   /** Hard max context from GGUF ({arch}.context_length) */
   maxContextLength: number;
   /** Transformer block/layer count ({arch}.block_count) — caps GPU offload / n-cpu-moe */
@@ -495,7 +500,8 @@ function readGgufHeader(r: GgufReader): GgufHeaderScan {
     pos = key.next;
     const type = r.readU32(pos);
     pos = type.next;
-    if (key.value.startsWith("tokenizer.")) {
+    // Tokenizer arrays are megabytes; only the short pre-tokenizer name is needed.
+    if (key.value.startsWith("tokenizer.") && key.value !== "tokenizer.ggml.pre") {
       pos = skipValue(r, pos, type.value);
       continue;
     }
@@ -1060,6 +1066,8 @@ function readModelCapabilitiesUncached(filePath: string): ModelCapabilities {
     ffnLength,
     denseFfnShare,
     pleShare,
+    tokenizerPre: typeof meta["tokenizer.ggml.pre"] === "string" ? (meta["tokenizer.ggml.pre"] as string) : undefined,
+    guardKeys: Object.keys(meta).filter((key) => LLAMA_BUILD_GUARD_KEYS.has(key)),
     ...modelLineage(meta, arch),
     pleSupported: (pickArchNumber("embedding_length_per_layer_input") || 0) > 0 || (measuredPleShare || 0) > 0,
     pleMissing: (pickArchNumber("embedding_length_per_layer_input") || 0) > 0 && shardsFound === shardCount && measuredPleShare === undefined,

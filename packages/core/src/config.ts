@@ -60,6 +60,11 @@ export interface AppPreferences {
   extraServerPorts: number[];
   showRouterModels: boolean;
   hfToken: string;
+  /**
+   * Off by default. Install the newest llama.cpp release for the active backend
+   * before a local start, and while no local server is running.
+   */
+  autoUpdateLlamaCpp: boolean;
   autoStart: boolean;
   backend: string;
   launchMode: string;
@@ -118,6 +123,7 @@ export const DEFAULT_APP_PREFERENCES: AppPreferences = {
   extraServerPorts: [],
   showRouterModels: false,
   hfToken: "",
+  autoUpdateLlamaCpp: false,
   autoStart: false,
   backend: "auto",
   launchMode: "externalTerminal",
@@ -212,6 +218,7 @@ function normalizePreferences(raw: Partial<AppPreferences> | undefined): AppPref
     extraServerPorts: normalizeServerPorts(src.extraServerPorts),
     showRouterModels: src.showRouterModels === true,
     hfToken: str(src.hfToken, ""),
+    autoUpdateLlamaCpp: src.autoUpdateLlamaCpp === true,
     autoStart: src.autoStart === true,
     backend: str(src.backend, DEFAULT_APP_PREFERENCES.backend) || DEFAULT_APP_PREFERENCES.backend,
     launchMode:

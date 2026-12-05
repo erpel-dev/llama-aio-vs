@@ -214,6 +214,27 @@ class IncrementalLog {
  * Last `maxBytes` of a log, decoded from the first full line. A server left
  * running for days can write tens of MB; the failure summary only needs the end.
  */
+/** Start time from a log's `# llama-aio-vs start <ISO time>` header, if the tail still has it. */
+export function logStartedAt(logText: string): number | undefined {
+  const m = /^# llama-aio-vs start (\S+)$/m.exec(logText);
+  const t = m ? Date.parse(m[1]) : NaN;
+  return Number.isFinite(t) ? t : undefined;
+}
+
+/** First bytes of the log, where the start header is. */
+function readLogHead(logPath: string, maxBytes = 4096): string {
+  let fd: number | undefined;
+  try {
+    fd = fs.openSync(logPath, "r");
+    const buf = Buffer.alloc(maxBytes);
+    return buf.subarray(0, fs.readSync(fd, buf, 0, maxBytes, 0)).toString("utf8");
+  } catch {
+    return "";
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+  }
+}
+
 export function readLogTail(logPath: string, maxBytes = 256 * 1024): string {
   let fd: number | undefined;
   try {
@@ -455,6 +476,11 @@ export class ProcessManager {
       message || (kind === "reload" ? "Reloading llama-server…" : "Starting llama-server…")
     );
     return token;
+  }
+
+  /** True while a start or reload holds the launch claim. */
+  isLaunchClaimed(): boolean {
+    return this.launchToken !== undefined;
   }
 
   /** Release a claim when canceling before start/reload, or after they finish. */
@@ -856,6 +882,19 @@ export class ProcessManager {
       features,
     });
     return formatCommandDisplay([launch.command, ...launch.prefixArgs, ...args]);
+  }
+
+  /**
+   * Log tail written by a launch that began at or after `sinceMs`, else "".
+   * Each spawn rewrites the log with a `# llama-aio-vs start <ISO time>`
+   * header; a launch that fails before spawning (missing model, invalid
+   * settings) must not be diagnosed from the previous server's log.
+   */
+  readLaunchLogLines(sinceMs: number, maxLines = 80): string {
+    const logPath = getLogPath();
+    const startedAt = logStartedAt(readLogHead(logPath));
+    if (startedAt === undefined || startedAt < sinceMs) return "";
+    return readLogTail(logPath).split(/\r?\n/).filter((line) => line.length > 0).slice(-maxLines).join("\n");
   }
 
   /** Raw tail of the server log (unfiltered), for the Output channel after a failed start. */

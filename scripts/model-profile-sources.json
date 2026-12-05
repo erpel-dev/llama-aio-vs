@@ -87,6 +87,42 @@
     "gguf": "Qwen4-35B-A3B-Q4_K_M.gguf"
   },
   {
+    "id": "Amazon-FMR/Ergo",
+    "revision": "6c3135eb42c8ef2ae46eb693e1a503f57432ff26"
+  },
+  {
+    "id": "ggml-org/Ergo-GGUF",
+    "revision": "ca71aedd45c61c8e1348ba5e03140a8a8f882b02",
+    "gguf": "Ergo-MXFP4-00001-of-00007.gguf"
+  },
+  {
+    "id": "openbmb/MiniCPM5-15B-A2.5B",
+    "revision": "7fb38b9e63b56bf2bf9558a961bccca65fc2d2b6"
+  },
+  {
+    "id": "openbmb/MiniCPM5-15B-A2.5B-GGUF",
+    "revision": "9f0e57b2c67d789c4d746ea10090653fa37886c9",
+    "gguf": "MiniCPM5-15B-A2.5B-Q4_K_M.gguf"
+  },
+  {
+    "id": "KRAFTON/Raon-1-mini",
+    "revision": "0e4f53b9a81dd0fac2da1cf0967a8a960b9f7e25"
+  },
+  {
+    "id": "KRAFTON/Raon-1-mini-gguf",
+    "revision": "5369b6d7a035fb68a6122297cbf2fa56d9dd3a6d",
+    "gguf": "raon-1-mini-Q4_K_M.gguf"
+  },
+  {
+    "id": "tencent/Hy4-flash",
+    "revision": "1e3e4005da28b6ef7f53c1298b09c8e00bfc659e"
+  },
+  {
+    "id": "AngelSlim/Hy4-flash-GGUF",
+    "revision": "c50d4dd30be42f2b91138e5731de0e2f32ad56b2",
+    "gguf": "Hy4-flash-Q4_K_M-00001-of-00002.gguf"
+  },
+  {
     "id": "unsloth/Qwen4-35B-A3B-GGUF",
     "revision": "85a51187d937d87d799be9a10fa30732ee31432c",
     "gguf": "UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"
