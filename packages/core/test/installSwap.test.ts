@@ -112,6 +112,25 @@ describe("swapInstallDir", () => {
       fs.rmSync(root, { recursive: true, force: true });
     }
   });
+  it("leaves a busy tree alone when in-place replacement is off (unattended updates)", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "llama-aio-swap-"));
+    try {
+      const binDir = path.join(root, "bin");
+      const stageDir = path.join(root, "bin.new-1");
+      writeFile(binDir, "llama-server", "old");
+      writeFile(stageDir, "llama-server", "new");
+      const renameSync = (from: string, to: string) => {
+        throw createBusyFsError(`EBUSY: rename '${from}' -> '${to}'`);
+      };
+      await assert.rejects(
+        swapInstallDir(stageDir, binDir, { renameSync, retries: 0, replaceInPlace: false }),
+        (e: unknown) => isBusyFsError(e)
+      );
+      assert.equal(readFile(binDir, "llama-server"), "old");
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("replaceInstallDirInPlace", () => {
