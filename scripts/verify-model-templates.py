@@ -213,7 +213,7 @@ def main():
                 assert marker in rendered, (source["id"], mode, marker, rendered[-160:])
             for marker in expected.get("excludes", []):
                 assert marker not in rendered, (source["id"], mode, marker, rendered[-160:])
-        if source["id"] == "Nanbeige/Nanbeige4.3-33B":
+        if source["id"] in ("Nanbeige/Nanbeige4.3-33B", "Nanbeige/Nanbeige4.3-3B"):
             assert "I need the file." in outputs["Think (Agent)", "tools"]
             assert "I need the file." not in outputs["Think (Chat)", "tools"]
             assert "I need the file." not in outputs["No Think", "tools"]

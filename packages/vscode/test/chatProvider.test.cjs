@@ -748,13 +748,14 @@ describe("LlamaAioChatProvider requests", () => {
     assert.equal(assistants[1].tool_calls[0].id, "call_1");
   });
 
+  for (const [size, topK] of [["33B", -1], ["3B", 20]])
   for (const remote of [false, true]) {
     for (const [effort, temperature, thinking, preserve] of [
       ["high", 1, true, true], ["medium", 0.6, true, false], ["none", 0.6, false, false],
     ]) {
-      it(`applies Nanbeige4.3 ${effort} sampling and reasoning retention (remote=${remote})`, async () => {
-        servedModelId = remote ? "private-model" : "Nanbeige_Nanbeige4.3-33B-Q4_K_M.gguf";
-        servedMetadata = remote ? { alias_of: "Nanbeige/Nanbeige4.3-33B" } : undefined;
+      it(`applies Nanbeige4.3 ${size} ${effort} sampling and reasoning retention (remote=${remote})`, async () => {
+        servedModelId = remote ? "private-model" : `Nanbeige_Nanbeige4.3-${size}-Q4_K_M.gguf`;
+        servedMetadata = remote ? { alias_of: `Nanbeige/Nanbeige4.3-${size}` } : undefined;
         propsStatus = 404;
         const { provider, state, perfCalls } = setup({ remote });
         Object.assign(state.requestSettings, { temperature: 0, topP: 0.1, topK: 1,
@@ -773,7 +774,7 @@ describe("LlamaAioChatProvider requests", () => {
         ] }, { report() {} }, cancelToken().token);
         assert.equal(lastBody.model, servedModelId);
         assert.deepEqual([lastBody.temperature, lastBody.top_p, lastBody.top_k, lastBody.min_p,
-          lastBody.presence_penalty, lastBody.frequency_penalty, lastBody.repeat_penalty], [temperature, 0.95, -1, 0, 0, 0, 1]);
+          lastBody.presence_penalty, lastBody.frequency_penalty, lastBody.repeat_penalty], [temperature, 0.95, topK, 0, 0, 0, 1]);
         assert.deepEqual(lastBody.chat_template_kwargs,
           { enable_thinking: thinking, preserve_thinking: preserve, tool_call_format: "xml" });
         assert.equal(lastBody.reasoning_effort, undefined);
@@ -1257,7 +1258,7 @@ describe("LlamaAioChatProvider requests", () => {
   }
 
   for (const remote of [false, true]) {
-    for (const label of ["Nanbeige4.3-33B", "Flint", "DeepSeek-V4.1-Flash-1017", "LFM3-1.7B", "LFM3-VL-2B", "LFM3-Audio-2B", "LFM2.5-2.6B", "Spark-X2.6-1.7B", "MiniCPM5-2B", "SmolLM3-3B", "Qwen3-0.6B", "Qwen3.5-0.8B", "gemma-4-E4B-it"]) {
+    for (const label of ["Nanbeige4.3-33B", "Nanbeige4.3-3B", "Flint", "DeepSeek-V4.1-Flash-1017", "LFM3-1.7B", "LFM3-VL-2B", "LFM3-Audio-2B", "LFM2.5-2.6B", "Spark-X2.6-1.7B", "MiniCPM5-2B", "SmolLM3-3B", "Qwen3-0.6B", "Qwen3.5-0.8B", "gemma-4-E4B-it"]) {
       it(`round-trips ${label} SDK thinking parts separately from text across tool turns (remote=${remote})`, async () => {
         servedModelId = remote ? "opaque-instance" : label;
         servedMetadata = { owned_by: "strata", meta: { label } };

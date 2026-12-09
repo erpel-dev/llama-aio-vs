@@ -40,6 +40,7 @@ presets are likewise scenario recipes, not an effort ladder.
 | MiniCPM5 2B | **Think**, No Think | 1/.95, min-p 0; no top-k filtering |
 | FrogNano 4B 2609 | **Think**, No Think | Author temperature .6, repeat penalty 1; other sampler filters neutralized |
 | Nanbeige4.3 33B | **Agent**, Chat, No Think | Agent: 1/.95, preserve thinking. Chat/off: .6/.95, clear earlier thinking. XML tools; no top-k filtering |
+| Nanbeige4.3 3B | **Agent**, Chat, No Think | Same recipes as 33B with the 3B card's top-k 20: Agent 1/.95/20, Chat/off .6/.95/20. XML tools |
 | Mellum2.1 12B-A2.5B Thinking | **Think** only | Author's quickstart recipe .6/.95/20 |
 | MiMo V2.6 Distill Qwen 9B | **Think** only | .6/.95/20; no invented effort ladder |
 | Underdog Saluki 27B 1.0 | **Think**, No Think | Think .6/.95/20; direct tool calls use temperature 0 |
@@ -183,9 +184,13 @@ uses temperature .6 although its agent benchmark description uses 1; the
 profile deliberately follows the quickstart. Sage's specialized verification
 protocol is not enabled by a normal chat preset.
 
-Nanbeige4.3 matches only the verified 33B chat checkpoint, including published
-GGUF names such as `Nanbeige_Nanbeige4.3-33B-Q4_K_M.gguf`. Base, 4.2, future
-3B/4.4 versions, and prediction sidecars do not inherit this profile. Agent is
+Nanbeige4.3 matches only the verified 33B and 3B chat checkpoints, including
+published GGUF names such as `Nanbeige_Nanbeige4.3-33B-Q4_K_M.gguf` and the
+official `Nanbeige4.3-3B-Q6_K.gguf`. Base, 4.2, 4.4, and prediction sidecars
+(such as `Nanbeige4.3-3B-Dflash2`) do not inherit these profiles. The 3B ships
+the same chat template as the 33B, so both use identical presets and template
+kwargs; only sampling differs: the 3B's `generation_config.json` and official
+GGUF card set top-k 20 for both recipes, while the 33B publishes none. Agent is
 the default recipe for coding/tool use and preserves prior reasoning. Chat
 clears reasoning from earlier user turns while retaining the current tool
 turn. No Think uses the chat sampler with `enable_thinking: false`; the author
@@ -398,6 +403,7 @@ Additional author cards:
 - [Spark X2.6 1.7B, pinned](https://huggingface.co/XHToken/Spark-X2.6-1.7B/blob/f18c032c7675f807c0fdffe281dbe124edba2605/README.md): sampler and runtime instructions; the pinned template verifies its High/Low reasoning controls.
 - [FrogNano 4B 2609, pinned](https://huggingface.co/microsoft/FrogNano-4B-2609/blob/b90468c11a913c1916b4542b4b7a530ec42024a4/README.md): evaluation temperature .6 and repeat penalty 1; inherited Qwen3.5 template verified in both thinking modes.
 - [Nanbeige4.3 33B, pinned](https://huggingface.co/Nanbeige/Nanbeige4.3-33B/blob/c1093c501cc6460427c0ac634db7223d0450c0ee/README.md): agent/chat samplers, binary thinking control, reasoning-history policy, XML tools, and 512K model context.
+- [Nanbeige4.3 3B, pinned](https://huggingface.co/Nanbeige/Nanbeige4.3-3B/blob/e46ac262e4e8baad8ac4c34ea96e49ab4d3a81de/README.md) and [official GGUF card, pinned](https://huggingface.co/Nanbeige/Nanbeige4.3-3B-GGUF/blob/fe50591c889c2beeb957f0bc39a9bec23783846f/README.md): agent/chat samplers with top-k 20, binary thinking control, reasoning-history policy, XML tools, and 512K model context; architecture is the upstream `nanbeige` looped layout shared with 4.2 3B.
 - [Bonsai 2 27B, pinned](https://huggingface.co/prism-ml/Ternary-Bonsai-2-27B-gguf/blob/b072e1d3b35a0a630cece372c2127528e0994386/README.md): sampler and supported efforts; the repository publishes GGUFs, so template verification uses its Qwen3.8 base rather than claiming a direct Bonsai template render.
 - [Muse Glimmer, pinned](https://huggingface.co/meta-models/Muse-Glimmer-30B-GGUF/blob/b44f1072cf75e918a1b82a3a17b45c4389b076e7/README.md): existing reasoning_strength controls and sampler; no standalone author template was available for this check.
 

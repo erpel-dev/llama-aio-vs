@@ -332,19 +332,25 @@ SMOLLM3_MODES.preserveReasoning = true;
 // FrogNano's author evaluates at temperature 0.6 and repeat penalty 1.
 // Its inherited Qwen3.5 template supports the binary thinking switch.
 const FROGNANO_MODES = binaryModes("FrogNano 4B 2609", { ...OPEN_SAMPLING, temperature: 0.6 });
-/** Nanbeige4.3-33B: author agent/chat recipes, not distinct reasoning depths. */
-const NANBEIGE43_MODES: ModelModeSet = {
-  familyLabel: "Nanbeige4.3 33B", defaultMode: "Think (Agent)", preserveReasoning: true,
-  modes: {
-    "Think (Agent)": { ...OPEN_SAMPLING, temperature: 1, top_p: 0.95,
-      chat_template_kwargs: { enable_thinking: true, preserve_thinking: true, tool_call_format: "xml" } },
-    "Think (Chat)": { ...OPEN_SAMPLING, temperature: 0.6, top_p: 0.95,
-      chat_template_kwargs: { enable_thinking: true, preserve_thinking: false, tool_call_format: "xml" } },
-    // No separate off-mode sampler is published; use the chat recipe.
-    "No Think": { ...OPEN_SAMPLING, temperature: 0.6, top_p: 0.95,
-      chat_template_kwargs: { enable_thinking: false, preserve_thinking: false, tool_call_format: "xml" } },
-  },
-};
+/** Nanbeige4.3: author agent/chat recipes, not distinct reasoning depths. */
+function nanbeige43Modes(familyLabel: string, topK: number): ModelModeSet {
+  const base = { ...OPEN_SAMPLING, top_p: 0.95, top_k: topK };
+  return {
+    familyLabel, defaultMode: "Think (Agent)", preserveReasoning: true,
+    modes: {
+      "Think (Agent)": { ...base, temperature: 1,
+        chat_template_kwargs: { enable_thinking: true, preserve_thinking: true, tool_call_format: "xml" } },
+      "Think (Chat)": { ...base, temperature: 0.6,
+        chat_template_kwargs: { enable_thinking: true, preserve_thinking: false, tool_call_format: "xml" } },
+      // No separate off-mode sampler is published; use the chat recipe.
+      "No Think": { ...base, temperature: 0.6,
+        chat_template_kwargs: { enable_thinking: false, preserve_thinking: false, tool_call_format: "xml" } },
+    },
+  };
+}
+// 33B publishes no top-k; 3B's generation_config and GGUF card set top-k 20 for both recipes.
+const NANBEIGE43_MODES = nanbeige43Modes("Nanbeige4.3 33B", -1);
+const NANBEIGE43_3B_MODES = nanbeige43Modes("Nanbeige4.3 3B", 20);
 const MELLUM21_MODES = fixedMode("Mellum 2.1 Thinking", "Think", {
   ...OPEN_SAMPLING, temperature: 0.6, top_p: 0.95, top_k: 20,
 });
@@ -895,6 +901,7 @@ function namedProfile(h: string): ModelModeSet | undefined {
       "238ba18b": GROOT238_MODES, "280ba16b": GROOT280_MODES } as Record<string, ModelModeSet>)[size];
   }
   if (/(?:^|[-_\s])nanbeige[-_ ]?4[._]3[-_ ]33b(?=$|[.\s]|[-_](?:gguf|(?:ud[-_ ])?(?:iq|q|fp|bf|mxfp|gsq)[\w.-]*)(?:$|[-_.\s]))/.test(h)) return NANBEIGE43_MODES;
+  if (/(?:^|[-_\s])nanbeige[-_ ]?4[._]3[-_ ]3b(?=$|[.\s]|[-_](?:gguf|(?:ud[-_ ])?(?:iq|q|fp|bf|mxfp|gsq)[\w.-]*)(?:$|[-_.\s]))/.test(h)) return NANBEIGE43_3B_MODES;
   if (/\bqwen[-_ ]?2[._]5[-_ ]0[._]5b[-_ ]instruct(?:\b|_)/.test(h)) return QWEN25_STARTER_MODES;
   if (/\bqwen[-_ ]?2[._]5[-_ ]3b[-_ ]instruct(?:\b|_)/.test(h)) return QWEN25_3B_MODES;
   if (/\bqwen[-_ ]?2[._]5[-_ ]coder[-_ ]0[._]5b[-_ ]instruct(?:\b|_)/.test(h)) return QWEN25_CODER_05B_MODES;

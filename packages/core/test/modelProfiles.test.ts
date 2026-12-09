@@ -43,6 +43,9 @@ const cases: Array<[string, string, string, string[]]> = [
   ["Nanbeige/Nanbeige4.3-33B", "Nanbeige4.3 33B", "Think (Agent)", ["Think (Agent)", "Think (Chat)", "No Think"]],
   ["bartowski/Nanbeige_Nanbeige4.3-33B-GGUF", "Nanbeige4.3 33B", "Think (Agent)", ["Think (Agent)", "Think (Chat)", "No Think"]],
   ["Nanbeige4.3-33B-Q4_K_M.gguf", "Nanbeige4.3 33B", "Think (Agent)", ["Think (Agent)", "Think (Chat)", "No Think"]],
+  ["Nanbeige/Nanbeige4.3-3B", "Nanbeige4.3 3B", "Think (Agent)", ["Think (Agent)", "Think (Chat)", "No Think"]],
+  ["Nanbeige/Nanbeige4.3-3B-GGUF", "Nanbeige4.3 3B", "Think (Agent)", ["Think (Agent)", "Think (Chat)", "No Think"]],
+  ["Nanbeige4.3-3B-Q6_K.gguf", "Nanbeige4.3 3B", "Think (Agent)", ["Think (Agent)", "Think (Chat)", "No Think"]],
   ["Qwen/Qwen2.5-0.5B-Instruct", "Qwen2.5 0.5B Instruct", "No Think", ["No Think"]],
   ["Qwen/Qwen2.5-3B-Instruct", "Qwen2.5 3B Instruct", "No Think", ["No Think"]],
   ["Qwen/Qwen2.5-Coder-0.5B-Instruct", "Qwen2.5 Coder 0.5B", "No Think", ["No Think"]],
@@ -216,16 +219,16 @@ describe("model-specific sampler and reasoning differences", () => {
     assert.equal(resolveModelModes(undefined, "LFM2-1.2B-Base"), undefined);
     assert.equal(resolveModelModes(undefined, "LFM2-1.2B-Extract"), undefined);
   });
-  it("uses Nanbeige4.3's agent/chat recipes and binary thinking control", () => {
-    const set = resolveModelModes(undefined, "Nanbeige/Nanbeige4.3-33B")!;
+  for (const [id, topK] of [["Nanbeige4.3-33B", -1], ["Nanbeige4.3-3B", 20]] as const) it(`uses ${id}'s agent/chat recipes and binary thinking control`, () => {
+    const set = resolveModelModes(undefined, `Nanbeige/${id}`)!;
     assert.equal(set.preserveReasoning, true);
     for (const [effort, temperature, thinking, preserve] of [
       ["high", 1, true, true], ["medium", 0.6, true, false], ["none", 0.6, false, false],
     ] as const) {
-      const p = params("Nanbeige4.3-33B", effort);
+      const p = params(id, effort);
       assert.equal(p.temperature, temperature);
       assert.equal(p.top_p, 0.95);
-      assert.equal(p.top_k, -1);
+      assert.equal(p.top_k, topK);
       assert.equal(p.min_p, 0);
       assert.equal(p.presence_penalty, 0);
       assert.equal(p.frequency_penalty, 0);
@@ -392,7 +395,7 @@ describe("profile identity boundaries", () => {
   });
   for (const id of ["Spark-X2.7-4B", "LFM2.5-7B", "Ornith-1.5-31B", "Ornith-2.0-9B", "GLM-4.8-Flash",
     "LFM3-1.7B-Base", "LFM3-1.7B-Unverified", "LFM3-7B", "LFM3-VL-2B-Base", "LFM3-Audio-2B-Base", "LFM3-Omni-2B-Base",
-    "Nanbeige4.3-33B-Base-Q4_K_M.gguf", "Nanbeige4.1-3B", "Nanbeige4.3-3B", "Nanbeige4.4-33B",
+    "Nanbeige4.3-33B-Base-Q4_K_M.gguf", "Nanbeige4.1-3B", "Nanbeige4.3-3B-Base", "Nanbeige4.3-3B0", "Nanbeige4.3-3B-Dflash2", "Nanbeige4.4-3B", "Nanbeige4.4-33B",
     "Nanbeige4.3-33B0", "Nanbeige4.3-33B-Unverified", "mtp-Nanbeige4.3-33B.gguf", "Nanbeige4.3-33B-DSpark.gguf",
     "MiniCPM5-2B-DSpark-GGUF", "Mellum2.1-12B-A2.5B-Base", "DeepSeek-V4.1-Flash-1018", "GLM-5.4",
     "gpt-oss-20b-Base", "Spark-X2.6-4B-Base", "mtp-Qwen3.8-27B.gguf", "mmproj-Qwen3.8.gguf",
@@ -435,6 +438,8 @@ describe("remote profile lookup shared with the sidebar", () => {
       { modelName: "Nanbeige4.3 33B" },
       { modelAliases: ["Nanbeige4.3-33B"] },
     ]) assert.equal(resolveRemoteModelModes({ modelId: "private-id", ...identity })?.familyLabel, "Nanbeige4.3 33B");
+    assert.equal(resolveRemoteModelModes({ modelId: "private-id", modelPath: "/models/Nanbeige4.3-3B-Q4_K_M.gguf" })?.familyLabel,
+      "Nanbeige4.3 3B");
     assert.equal(resolveRemoteModelModes({ modelId: "opaque", modelName: "Spark-X2.6-4B" })?.familyLabel, "Spark X2.6");
     assert.equal(resolveRemoteModelModes({ modelId: "Spark-X2.6-4B", modelAlias: "gpt-oss-20b" })?.familyLabel, "GPT-OSS");
     assert.equal(resolveRemoteModelModes({ modelId: "Spark-X2.6-4B", modelPath: "C:\\models\\gpt-oss-20b.gguf" })?.familyLabel, "GPT-OSS");
