@@ -38,6 +38,11 @@ export interface ModelModeSet {
   preserveReasoning?: boolean;
   /** This model's template reads reasoning from assistant content rather than reasoning_content. */
   inlineReasoningHistory?: boolean;
+  /**
+   * Modes switch template kwargs only: no sampler is published, so requests
+   * keep the user's Sampling settings and the sidebar leaves them editable.
+   */
+  samplingFree?: boolean;
 }
 
 export interface ChatTemplateCaps {
@@ -685,6 +690,17 @@ const SEED_OSS_MODES: ModelModeSet = {
 // Swiss AI Apertus: .8/.9. The template's deliberation switch is off by default
 // and the cards never describe a reasoning mode, so the profile leaves it off.
 const APERTUS_MODES = instructOnly("Apertus Instruct", { temperature: 0.8, top_p: 0.9 });
+// Apertus v1.5: thinking is off by default and toggled with enable_thinking;
+// the card says tool calling is unsupported while thinking, so No Think is the
+// default. Its template and generation_config are gated and the public card
+// names no sampler, so the modes leave sampling to the user's settings.
+const APERTUS15_MODES: ModelModeSet = {
+  familyLabel: "Apertus v1.5", defaultMode: "No Think", samplingFree: true,
+  modes: {
+    Think: { chat_template_kwargs: { enable_thinking: true } },
+    "No Think": { chat_template_kwargs: { enable_thinking: false } },
+  },
+};
 // MiniMax: M2.x always reasons (1.0/.95/40); M3 thinking_mode enabled /
 // adaptive (template default) / disabled at 1.0/.95.
 const MINIMAX_M2_MODES = thinkOnly("MiniMax M2", { top_p: 0.95, top_k: 40 });
@@ -750,6 +766,7 @@ const NAMED_CHECKPOINTS: ReadonlyArray<{ name: RegExp; profile: ModelModeSet }> 
   { name: /qwen[-_ ]?4[-_ ]35b[-_ ]a3b/, profile: QWEN4_MODES },
   { name: /ergo/, profile: ERGO_MODES },
   { name: /minicpm[-_ ]?5[-_ ]15b[-_ ]a2[._]5b/, profile: MINICPM5_MOE_MODES },
+  { name: /apertus[-_ ]v?1[._]5[-_ ](?:8b|70b)/, profile: APERTUS15_MODES },
   { name: /raon[-_ ]?1[-_ ]mini/, profile: RAON1_MINI_MODES },
   { name: /hy[-_ ]?4[-_ ]flash/, profile: HY4_FLASH_MODES },
   // Architecture survey. A name that prefixes another (GLM-4.7 / -Flash,

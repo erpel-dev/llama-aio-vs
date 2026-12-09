@@ -120,6 +120,7 @@ presets are likewise scenario recipes, not an effort ladder.
 | ZAYA1 8B | **General**, Coding, No Think | General/off 1/.95; Coding .6/.95 |
 | Seed-OSS 36B Instruct | **Think**, No Think | 1.1/.95; `thinking_budget` -1 (unlimited) or 0 |
 | Apertus 8B 2509 / v1.1 4B Instruct | **No Think** only | .8/.9. The cards describe no reasoning mode, so the template's deliberation switch stays off |
+| Apertus v1.5 8B / 70B | Think, **No Think** | Switches `enable_thinking` only and keeps your Sampling settings: the card publishes no sampler. No Think is the default because the card says tool calls are unsupported in thinking mode |
 | MiniMax M2 / M2.1 / M2.5 / M2.7 | **Think** only | 1/.95/40 |
 | MiniMax M3 | Think, **Adaptive**, No Think | 1/.95; `thinking_mode` enabled / adaptive / disabled |
 | Mistral Small 3.2 / Devstral Small 2 | **No Think** only | Temperature .15 |
@@ -304,11 +305,23 @@ checkpoint so far. Hy4-flash's `no_think` and Qwen4's `off` are kept when a
 server advertises `reasoning_effort_levels`, which only lists standard levels.
 
 Clef-Omni (`clef-omni`) is a decision model that scores typed options rather
-than generating chat text, Kyutai Hibiki (`moshi`) is realtime speech
-translation, and Apertus v1.5's template is gated behind the author's terms and
-its card publishes no sampler. They get no chat profile; the launcher still
-checks their minimum llama.cpp build (see
+than generating chat text, and Kyutai Hibiki (`moshi`) is realtime speech
+translation. They get no chat profile; the launcher still checks their minimum
+llama.cpp build (see
 [performance settings](performance-settings.md#llamacpp-version-guard)).
+
+Apertus v1.5 gets a **mode-only** profile. Its template and
+`generation_config.json` are gated behind the author's terms, and the public
+card names no sampler, so the profile is the first `samplingFree` one: the
+Think / No Think modes set only `enable_thinking`, requests keep your
+**Chat Requests → Sampling** values, and the sidebar keeps those controls
+editable (its mode strip shows "your sampling"). It matches only the final
+`Apertus-v1.5-8B` / `-70B` checkpoints and their GGUF quants; `-base`, `-SFT`,
+`-DPO` and `-RL` stay unverified. Because the template cannot be pinned, it has
+no entry in `model-profile-sources.json` and the template check does not cover
+it. The `enable_thinking` kwarg and the thinking-mode tool restriction come from
+the public card. Apertus v1.5 shares the `apertus` GGUF architecture with 1.0,
+so a renamed file that no longer names v1.5 gets no profile.
 
 Published `alias_of`, `aliases`, and `meta.aliases` can identify an opaque model
 too; conflicting alias families leave sampling free. A bare GGUF architecture
@@ -397,6 +410,7 @@ Additional author cards:
 
 - [Qwen4 35B-A3B, pinned](https://huggingface.co/Qwen/Qwen4-35B-A3B/blob/849378c8db0d4537b7c6731738147378729d8920/generation_config.json): thinking sampler 1/.95/20. The non-thinking recipe and effort levels come from the [original ggml-org GGUF card](https://huggingface.co/ggml-org/Qwen4-35B-A3B-GGUF-old/blob/139730111990ae9f6dee8c4660d15a3b7a127c95/README.md); ggml-org later moved that upload to `-old` and republished split GGUFs under the original name. The check below renders the templates embedded in the pinned current ggml-org Q4_K, original ggml-org Q4_K_M and Unsloth UD-Q4_K_XL GGUFs.
 
+- [Apertus v1.5 8B, pinned](https://huggingface.co/swiss-ai/Apertus-v1.5-8B/blob/1519de0ae7f3d114879291810a58259966f64c99/README.md) (the 70B card at [b212ebf8](https://huggingface.co/swiss-ai/Apertus-v1.5-70B/blob/b212ebf8758bcd8200cc26b83a3f14759a94aa56/README.md) is identical): thinking mode via `enable_thinking` (off by default) and no tool calling in thinking mode. The template and generation config are gated, so they are not pinned and no sampler is applied.
 - [LFM3 1.7B, pinned](https://huggingface.co/LiquidAI/LFM3-1.7B/blob/40ebe0aa6662c9d40389c2f5d565b6a2c6aebacd/README.md): General/STEM samplers, binary thinking, reasoning-history policy, and XML tools.
 - [LFM3 VL 2B, pinned](https://huggingface.co/LiquidAI/LFM3-VL-2B/blob/f83d2b0a2296aaa277f394990a9b8b949ddf9691/README.md): sampler, thinking controls, and projector.
 - [LFM3 Audio 2B, pinned](https://huggingface.co/LiquidAI/LFM3-Audio-2B/blob/9d49701c372d6011d900f6abb40c6b296fb706dd/README.md) and [Omni 2B, pinned](https://huggingface.co/LiquidAI/LFM3-Omni-2B/blob/ce2458cbce4ad970f92032ed94e3d18d30b04f9c/README.md): text generation and modality limitations.

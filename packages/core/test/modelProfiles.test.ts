@@ -44,6 +44,8 @@ const cases: Array<[string, string, string, string[]]> = [
   ["bartowski/Nanbeige_Nanbeige4.3-33B-GGUF", "Nanbeige4.3 33B", "Think (Agent)", ["Think (Agent)", "Think (Chat)", "No Think"]],
   ["Nanbeige4.3-33B-Q4_K_M.gguf", "Nanbeige4.3 33B", "Think (Agent)", ["Think (Agent)", "Think (Chat)", "No Think"]],
   ["Nanbeige/Nanbeige4.3-3B", "Nanbeige4.3 3B", "Think (Agent)", ["Think (Agent)", "Think (Chat)", "No Think"]],
+  ["swiss-ai/Apertus-v1.5-8B", "Apertus v1.5", "No Think", ["Think", "No Think"]],
+  ["swiss-ai/Apertus-v1.5-70B", "Apertus v1.5", "No Think", ["Think", "No Think"]],
   ["Nanbeige/Nanbeige4.3-3B-GGUF", "Nanbeige4.3 3B", "Think (Agent)", ["Think (Agent)", "Think (Chat)", "No Think"]],
   ["Nanbeige4.3-3B-Q6_K.gguf", "Nanbeige4.3 3B", "Think (Agent)", ["Think (Agent)", "Think (Chat)", "No Think"]],
   ["Qwen/Qwen2.5-0.5B-Instruct", "Qwen2.5 0.5B Instruct", "No Think", ["No Think"]],
@@ -130,8 +132,9 @@ describe("author profile contracts and Copilot effort compatibility", () => {
           repeat_penalty: 2, presence_penalty: 2, frequency_penalty: 2,
           chat_template_kwargs: { reasoning_effort: "unsupported-stale-value" } };
         applyModeToRequestBody(body, selected.params);
-        assert.equal(body.frequency_penalty, 0);
-        assert.equal(body.top_k, selected.params.top_k);
+        // A sampling-free profile leaves the request's own sampling untouched.
+        assert.equal(body.frequency_penalty, set.samplingFree ? 2 : 0);
+        assert.equal(body.top_k, set.samplingFree ? 1 : selected.params.top_k);
         assert.equal(body.reasoning_effort, undefined);
         assert.equal(body.repetition_penalty, undefined);
         assert.notEqual((body.chat_template_kwargs as Record<string, unknown>).reasoning_effort, "unsupported-stale-value");
@@ -393,9 +396,30 @@ describe("profile identity boundaries", () => {
     assert.equal(resolveModelModes(undefined, "Swift-1.5-Qwen3.8-27B-Unverified-mtp.gguf"), undefined);
     assert.equal(resolveModelModes(undefined, "Swift-2.0-Qwen3.8-27B-GSQ-RCO-IQ3_XXS-mtp.gguf"), undefined);
   });
+  it("switches Apertus v1.5 thinking without touching sampling", () => {
+    const set = resolveModelModes(undefined, "swiss-ai/Apertus-v1.5-8B")!;
+    assert.equal(set.samplingFree, true);
+    assert.deepEqual(set.modes, {
+      Think: { chat_template_kwargs: { enable_thinking: true } },
+      "No Think": { chat_template_kwargs: { enable_thinking: false } },
+    });
+    const body: Record<string, unknown> = { temperature: 0.3, top_p: 0.8, top_k: 7, min_p: 0.02, repeat_penalty: 1.1 };
+    applyModeToRequestBody(body, set.modes.Think);
+    assert.deepEqual(body, { temperature: 0.3, top_p: 0.8, top_k: 7, min_p: 0.02, repeat_penalty: 1.1,
+      chat_template_kwargs: { enable_thinking: true } });
+    for (const file of ["swiss-ai_Apertus-v1.5-8B-Q4_K_M.gguf", "Apertus-v1.5-70B-UD-Q4_K_XL-00001-of-00002.gguf",
+      "Apertus-v1.5-8B-GGUF", "apertus-1.5-70b-q8_0.gguf"]) {
+      assert.equal(resolveModelModes(undefined, file)?.familyLabel, "Apertus v1.5", file);
+    }
+    // The older Apertus releases keep their own pinned recipe.
+    assert.equal(resolveModelModes(undefined, "swiss-ai/Apertus-8B-Instruct-2509")?.familyLabel, "Apertus Instruct");
+    assert.equal(resolveRemoteModelModes({ modelId: "private-id", modelAlias: "swiss-ai/Apertus-v1.5-70B" })?.familyLabel,
+      "Apertus v1.5");
+  });
   for (const id of ["Spark-X2.7-4B", "LFM2.5-7B", "Ornith-1.5-31B", "Ornith-2.0-9B", "GLM-4.8-Flash",
     "LFM3-1.7B-Base", "LFM3-1.7B-Unverified", "LFM3-7B", "LFM3-VL-2B-Base", "LFM3-Audio-2B-Base", "LFM3-Omni-2B-Base",
     "Nanbeige4.3-33B-Base-Q4_K_M.gguf", "Nanbeige4.1-3B", "Nanbeige4.3-3B-Base", "Nanbeige4.3-3B0", "Nanbeige4.3-3B-Dflash2", "Nanbeige4.4-3B", "Nanbeige4.4-33B",
+    "Apertus-v1.5-8B-base", "Apertus-v1.5-70B-SFT", "Apertus-v1.5-8B-DPO", "Apertus-v1.5-8B-RL", "Apertus-v1.5-80B", "Apertus-v1.6-8B",
     "Nanbeige4.3-33B0", "Nanbeige4.3-33B-Unverified", "mtp-Nanbeige4.3-33B.gguf", "Nanbeige4.3-33B-DSpark.gguf",
     "MiniCPM5-2B-DSpark-GGUF", "Mellum2.1-12B-A2.5B-Base", "DeepSeek-V4.1-Flash-1018", "GLM-5.4",
     "gpt-oss-20b-Base", "Spark-X2.6-4B-Base", "mtp-Qwen3.8-27B.gguf", "mmproj-Qwen3.8.gguf",

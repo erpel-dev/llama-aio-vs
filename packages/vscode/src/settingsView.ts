@@ -150,7 +150,7 @@ function chatTemplateNameOptions(): string {
 
 function describeModeSampling(
   modeSet: ReturnType<typeof resolveModelModes>
-): { familyLabel: string; defaultMode: string; temperature: number; topP: number; topK: number } | null {
+): { familyLabel: string; defaultMode: string; samplingFree: boolean; temperature: number; topP: number; topK: number } | null {
   if (!modeSet) {
     return null;
   }
@@ -158,6 +158,8 @@ function describeModeSampling(
   return {
     familyLabel: modeSet.familyLabel,
     defaultMode: modeSet.defaultMode,
+    // Modes only switch the template; the user's own sampling still applies.
+    samplingFree: modeSet.samplingFree === true,
     temperature: params.temperature ?? 0,
     topP: params.top_p ?? 0,
     topK: params.top_k ?? 0,

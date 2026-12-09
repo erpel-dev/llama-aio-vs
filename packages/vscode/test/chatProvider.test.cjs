@@ -748,6 +748,24 @@ describe("LlamaAioChatProvider requests", () => {
     assert.equal(assistants[1].tool_calls[0].id, "call_1");
   });
 
+  for (const [effort, thinking] of [["high", true], ["none", false]]) {
+    it(`keeps the user's sampling for Apertus v1.5 ${effort}`, async () => {
+      servedModelId = "swiss-ai_Apertus-v1.5-8B-Q4_K_M.gguf";
+      servedMetadata = undefined;
+      propsStatus = 404;
+      const { provider, state } = setup();
+      Object.assign(state.requestSettings, { temperature: 0.3, topP: 0.8, topK: 7,
+        minP: 0.02, repeatPenalty: 1.1, presencePenalty: 0.2, frequencyPenalty: 0.1 });
+      const [model] = await provider.provideLanguageModelChatInformation({}, cancelToken().token);
+      assert.equal(model.configurationSchema.properties.reasoningEffort.default, "none");
+      await provider.provideLanguageModelChatResponse(model, [msg(Role.User, new TextPart("hi"))],
+        { modelConfiguration: { reasoningEffort: effort } }, { report() {} }, cancelToken().token);
+      assert.deepEqual([lastBody.temperature, lastBody.top_p, lastBody.top_k, lastBody.min_p,
+        lastBody.presence_penalty, lastBody.frequency_penalty, lastBody.repeat_penalty], [0.3, 0.8, 7, 0.02, 0.2, 0.1, 1.1]);
+      assert.deepEqual(lastBody.chat_template_kwargs, { enable_thinking: thinking });
+    });
+  }
+
   for (const [size, topK] of [["33B", -1], ["3B", 20]])
   for (const remote of [false, true]) {
     for (const [effort, temperature, thinking, preserve] of [

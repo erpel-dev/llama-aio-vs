@@ -515,6 +515,21 @@ describe("SettingsViewProvider memory path", () => {
     });
   }
 
+  it("marks Apertus v1.5 as sampling-free so the sidebar keeps sampling editable", async () => {
+    const t = setup({}, { state: "limited", isLlamaCpp: false, modelId: "opaque", modelAlias: "swiss-ai/Apertus-v1.5-8B" });
+    await t.send({ type: "ready" });
+    const mode = t.posted.find(m => m.type === "state").payload.modeSampling;
+    assert.equal(mode.familyLabel, "Apertus v1.5");
+    assert.equal(mode.defaultMode, "No Think");
+    assert.equal(mode.samplingFree, true);
+  });
+
+  it("keeps curated sampling flagged as not sampling-free", async () => {
+    const t = setup({}, { state: "limited", isLlamaCpp: false, modelId: "opaque", modelAlias: "gpt-oss-20b" });
+    await t.send({ type: "ready" });
+    assert.equal(t.posted.find(m => m.type === "state").payload.modeSampling.samplingFree, false);
+  });
+
   it("keeps free sampling for an unknown remote model despite a recognized local model", async () => {
     const t = setup({}, { state: "limited", isLlamaCpp: false, modelId: "opaque" });
     await t.send({ type: "ready" });
