@@ -396,6 +396,40 @@ describe("profile identity boundaries", () => {
     assert.equal(resolveModelModes(undefined, "Swift-1.5-Qwen3.8-27B-Unverified-mtp.gguf"), undefined);
     assert.equal(resolveModelModes(undefined, "Swift-2.0-Qwen3.8-27B-GSQ-RCO-IQ3_XXS-mtp.gguf"), undefined);
   });
+  it("matches quant-tagged Nanbeige4.3 ids strictly and the official 3B GGUF's general.name", () => {
+    for (const [id, family] of [["Nanbeige/Nanbeige4.3-3B-GGUF:Q4_K_M", "Nanbeige4.3 3B"],
+      ["Nanbeige/Nanbeige4.3-33B-GGUF:Q4_K_M", "Nanbeige4.3 33B"]] as const) {
+      assert.equal(resolveModelModes(undefined, id)?.familyLabel, family);
+      for (const identity of [{ modelId: id }, { modelId: "opaque", modelAlias: id }, { modelId: id, modelPath: "/cache/blob.gguf" }]) {
+        assert.equal(resolveRemoteModelModes(identity)?.familyLabel, family, JSON.stringify(identity));
+      }
+    }
+    for (const id of ["Nanbeige4.3-3B-Q4_K_M-SFT.gguf", "Nanbeige4.3-33B-Q4_K_M-SFT.gguf", "Nanbeige/Nanbeige4.3-3B-GGUF:Q4_K_M-SFT"]) {
+      assert.equal(resolveModelModes(undefined, id), undefined, id);
+    }
+    const official = { ...denseCaps(), architecture: "nanbeige", path: "/models/blob.gguf", name: "Nanbeige4.3 3B AA" };
+    assert.equal(resolveLocalModelModes(official, official.path)?.familyLabel, "Nanbeige4.3 3B");
+    assert.equal(resolveLocalModelModes({ ...official, name: "Nanbeige4.3 3B AB" }, official.path), undefined);
+    // A file name that names another checkpoint still wins over the metadata alias.
+    assert.equal(resolveLocalModelModes({ ...official, path: "/models/Nanbeige4.3-3B-SFT-Q4_K_M.gguf" },
+      "/models/Nanbeige4.3-3B-SFT-Q4_K_M.gguf"), undefined);
+  });
+  it("recognizes the published Apertus v1.5 text-only GGUFs", () => {
+    for (const id of ["apertus-v1.5-8b-text-q4_k_m.gguf", "Colby/apertus-v1.5-8b-text-Q4_K_M-GGUF",
+      "katya228/Apertus-v1.5-70B-text-GGUF:Q4_K_M", "Apertus-v1.5-8B-Text-Q8_0.gguf"]) {
+      assert.equal(resolveModelModes(undefined, id)?.familyLabel, "Apertus v1.5", id);
+    }
+    assert.equal(resolveRemoteModelModes({ modelId: "katya228/Apertus-v1.5-70B-text-GGUF:Q4_K_M",
+      modelPath: "/cache/apertus-70b-Q4_K_M.gguf" })?.familyLabel, "Apertus v1.5");
+    const text8b = { ...denseCaps(), architecture: "apertus", path: "/models/blob.gguf", name: "Apertus v1.5 8b Text" };
+    assert.equal(resolveLocalModelModes(text8b, text8b.path)?.familyLabel, "Apertus v1.5");
+    // The 70B file and general.name carry no version, so only its served id identifies it.
+    const text70b = { ...denseCaps(), architecture: "apertus", path: "/models/apertus-70b-Q4_K_M.gguf", name: "Apertus 70B Text" };
+    assert.equal(resolveLocalModelModes(text70b, text70b.path), undefined);
+    for (const id of ["Apertus-v1.5-8B-text-SFT", "apertus-v1.5-8b-text-dpo-q4_k_m.gguf", "Apertus-v1.5-8B-Textual"]) {
+      assert.equal(resolveModelModes(undefined, id), undefined, id);
+    }
+  });
   it("switches Apertus v1.5 thinking without touching sampling", () => {
     const set = resolveModelModes(undefined, "swiss-ai/Apertus-v1.5-8B")!;
     assert.equal(set.samplingFree, true);

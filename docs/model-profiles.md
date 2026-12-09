@@ -185,10 +185,14 @@ uses temperature .6 although its agent benchmark description uses 1; the
 profile deliberately follows the quickstart. Sage's specialized verification
 protocol is not enabled by a normal chat preset.
 
-Nanbeige4.3 matches only the verified 33B and 3B chat checkpoints, including
-published GGUF names such as `Nanbeige_Nanbeige4.3-33B-Q4_K_M.gguf` and the
-official `Nanbeige4.3-3B-Q6_K.gguf`. Base, 4.2, 4.4, and prediction sidecars
-(such as `Nanbeige4.3-3B-Dflash2`) do not inherit these profiles. The 3B ships
+Nanbeige4.3 matches only the verified 33B and 3B chat checkpoints through the
+strict checkpoint parser: the name may be followed only by publishing suffixes,
+so `Nanbeige_Nanbeige4.3-33B-Q4_K_M.gguf`, the official
+`Nanbeige4.3-3B-Q6_K.gguf` and Hugging Face's quant-tagged
+`Nanbeige/Nanbeige4.3-3B-GGUF:Q4_K_M` match, while `Nanbeige4.3-3B-Q4_K_M-SFT`
+does not. The official 3B GGUF reports `general.name = Nanbeige4.3 3B AA`,
+which is accepted as an exact metadata alias. Base, 4.2, 4.4, and prediction
+sidecars (such as `Nanbeige4.3-3B-Dflash2`) do not inherit these profiles. The 3B ships
 the same chat template as the 33B, so both use identical presets and template
 kwargs; only sampling differs: the 3B's `generation_config.json` and official
 GGUF card set top-k 20 for both recipes, while the 33B publishes none. Agent is
@@ -317,11 +321,16 @@ Think / No Think modes set only `enable_thinking`, requests keep your
 **Chat Requests → Sampling** values, and the sidebar keeps those controls
 editable (its mode strip shows "your sampling"). It matches only the final
 `Apertus-v1.5-8B` / `-70B` checkpoints and their GGUF quants; `-base`, `-SFT`,
-`-DPO` and `-RL` stay unverified. Because the template cannot be pinned, it has
-no entry in `model-profile-sources.json` and the template check does not cover
-it. The `enable_thinking` kwarg and the thinking-mode tool restriction come from
-the public card. Apertus v1.5 shares the `apertus` GGUF architecture with 1.0,
-so a renamed file that no longer names v1.5 gets no profile.
+`-DPO` and `-RL` stay unverified. The published text-only conversions
+(`apertus-v1.5-8b-text-q4_k_m.gguf`, `general.name = Apertus v1.5 8b Text`, and
+the served id `katya228/Apertus-v1.5-70B-text-GGUF:Q4_K_M`) match too: they
+embed llama.cpp's public `swiss-ai-Apertus-v1.5.jinja` byte for byte. Those two
+GGUFs are pinned in `model-profile-sources.json`, so the template check renders
+`Deliberation: enabled` / `disabled` for Think / No Think without the gated
+author repository. The thinking-mode tool restriction comes from the public
+card. Apertus v1.5 shares the `apertus` GGUF architecture with 1.0, so a file
+whose name and `general.name` both omit v1.5 (the 70B's `apertus-70b-Q4_K_M.gguf`
+/ `Apertus 70B Text`) gets no profile unless the served id names it.
 
 Published `alias_of`, `aliases`, and `meta.aliases` can identify an opaque model
 too; conflicting alias families leave sampling free. A bare GGUF architecture
@@ -410,7 +419,7 @@ Additional author cards:
 
 - [Qwen4 35B-A3B, pinned](https://huggingface.co/Qwen/Qwen4-35B-A3B/blob/849378c8db0d4537b7c6731738147378729d8920/generation_config.json): thinking sampler 1/.95/20. The non-thinking recipe and effort levels come from the [original ggml-org GGUF card](https://huggingface.co/ggml-org/Qwen4-35B-A3B-GGUF-old/blob/139730111990ae9f6dee8c4660d15a3b7a127c95/README.md); ggml-org later moved that upload to `-old` and republished split GGUFs under the original name. The check below renders the templates embedded in the pinned current ggml-org Q4_K, original ggml-org Q4_K_M and Unsloth UD-Q4_K_XL GGUFs.
 
-- [Apertus v1.5 8B, pinned](https://huggingface.co/swiss-ai/Apertus-v1.5-8B/blob/1519de0ae7f3d114879291810a58259966f64c99/README.md) (the 70B card at [b212ebf8](https://huggingface.co/swiss-ai/Apertus-v1.5-70B/blob/b212ebf8758bcd8200cc26b83a3f14759a94aa56/README.md) is identical): thinking mode via `enable_thinking` (off by default) and no tool calling in thinking mode. The template and generation config are gated, so they are not pinned and no sampler is applied.
+- [Apertus v1.5 8B, pinned](https://huggingface.co/swiss-ai/Apertus-v1.5-8B/blob/1519de0ae7f3d114879291810a58259966f64c99/README.md) (the 70B card at [b212ebf8](https://huggingface.co/swiss-ai/Apertus-v1.5-70B/blob/b212ebf8758bcd8200cc26b83a3f14759a94aa56/README.md) is identical): thinking mode via `enable_thinking` (off by default) and no tool calling in thinking mode. The author template and generation config are gated and no sampler is applied; the template is checked through the pinned public text GGUFs ([8B](https://huggingface.co/Colby/apertus-v1.5-8b-text-Q4_K_M-GGUF/tree/248ec68a63e219e3f061e4c946fc8a20d63b9975), [70B](https://huggingface.co/katya228/Apertus-v1.5-70B-text-GGUF/tree/602f2f01c1e3ed4f8e3da4c56fb52c7b593f43ab)), which embed [llama.cpp's upstream template](https://github.com/ggml-org/llama.cpp/blob/a3f7cb2b9af09a001c9be9c9bc04b7de87162f9c/models/templates/swiss-ai-Apertus-v1.5.jinja).
 - [LFM3 1.7B, pinned](https://huggingface.co/LiquidAI/LFM3-1.7B/blob/40ebe0aa6662c9d40389c2f5d565b6a2c6aebacd/README.md): General/STEM samplers, binary thinking, reasoning-history policy, and XML tools.
 - [LFM3 VL 2B, pinned](https://huggingface.co/LiquidAI/LFM3-VL-2B/blob/f83d2b0a2296aaa277f394990a9b8b949ddf9691/README.md): sampler, thinking controls, and projector.
 - [LFM3 Audio 2B, pinned](https://huggingface.co/LiquidAI/LFM3-Audio-2B/blob/9d49701c372d6011d900f6abb40c6b296fb706dd/README.md) and [Omni 2B, pinned](https://huggingface.co/LiquidAI/LFM3-Omni-2B/blob/ce2458cbce4ad970f92032ed94e3d18d30b04f9c/README.md): text generation and modality limitations.

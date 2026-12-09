@@ -748,6 +748,20 @@ describe("LlamaAioChatProvider requests", () => {
     assert.equal(assistants[1].tool_calls[0].id, "call_1");
   });
 
+  it("offers the Nanbeige4.3 3B picker for a remote that exposes only the quant-tagged id", async () => {
+    servedModelId = "Nanbeige/Nanbeige4.3-3B-GGUF:Q4_K_M";
+    servedMetadata = undefined;
+    propsStatus = 404;
+    const { provider, state } = setup({ remote: true });
+    Object.assign(state.requestSettings, { temperature: 0, topP: 0.1, topK: 7 });
+    const [model] = await provider.provideLanguageModelChatInformation({}, cancelToken().token);
+    assert.deepEqual(model.configurationSchema.properties.reasoningEffort.enum, ["high", "medium", "none"]);
+    await provider.provideLanguageModelChatResponse(model, [msg(Role.User, new TextPart("hi"))],
+      { modelConfiguration: { reasoningEffort: "high" } }, { report() {} }, cancelToken().token);
+    assert.deepEqual([lastBody.temperature, lastBody.top_p, lastBody.top_k], [1, 0.95, 20]);
+    assert.deepEqual(lastBody.chat_template_kwargs, { enable_thinking: true, preserve_thinking: true, tool_call_format: "xml" });
+  });
+
   for (const [effort, thinking] of [["high", true], ["none", false]]) {
     it(`keeps the user's sampling for Apertus v1.5 ${effort}`, async () => {
       servedModelId = "swiss-ai_Apertus-v1.5-8B-Q4_K_M.gguf";

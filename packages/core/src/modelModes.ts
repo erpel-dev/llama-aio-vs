@@ -761,12 +761,23 @@ const METIS16_LOGOS_MODES = hybrid("Metis-1.6 Logos", { temperature: 0.8, top_p:
   { temperature: 0.3, top_p: 0.95, top_k: 20 });
 const MINICPM5_1B_MODES = hybrid("MiniCPM5 1B", { temperature: 0.9, top_p: 0.95 }, { temperature: 0.7, top_p: 0.95 });
 
+interface NamedCheckpoint {
+  name: RegExp;
+  profile: ModelModeSet;
+  /** An exact (lowercased) GGUF `general.name` that also identifies the checkpoint. */
+  metadataName?: RegExp;
+}
+
 /** Checkpoints matched by {@link classifyCheckpoint}: base name plus publishing suffixes only. */
-const NAMED_CHECKPOINTS: ReadonlyArray<{ name: RegExp; profile: ModelModeSet }> = [
+const NAMED_CHECKPOINTS: ReadonlyArray<NamedCheckpoint> = [
   { name: /qwen[-_ ]?4[-_ ]35b[-_ ]a3b/, profile: QWEN4_MODES },
   { name: /ergo/, profile: ERGO_MODES },
   { name: /minicpm[-_ ]?5[-_ ]15b[-_ ]a2[._]5b/, profile: MINICPM5_MOE_MODES },
-  { name: /apertus[-_ ]v?1[._]5[-_ ](?:8b|70b)/, profile: APERTUS15_MODES },
+  // `-text`: the published text-only GGUF conversions embed the same template.
+  { name: /apertus[-_ ]v?1[._]5[-_ ](?:8b|70b)(?:[-_ ]text)?/, profile: APERTUS15_MODES },
+  { name: /nanbeige[-_ ]?4[._]3[-_ ]33b/, profile: NANBEIGE43_MODES },
+  // The official 3B GGUF reports `general.name = Nanbeige4.3 3B AA`.
+  { name: /nanbeige[-_ ]?4[._]3[-_ ]3b/, profile: NANBEIGE43_3B_MODES, metadataName: /^nanbeige4\.3 3b aa$/ },
   { name: /raon[-_ ]?1[-_ ]mini/, profile: RAON1_MINI_MODES },
   { name: /hy[-_ ]?4[-_ ]flash/, profile: HY4_FLASH_MODES },
   // Architecture survey. A name that prefixes another (GLM-4.7 / -Flash,
@@ -886,7 +897,8 @@ function checkpointIdentity(identity: string | undefined, name: RegExp): "base" 
     return undefined; // Part of a longer word, e.g. "ergonomics".
   }
   // `Qwen_Qwen4-35B-A3B-Q4_K_M.gguf`: a publisher's `author_` prefix, not a fine-tune.
-  if (hit.index > 0 && !/^[a-z0-9][a-z0-9.-]*_$/.test(text.slice(0, hit.index))) return "variant";
+  // Re-uploads can chain them (`publisher_Nanbeige_Nanbeige4.3-33B`).
+  if (hit.index > 0 && !/^(?:[a-z0-9][a-z0-9.-]*_)+$/.test(text.slice(0, hit.index))) return "variant";
   const rest = text.slice(hit.index + hit[0].length)
     .replace(/\.gguf$/, "")
     .replace(/[-_]\d{5}-of-\d{5}$/, "")
@@ -901,11 +913,14 @@ function checkpointIdentity(identity: string | undefined, name: RegExp): "base" 
  * `general.name` only when they do not (official GGUFs carry names such as
  * `MiniCPM5-15B-A2.5B-job1616654-iter000164` or `Huggingface`).
  */
-function classifyCheckpoint(caps: ModelCapabilities | undefined, modelId: string | undefined, name: RegExp):
-  { kind: "base" | "variant"; nameSource: "file" | "metadata" } | undefined {
+function classifyCheckpoint(caps: ModelCapabilities | undefined, modelId: string | undefined,
+  { name, metadataName }: NamedCheckpoint): { kind: "base" | "variant"; nameSource: "file" | "metadata" } | undefined {
   const byFile = [caps?.path, modelId].map(identity => checkpointIdentity(identity, name));
   if (byFile.includes("variant")) return { kind: "variant", nameSource: "file" };
   if (byFile.includes("base")) return { kind: "base", nameSource: "file" };
+  if (metadataName && caps?.name && metadataName.test(caps.name.trim().toLowerCase())) {
+    return { kind: "base", nameSource: "metadata" };
+  }
   const byMetadata = checkpointIdentity(caps?.name, name);
   return byMetadata ? { kind: byMetadata, nameSource: "metadata" } : undefined;
 }
@@ -917,8 +932,6 @@ function namedProfile(h: string): ModelModeSet | undefined {
     return ({ "19ba3b": GROOT19_MODES, "65ba6b": GROOT65_MODES,
       "238ba18b": GROOT238_MODES, "280ba16b": GROOT280_MODES } as Record<string, ModelModeSet>)[size];
   }
-  if (/(?:^|[-_\s])nanbeige[-_ ]?4[._]3[-_ ]33b(?=$|[.\s]|[-_](?:gguf|(?:ud[-_ ])?(?:iq|q|fp|bf|mxfp|gsq)[\w.-]*)(?:$|[-_.\s]))/.test(h)) return NANBEIGE43_MODES;
-  if (/(?:^|[-_\s])nanbeige[-_ ]?4[._]3[-_ ]3b(?=$|[.\s]|[-_](?:gguf|(?:ud[-_ ])?(?:iq|q|fp|bf|mxfp|gsq)[\w.-]*)(?:$|[-_.\s]))/.test(h)) return NANBEIGE43_3B_MODES;
   if (/\bqwen[-_ ]?2[._]5[-_ ]0[._]5b[-_ ]instruct(?:\b|_)/.test(h)) return QWEN25_STARTER_MODES;
   if (/\bqwen[-_ ]?2[._]5[-_ ]3b[-_ ]instruct(?:\b|_)/.test(h)) return QWEN25_3B_MODES;
   if (/\bqwen[-_ ]?2[._]5[-_ ]coder[-_ ]0[._]5b[-_ ]instruct(?:\b|_)/.test(h)) return QWEN25_CODER_05B_MODES;
@@ -1084,7 +1097,7 @@ export function explainModelModes(caps?: ModelCapabilities, modelId?: string): P
   // recipe nor the architecture fallback is verified for it (Qwen4 shares
   // qwen4exp with Flash-Next, whose Medium mode the Qwen4 template rejects).
   for (const checkpoint of NAMED_CHECKPOINTS) {
-    const match = classifyCheckpoint(caps, modelId, checkpoint.name);
+    const match = classifyCheckpoint(caps, modelId, checkpoint);
     if (match?.kind === "variant") return { via: "unverified" };
     if (match) return { profile: checkpoint.profile, via: "name", nameSource: match.nameSource };
   }

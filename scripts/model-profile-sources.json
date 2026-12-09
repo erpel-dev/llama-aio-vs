@@ -8,6 +8,21 @@
     "revision": "e46ac262e4e8baad8ac4c34ea96e49ab4d3a81de"
   },
   {
+    "id": "Nanbeige/Nanbeige4.3-3B-GGUF",
+    "revision": "fe50591c889c2beeb957f0bc39a9bec23783846f",
+    "gguf": "Nanbeige4.3-3B-Q4_K_M.gguf"
+  },
+  {
+    "id": "Colby/apertus-v1.5-8b-text-Q4_K_M-GGUF",
+    "revision": "248ec68a63e219e3f061e4c946fc8a20d63b9975",
+    "gguf": "apertus-v1.5-8b-text-q4_k_m.gguf"
+  },
+  {
+    "id": "katya228/Apertus-v1.5-70B-text-GGUF",
+    "revision": "602f2f01c1e3ed4f8e3da4c56fb52c7b593f43ab",
+    "gguf": "apertus-70b-Q4_K_M.gguf"
+  },
+  {
     "id": "ConwayResearch/Underdog-Saluki-27B-1.0",
     "revision": "5acfd9218fa54731f237eea8b3243d430dd85a69",
     "gguf": "Underdog-Saluki-27B-1.0-IQ2-mix.gguf"
