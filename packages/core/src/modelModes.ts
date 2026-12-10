@@ -38,6 +38,11 @@ export interface ModelModeSet {
   preserveReasoning?: boolean;
   /** This model's template reads reasoning from assistant content rather than reasoning_content. */
   inlineReasoningHistory?: boolean;
+  /**
+   * Modes switch template kwargs only: no sampler is published, so requests
+   * keep the user's Sampling settings and the sidebar leaves them editable.
+   */
+  samplingFree?: boolean;
 }
 
 export interface ChatTemplateCaps {
@@ -332,19 +337,25 @@ SMOLLM3_MODES.preserveReasoning = true;
 // FrogNano's author evaluates at temperature 0.6 and repeat penalty 1.
 // Its inherited Qwen3.5 template supports the binary thinking switch.
 const FROGNANO_MODES = binaryModes("FrogNano 4B 2609", { ...OPEN_SAMPLING, temperature: 0.6 });
-/** Nanbeige4.3-33B: author agent/chat recipes, not distinct reasoning depths. */
-const NANBEIGE43_MODES: ModelModeSet = {
-  familyLabel: "Nanbeige4.3 33B", defaultMode: "Think (Agent)", preserveReasoning: true,
-  modes: {
-    "Think (Agent)": { ...OPEN_SAMPLING, temperature: 1, top_p: 0.95,
-      chat_template_kwargs: { enable_thinking: true, preserve_thinking: true, tool_call_format: "xml" } },
-    "Think (Chat)": { ...OPEN_SAMPLING, temperature: 0.6, top_p: 0.95,
-      chat_template_kwargs: { enable_thinking: true, preserve_thinking: false, tool_call_format: "xml" } },
-    // No separate off-mode sampler is published; use the chat recipe.
-    "No Think": { ...OPEN_SAMPLING, temperature: 0.6, top_p: 0.95,
-      chat_template_kwargs: { enable_thinking: false, preserve_thinking: false, tool_call_format: "xml" } },
-  },
-};
+/** Nanbeige4.3: author agent/chat recipes, not distinct reasoning depths. */
+function nanbeige43Modes(familyLabel: string, topK: number): ModelModeSet {
+  const base = { ...OPEN_SAMPLING, top_p: 0.95, top_k: topK };
+  return {
+    familyLabel, defaultMode: "Think (Agent)", preserveReasoning: true,
+    modes: {
+      "Think (Agent)": { ...base, temperature: 1,
+        chat_template_kwargs: { enable_thinking: true, preserve_thinking: true, tool_call_format: "xml" } },
+      "Think (Chat)": { ...base, temperature: 0.6,
+        chat_template_kwargs: { enable_thinking: true, preserve_thinking: false, tool_call_format: "xml" } },
+      // No separate off-mode sampler is published; use the chat recipe.
+      "No Think": { ...base, temperature: 0.6,
+        chat_template_kwargs: { enable_thinking: false, preserve_thinking: false, tool_call_format: "xml" } },
+    },
+  };
+}
+// 33B publishes no top-k; 3B's generation_config and GGUF card set top-k 20 for both recipes.
+const NANBEIGE43_MODES = nanbeige43Modes("Nanbeige4.3 33B", -1);
+const NANBEIGE43_3B_MODES = nanbeige43Modes("Nanbeige4.3 3B", 20);
 const MELLUM21_MODES = fixedMode("Mellum 2.1 Thinking", "Think", {
   ...OPEN_SAMPLING, temperature: 0.6, top_p: 0.95, top_k: 20,
 });
@@ -679,6 +690,17 @@ const SEED_OSS_MODES: ModelModeSet = {
 // Swiss AI Apertus: .8/.9. The template's deliberation switch is off by default
 // and the cards never describe a reasoning mode, so the profile leaves it off.
 const APERTUS_MODES = instructOnly("Apertus Instruct", { temperature: 0.8, top_p: 0.9 });
+// Apertus v1.5: thinking is off by default and toggled with enable_thinking;
+// the card says tool calling is unsupported while thinking, so No Think is the
+// default. Its template and generation_config are gated and the public card
+// names no sampler, so the modes leave sampling to the user's settings.
+const APERTUS15_MODES: ModelModeSet = {
+  familyLabel: "Apertus v1.5", defaultMode: "No Think", samplingFree: true,
+  modes: {
+    Think: { chat_template_kwargs: { enable_thinking: true } },
+    "No Think": { chat_template_kwargs: { enable_thinking: false } },
+  },
+};
 // MiniMax: M2.x always reasons (1.0/.95/40); M3 thinking_mode enabled /
 // adaptive (template default) / disabled at 1.0/.95.
 const MINIMAX_M2_MODES = thinkOnly("MiniMax M2", { top_p: 0.95, top_k: 40 });
@@ -739,11 +761,23 @@ const METIS16_LOGOS_MODES = hybrid("Metis-1.6 Logos", { temperature: 0.8, top_p:
   { temperature: 0.3, top_p: 0.95, top_k: 20 });
 const MINICPM5_1B_MODES = hybrid("MiniCPM5 1B", { temperature: 0.9, top_p: 0.95 }, { temperature: 0.7, top_p: 0.95 });
 
+interface NamedCheckpoint {
+  name: RegExp;
+  profile: ModelModeSet;
+  /** An exact (lowercased) GGUF `general.name` that also identifies the checkpoint. */
+  metadataName?: RegExp;
+}
+
 /** Checkpoints matched by {@link classifyCheckpoint}: base name plus publishing suffixes only. */
-const NAMED_CHECKPOINTS: ReadonlyArray<{ name: RegExp; profile: ModelModeSet }> = [
+const NAMED_CHECKPOINTS: ReadonlyArray<NamedCheckpoint> = [
   { name: /qwen[-_ ]?4[-_ ]35b[-_ ]a3b/, profile: QWEN4_MODES },
   { name: /ergo/, profile: ERGO_MODES },
   { name: /minicpm[-_ ]?5[-_ ]15b[-_ ]a2[._]5b/, profile: MINICPM5_MOE_MODES },
+  // `-text`: the published text-only GGUF conversions embed the same template.
+  { name: /apertus[-_ ]v?1[._]5[-_ ](?:8b|70b)(?:[-_ ]text)?/, profile: APERTUS15_MODES },
+  { name: /nanbeige[-_ ]?4[._]3[-_ ]33b/, profile: NANBEIGE43_MODES },
+  // The official 3B GGUF reports `general.name = Nanbeige4.3 3B AA`.
+  { name: /nanbeige[-_ ]?4[._]3[-_ ]3b/, profile: NANBEIGE43_3B_MODES, metadataName: /^nanbeige4\.3 3b aa$/ },
   { name: /raon[-_ ]?1[-_ ]mini/, profile: RAON1_MINI_MODES },
   { name: /hy[-_ ]?4[-_ ]flash/, profile: HY4_FLASH_MODES },
   // Architecture survey. A name that prefixes another (GLM-4.7 / -Flash,
@@ -863,7 +897,8 @@ function checkpointIdentity(identity: string | undefined, name: RegExp): "base" 
     return undefined; // Part of a longer word, e.g. "ergonomics".
   }
   // `Qwen_Qwen4-35B-A3B-Q4_K_M.gguf`: a publisher's `author_` prefix, not a fine-tune.
-  if (hit.index > 0 && !/^[a-z0-9][a-z0-9.-]*_$/.test(text.slice(0, hit.index))) return "variant";
+  // Re-uploads can chain them (`publisher_Nanbeige_Nanbeige4.3-33B`).
+  if (hit.index > 0 && !/^(?:[a-z0-9][a-z0-9.-]*_)+$/.test(text.slice(0, hit.index))) return "variant";
   const rest = text.slice(hit.index + hit[0].length)
     .replace(/\.gguf$/, "")
     .replace(/[-_]\d{5}-of-\d{5}$/, "")
@@ -878,11 +913,14 @@ function checkpointIdentity(identity: string | undefined, name: RegExp): "base" 
  * `general.name` only when they do not (official GGUFs carry names such as
  * `MiniCPM5-15B-A2.5B-job1616654-iter000164` or `Huggingface`).
  */
-function classifyCheckpoint(caps: ModelCapabilities | undefined, modelId: string | undefined, name: RegExp):
-  { kind: "base" | "variant"; nameSource: "file" | "metadata" } | undefined {
+function classifyCheckpoint(caps: ModelCapabilities | undefined, modelId: string | undefined,
+  { name, metadataName }: NamedCheckpoint): { kind: "base" | "variant"; nameSource: "file" | "metadata" } | undefined {
   const byFile = [caps?.path, modelId].map(identity => checkpointIdentity(identity, name));
   if (byFile.includes("variant")) return { kind: "variant", nameSource: "file" };
   if (byFile.includes("base")) return { kind: "base", nameSource: "file" };
+  if (metadataName && caps?.name && metadataName.test(caps.name.trim().toLowerCase())) {
+    return { kind: "base", nameSource: "metadata" };
+  }
   const byMetadata = checkpointIdentity(caps?.name, name);
   return byMetadata ? { kind: byMetadata, nameSource: "metadata" } : undefined;
 }
@@ -894,7 +932,6 @@ function namedProfile(h: string): ModelModeSet | undefined {
     return ({ "19ba3b": GROOT19_MODES, "65ba6b": GROOT65_MODES,
       "238ba18b": GROOT238_MODES, "280ba16b": GROOT280_MODES } as Record<string, ModelModeSet>)[size];
   }
-  if (/(?:^|[-_\s])nanbeige[-_ ]?4[._]3[-_ ]33b(?=$|[.\s]|[-_](?:gguf|(?:ud[-_ ])?(?:iq|q|fp|bf|mxfp|gsq)[\w.-]*)(?:$|[-_.\s]))/.test(h)) return NANBEIGE43_MODES;
   if (/\bqwen[-_ ]?2[._]5[-_ ]0[._]5b[-_ ]instruct(?:\b|_)/.test(h)) return QWEN25_STARTER_MODES;
   if (/\bqwen[-_ ]?2[._]5[-_ ]3b[-_ ]instruct(?:\b|_)/.test(h)) return QWEN25_3B_MODES;
   if (/\bqwen[-_ ]?2[._]5[-_ ]coder[-_ ]0[._]5b[-_ ]instruct(?:\b|_)/.test(h)) return QWEN25_CODER_05B_MODES;
@@ -1060,7 +1097,7 @@ export function explainModelModes(caps?: ModelCapabilities, modelId?: string): P
   // recipe nor the architecture fallback is verified for it (Qwen4 shares
   // qwen4exp with Flash-Next, whose Medium mode the Qwen4 template rejects).
   for (const checkpoint of NAMED_CHECKPOINTS) {
-    const match = classifyCheckpoint(caps, modelId, checkpoint.name);
+    const match = classifyCheckpoint(caps, modelId, checkpoint);
     if (match?.kind === "variant") return { via: "unverified" };
     if (match) return { profile: checkpoint.profile, via: "name", nameSource: match.nameSource };
   }

@@ -40,6 +40,7 @@ presets are likewise scenario recipes, not an effort ladder.
 | MiniCPM5 2B | **Think**, No Think | 1/.95, min-p 0; no top-k filtering |
 | FrogNano 4B 2609 | **Think**, No Think | Author temperature .6, repeat penalty 1; other sampler filters neutralized |
 | Nanbeige4.3 33B | **Agent**, Chat, No Think | Agent: 1/.95, preserve thinking. Chat/off: .6/.95, clear earlier thinking. XML tools; no top-k filtering |
+| Nanbeige4.3 3B | **Agent**, Chat, No Think | Same recipes as 33B with the 3B card's top-k 20: Agent 1/.95/20, Chat/off .6/.95/20. XML tools |
 | Mellum2.1 12B-A2.5B Thinking | **Think** only | Author's quickstart recipe .6/.95/20 |
 | MiMo V2.6 Distill Qwen 9B | **Think** only | .6/.95/20; no invented effort ladder |
 | Underdog Saluki 27B 1.0 | **Think**, No Think | Think .6/.95/20; direct tool calls use temperature 0 |
@@ -119,6 +120,7 @@ presets are likewise scenario recipes, not an effort ladder.
 | ZAYA1 8B | **General**, Coding, No Think | General/off 1/.95; Coding .6/.95 |
 | Seed-OSS 36B Instruct | **Think**, No Think | 1.1/.95; `thinking_budget` -1 (unlimited) or 0 |
 | Apertus 8B 2509 / v1.1 4B Instruct | **No Think** only | .8/.9. The cards describe no reasoning mode, so the template's deliberation switch stays off |
+| Apertus v1.5 8B / 70B | Think, **No Think** | Switches `enable_thinking` only and keeps your Sampling settings: the card publishes no sampler. No Think is the default because the card says tool calls are unsupported in thinking mode |
 | MiniMax M2 / M2.1 / M2.5 / M2.7 | **Think** only | 1/.95/40 |
 | MiniMax M3 | Think, **Adaptive**, No Think | 1/.95; `thinking_mode` enabled / adaptive / disabled |
 | Mistral Small 3.2 / Devstral Small 2 | **No Think** only | Temperature .15 |
@@ -183,9 +185,17 @@ uses temperature .6 although its agent benchmark description uses 1; the
 profile deliberately follows the quickstart. Sage's specialized verification
 protocol is not enabled by a normal chat preset.
 
-Nanbeige4.3 matches only the verified 33B chat checkpoint, including published
-GGUF names such as `Nanbeige_Nanbeige4.3-33B-Q4_K_M.gguf`. Base, 4.2, future
-3B/4.4 versions, and prediction sidecars do not inherit this profile. Agent is
+Nanbeige4.3 matches only the verified 33B and 3B chat checkpoints through the
+strict checkpoint parser: the name may be followed only by publishing suffixes,
+so `Nanbeige_Nanbeige4.3-33B-Q4_K_M.gguf`, the official
+`Nanbeige4.3-3B-Q6_K.gguf` and Hugging Face's quant-tagged
+`Nanbeige/Nanbeige4.3-3B-GGUF:Q4_K_M` match, while `Nanbeige4.3-3B-Q4_K_M-SFT`
+does not. The official 3B GGUF reports `general.name = Nanbeige4.3 3B AA`,
+which is accepted as an exact metadata alias. Base, 4.2, 4.4, and prediction
+sidecars (such as `Nanbeige4.3-3B-Dflash2`) do not inherit these profiles. The 3B ships
+the same chat template as the 33B, so both use identical presets and template
+kwargs; only sampling differs: the 3B's `generation_config.json` and official
+GGUF card set top-k 20 for both recipes, while the 33B publishes none. Agent is
 the default recipe for coding/tool use and preserves prior reasoning. Chat
 clears reasoning from earlier user turns while retaining the current tool
 turn. No Think uses the chat sampler with `enable_thinking: false`; the author
@@ -299,11 +309,28 @@ checkpoint so far. Hy4-flash's `no_think` and Qwen4's `off` are kept when a
 server advertises `reasoning_effort_levels`, which only lists standard levels.
 
 Clef-Omni (`clef-omni`) is a decision model that scores typed options rather
-than generating chat text, Kyutai Hibiki (`moshi`) is realtime speech
-translation, and Apertus v1.5's template is gated behind the author's terms and
-its card publishes no sampler. They get no chat profile; the launcher still
-checks their minimum llama.cpp build (see
+than generating chat text, and Kyutai Hibiki (`moshi`) is realtime speech
+translation. They get no chat profile; the launcher still checks their minimum
+llama.cpp build (see
 [performance settings](performance-settings.md#llamacpp-version-guard)).
+
+Apertus v1.5 gets a **mode-only** profile. Its template and
+`generation_config.json` are gated behind the author's terms, and the public
+card names no sampler, so the profile is the first `samplingFree` one: the
+Think / No Think modes set only `enable_thinking`, requests keep your
+**Chat Requests → Sampling** values, and the sidebar keeps those controls
+editable (its mode strip shows "your sampling"). It matches only the final
+`Apertus-v1.5-8B` / `-70B` checkpoints and their GGUF quants; `-base`, `-SFT`,
+`-DPO` and `-RL` stay unverified. The published text-only conversions
+(`apertus-v1.5-8b-text-q4_k_m.gguf`, `general.name = Apertus v1.5 8b Text`, and
+the served id `katya228/Apertus-v1.5-70B-text-GGUF:Q4_K_M`) match too: they
+embed llama.cpp's public `swiss-ai-Apertus-v1.5.jinja` byte for byte. Those two
+GGUFs are pinned in `model-profile-sources.json`, so the template check renders
+`Deliberation: enabled` / `disabled` for Think / No Think without the gated
+author repository. The thinking-mode tool restriction comes from the public
+card. Apertus v1.5 shares the `apertus` GGUF architecture with 1.0, so a file
+whose name and `general.name` both omit v1.5 (the 70B's `apertus-70b-Q4_K_M.gguf`
+/ `Apertus 70B Text`) gets no profile unless the served id names it.
 
 Published `alias_of`, `aliases`, and `meta.aliases` can identify an opaque model
 too; conflicting alias families leave sampling free. A bare GGUF architecture
@@ -392,12 +419,14 @@ Additional author cards:
 
 - [Qwen4 35B-A3B, pinned](https://huggingface.co/Qwen/Qwen4-35B-A3B/blob/849378c8db0d4537b7c6731738147378729d8920/generation_config.json): thinking sampler 1/.95/20. The non-thinking recipe and effort levels come from the [original ggml-org GGUF card](https://huggingface.co/ggml-org/Qwen4-35B-A3B-GGUF-old/blob/139730111990ae9f6dee8c4660d15a3b7a127c95/README.md); ggml-org later moved that upload to `-old` and republished split GGUFs under the original name. The check below renders the templates embedded in the pinned current ggml-org Q4_K, original ggml-org Q4_K_M and Unsloth UD-Q4_K_XL GGUFs.
 
+- [Apertus v1.5 8B, pinned](https://huggingface.co/swiss-ai/Apertus-v1.5-8B/blob/1519de0ae7f3d114879291810a58259966f64c99/README.md) (the 70B card at [b212ebf8](https://huggingface.co/swiss-ai/Apertus-v1.5-70B/blob/b212ebf8758bcd8200cc26b83a3f14759a94aa56/README.md) is identical): thinking mode via `enable_thinking` (off by default) and no tool calling in thinking mode. The author template and generation config are gated and no sampler is applied; the template is checked through the pinned public text GGUFs ([8B](https://huggingface.co/Colby/apertus-v1.5-8b-text-Q4_K_M-GGUF/tree/248ec68a63e219e3f061e4c946fc8a20d63b9975), [70B](https://huggingface.co/katya228/Apertus-v1.5-70B-text-GGUF/tree/602f2f01c1e3ed4f8e3da4c56fb52c7b593f43ab)), which embed [llama.cpp's upstream template](https://github.com/ggml-org/llama.cpp/blob/a3f7cb2b9af09a001c9be9c9bc04b7de87162f9c/models/templates/swiss-ai-Apertus-v1.5.jinja).
 - [LFM3 1.7B, pinned](https://huggingface.co/LiquidAI/LFM3-1.7B/blob/40ebe0aa6662c9d40389c2f5d565b6a2c6aebacd/README.md): General/STEM samplers, binary thinking, reasoning-history policy, and XML tools.
 - [LFM3 VL 2B, pinned](https://huggingface.co/LiquidAI/LFM3-VL-2B/blob/f83d2b0a2296aaa277f394990a9b8b949ddf9691/README.md): sampler, thinking controls, and projector.
 - [LFM3 Audio 2B, pinned](https://huggingface.co/LiquidAI/LFM3-Audio-2B/blob/9d49701c372d6011d900f6abb40c6b296fb706dd/README.md) and [Omni 2B, pinned](https://huggingface.co/LiquidAI/LFM3-Omni-2B/blob/ce2458cbce4ad970f92032ed94e3d18d30b04f9c/README.md): text generation and modality limitations.
 - [Spark X2.6 1.7B, pinned](https://huggingface.co/XHToken/Spark-X2.6-1.7B/blob/f18c032c7675f807c0fdffe281dbe124edba2605/README.md): sampler and runtime instructions; the pinned template verifies its High/Low reasoning controls.
 - [FrogNano 4B 2609, pinned](https://huggingface.co/microsoft/FrogNano-4B-2609/blob/b90468c11a913c1916b4542b4b7a530ec42024a4/README.md): evaluation temperature .6 and repeat penalty 1; inherited Qwen3.5 template verified in both thinking modes.
 - [Nanbeige4.3 33B, pinned](https://huggingface.co/Nanbeige/Nanbeige4.3-33B/blob/c1093c501cc6460427c0ac634db7223d0450c0ee/README.md): agent/chat samplers, binary thinking control, reasoning-history policy, XML tools, and 512K model context.
+- [Nanbeige4.3 3B, pinned](https://huggingface.co/Nanbeige/Nanbeige4.3-3B/blob/e46ac262e4e8baad8ac4c34ea96e49ab4d3a81de/README.md) and [official GGUF card, pinned](https://huggingface.co/Nanbeige/Nanbeige4.3-3B-GGUF/blob/fe50591c889c2beeb957f0bc39a9bec23783846f/README.md): agent/chat samplers with top-k 20, binary thinking control, reasoning-history policy, XML tools, and 512K model context; architecture is the upstream `nanbeige` looped layout shared with 4.2 3B.
 - [Bonsai 2 27B, pinned](https://huggingface.co/prism-ml/Ternary-Bonsai-2-27B-gguf/blob/b072e1d3b35a0a630cece372c2127528e0994386/README.md): sampler and supported efforts; the repository publishes GGUFs, so template verification uses its Qwen3.8 base rather than claiming a direct Bonsai template render.
 - [Muse Glimmer, pinned](https://huggingface.co/meta-models/Muse-Glimmer-30B-GGUF/blob/b44f1072cf75e918a1b82a3a17b45c4389b076e7/README.md): existing reasoning_strength controls and sampler; no standalone author template was available for this check.
 

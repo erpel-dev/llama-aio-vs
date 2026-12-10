@@ -43,6 +43,11 @@ const cases: Array<[string, string, string, string[]]> = [
   ["Nanbeige/Nanbeige4.3-33B", "Nanbeige4.3 33B", "Think (Agent)", ["Think (Agent)", "Think (Chat)", "No Think"]],
   ["bartowski/Nanbeige_Nanbeige4.3-33B-GGUF", "Nanbeige4.3 33B", "Think (Agent)", ["Think (Agent)", "Think (Chat)", "No Think"]],
   ["Nanbeige4.3-33B-Q4_K_M.gguf", "Nanbeige4.3 33B", "Think (Agent)", ["Think (Agent)", "Think (Chat)", "No Think"]],
+  ["Nanbeige/Nanbeige4.3-3B", "Nanbeige4.3 3B", "Think (Agent)", ["Think (Agent)", "Think (Chat)", "No Think"]],
+  ["swiss-ai/Apertus-v1.5-8B", "Apertus v1.5", "No Think", ["Think", "No Think"]],
+  ["swiss-ai/Apertus-v1.5-70B", "Apertus v1.5", "No Think", ["Think", "No Think"]],
+  ["Nanbeige/Nanbeige4.3-3B-GGUF", "Nanbeige4.3 3B", "Think (Agent)", ["Think (Agent)", "Think (Chat)", "No Think"]],
+  ["Nanbeige4.3-3B-Q6_K.gguf", "Nanbeige4.3 3B", "Think (Agent)", ["Think (Agent)", "Think (Chat)", "No Think"]],
   ["Qwen/Qwen2.5-0.5B-Instruct", "Qwen2.5 0.5B Instruct", "No Think", ["No Think"]],
   ["Qwen/Qwen2.5-3B-Instruct", "Qwen2.5 3B Instruct", "No Think", ["No Think"]],
   ["Qwen/Qwen2.5-Coder-0.5B-Instruct", "Qwen2.5 Coder 0.5B", "No Think", ["No Think"]],
@@ -127,8 +132,9 @@ describe("author profile contracts and Copilot effort compatibility", () => {
           repeat_penalty: 2, presence_penalty: 2, frequency_penalty: 2,
           chat_template_kwargs: { reasoning_effort: "unsupported-stale-value" } };
         applyModeToRequestBody(body, selected.params);
-        assert.equal(body.frequency_penalty, 0);
-        assert.equal(body.top_k, selected.params.top_k);
+        // A sampling-free profile leaves the request's own sampling untouched.
+        assert.equal(body.frequency_penalty, set.samplingFree ? 2 : 0);
+        assert.equal(body.top_k, set.samplingFree ? 1 : selected.params.top_k);
         assert.equal(body.reasoning_effort, undefined);
         assert.equal(body.repetition_penalty, undefined);
         assert.notEqual((body.chat_template_kwargs as Record<string, unknown>).reasoning_effort, "unsupported-stale-value");
@@ -216,16 +222,16 @@ describe("model-specific sampler and reasoning differences", () => {
     assert.equal(resolveModelModes(undefined, "LFM2-1.2B-Base"), undefined);
     assert.equal(resolveModelModes(undefined, "LFM2-1.2B-Extract"), undefined);
   });
-  it("uses Nanbeige4.3's agent/chat recipes and binary thinking control", () => {
-    const set = resolveModelModes(undefined, "Nanbeige/Nanbeige4.3-33B")!;
+  for (const [id, topK] of [["Nanbeige4.3-33B", -1], ["Nanbeige4.3-3B", 20]] as const) it(`uses ${id}'s agent/chat recipes and binary thinking control`, () => {
+    const set = resolveModelModes(undefined, `Nanbeige/${id}`)!;
     assert.equal(set.preserveReasoning, true);
     for (const [effort, temperature, thinking, preserve] of [
       ["high", 1, true, true], ["medium", 0.6, true, false], ["none", 0.6, false, false],
     ] as const) {
-      const p = params("Nanbeige4.3-33B", effort);
+      const p = params(id, effort);
       assert.equal(p.temperature, temperature);
       assert.equal(p.top_p, 0.95);
-      assert.equal(p.top_k, -1);
+      assert.equal(p.top_k, topK);
       assert.equal(p.min_p, 0);
       assert.equal(p.presence_penalty, 0);
       assert.equal(p.frequency_penalty, 0);
@@ -390,9 +396,64 @@ describe("profile identity boundaries", () => {
     assert.equal(resolveModelModes(undefined, "Swift-1.5-Qwen3.8-27B-Unverified-mtp.gguf"), undefined);
     assert.equal(resolveModelModes(undefined, "Swift-2.0-Qwen3.8-27B-GSQ-RCO-IQ3_XXS-mtp.gguf"), undefined);
   });
+  it("matches quant-tagged Nanbeige4.3 ids strictly and the official 3B GGUF's general.name", () => {
+    for (const [id, family] of [["Nanbeige/Nanbeige4.3-3B-GGUF:Q4_K_M", "Nanbeige4.3 3B"],
+      ["Nanbeige/Nanbeige4.3-33B-GGUF:Q4_K_M", "Nanbeige4.3 33B"]] as const) {
+      assert.equal(resolveModelModes(undefined, id)?.familyLabel, family);
+      for (const identity of [{ modelId: id }, { modelId: "opaque", modelAlias: id }, { modelId: id, modelPath: "/cache/blob.gguf" }]) {
+        assert.equal(resolveRemoteModelModes(identity)?.familyLabel, family, JSON.stringify(identity));
+      }
+    }
+    for (const id of ["Nanbeige4.3-3B-Q4_K_M-SFT.gguf", "Nanbeige4.3-33B-Q4_K_M-SFT.gguf", "Nanbeige/Nanbeige4.3-3B-GGUF:Q4_K_M-SFT"]) {
+      assert.equal(resolveModelModes(undefined, id), undefined, id);
+    }
+    const official = { ...denseCaps(), architecture: "nanbeige", path: "/models/blob.gguf", name: "Nanbeige4.3 3B AA" };
+    assert.equal(resolveLocalModelModes(official, official.path)?.familyLabel, "Nanbeige4.3 3B");
+    assert.equal(resolveLocalModelModes({ ...official, name: "Nanbeige4.3 3B AB" }, official.path), undefined);
+    // A file name that names another checkpoint still wins over the metadata alias.
+    assert.equal(resolveLocalModelModes({ ...official, path: "/models/Nanbeige4.3-3B-SFT-Q4_K_M.gguf" },
+      "/models/Nanbeige4.3-3B-SFT-Q4_K_M.gguf"), undefined);
+  });
+  it("recognizes the published Apertus v1.5 text-only GGUFs", () => {
+    for (const id of ["apertus-v1.5-8b-text-q4_k_m.gguf", "Colby/apertus-v1.5-8b-text-Q4_K_M-GGUF",
+      "katya228/Apertus-v1.5-70B-text-GGUF:Q4_K_M", "Apertus-v1.5-8B-Text-Q8_0.gguf"]) {
+      assert.equal(resolveModelModes(undefined, id)?.familyLabel, "Apertus v1.5", id);
+    }
+    assert.equal(resolveRemoteModelModes({ modelId: "katya228/Apertus-v1.5-70B-text-GGUF:Q4_K_M",
+      modelPath: "/cache/apertus-70b-Q4_K_M.gguf" })?.familyLabel, "Apertus v1.5");
+    const text8b = { ...denseCaps(), architecture: "apertus", path: "/models/blob.gguf", name: "Apertus v1.5 8b Text" };
+    assert.equal(resolveLocalModelModes(text8b, text8b.path)?.familyLabel, "Apertus v1.5");
+    // The 70B file and general.name carry no version, so only its served id identifies it.
+    const text70b = { ...denseCaps(), architecture: "apertus", path: "/models/apertus-70b-Q4_K_M.gguf", name: "Apertus 70B Text" };
+    assert.equal(resolveLocalModelModes(text70b, text70b.path), undefined);
+    for (const id of ["Apertus-v1.5-8B-text-SFT", "apertus-v1.5-8b-text-dpo-q4_k_m.gguf", "Apertus-v1.5-8B-Textual"]) {
+      assert.equal(resolveModelModes(undefined, id), undefined, id);
+    }
+  });
+  it("switches Apertus v1.5 thinking without touching sampling", () => {
+    const set = resolveModelModes(undefined, "swiss-ai/Apertus-v1.5-8B")!;
+    assert.equal(set.samplingFree, true);
+    assert.deepEqual(set.modes, {
+      Think: { chat_template_kwargs: { enable_thinking: true } },
+      "No Think": { chat_template_kwargs: { enable_thinking: false } },
+    });
+    const body: Record<string, unknown> = { temperature: 0.3, top_p: 0.8, top_k: 7, min_p: 0.02, repeat_penalty: 1.1 };
+    applyModeToRequestBody(body, set.modes.Think);
+    assert.deepEqual(body, { temperature: 0.3, top_p: 0.8, top_k: 7, min_p: 0.02, repeat_penalty: 1.1,
+      chat_template_kwargs: { enable_thinking: true } });
+    for (const file of ["swiss-ai_Apertus-v1.5-8B-Q4_K_M.gguf", "Apertus-v1.5-70B-UD-Q4_K_XL-00001-of-00002.gguf",
+      "Apertus-v1.5-8B-GGUF", "apertus-1.5-70b-q8_0.gguf"]) {
+      assert.equal(resolveModelModes(undefined, file)?.familyLabel, "Apertus v1.5", file);
+    }
+    // The older Apertus releases keep their own pinned recipe.
+    assert.equal(resolveModelModes(undefined, "swiss-ai/Apertus-8B-Instruct-2509")?.familyLabel, "Apertus Instruct");
+    assert.equal(resolveRemoteModelModes({ modelId: "private-id", modelAlias: "swiss-ai/Apertus-v1.5-70B" })?.familyLabel,
+      "Apertus v1.5");
+  });
   for (const id of ["Spark-X2.7-4B", "LFM2.5-7B", "Ornith-1.5-31B", "Ornith-2.0-9B", "GLM-4.8-Flash",
     "LFM3-1.7B-Base", "LFM3-1.7B-Unverified", "LFM3-7B", "LFM3-VL-2B-Base", "LFM3-Audio-2B-Base", "LFM3-Omni-2B-Base",
-    "Nanbeige4.3-33B-Base-Q4_K_M.gguf", "Nanbeige4.1-3B", "Nanbeige4.3-3B", "Nanbeige4.4-33B",
+    "Nanbeige4.3-33B-Base-Q4_K_M.gguf", "Nanbeige4.1-3B", "Nanbeige4.3-3B-Base", "Nanbeige4.3-3B0", "Nanbeige4.3-3B-Dflash2", "Nanbeige4.4-3B", "Nanbeige4.4-33B",
+    "Apertus-v1.5-8B-base", "Apertus-v1.5-70B-SFT", "Apertus-v1.5-8B-DPO", "Apertus-v1.5-8B-RL", "Apertus-v1.5-80B", "Apertus-v1.6-8B",
     "Nanbeige4.3-33B0", "Nanbeige4.3-33B-Unverified", "mtp-Nanbeige4.3-33B.gguf", "Nanbeige4.3-33B-DSpark.gguf",
     "MiniCPM5-2B-DSpark-GGUF", "Mellum2.1-12B-A2.5B-Base", "DeepSeek-V4.1-Flash-1018", "GLM-5.4",
     "gpt-oss-20b-Base", "Spark-X2.6-4B-Base", "mtp-Qwen3.8-27B.gguf", "mmproj-Qwen3.8.gguf",
@@ -435,6 +496,8 @@ describe("remote profile lookup shared with the sidebar", () => {
       { modelName: "Nanbeige4.3 33B" },
       { modelAliases: ["Nanbeige4.3-33B"] },
     ]) assert.equal(resolveRemoteModelModes({ modelId: "private-id", ...identity })?.familyLabel, "Nanbeige4.3 33B");
+    assert.equal(resolveRemoteModelModes({ modelId: "private-id", modelPath: "/models/Nanbeige4.3-3B-Q4_K_M.gguf" })?.familyLabel,
+      "Nanbeige4.3 3B");
     assert.equal(resolveRemoteModelModes({ modelId: "opaque", modelName: "Spark-X2.6-4B" })?.familyLabel, "Spark X2.6");
     assert.equal(resolveRemoteModelModes({ modelId: "Spark-X2.6-4B", modelAlias: "gpt-oss-20b" })?.familyLabel, "GPT-OSS");
     assert.equal(resolveRemoteModelModes({ modelId: "Spark-X2.6-4B", modelPath: "C:\\models\\gpt-oss-20b.gguf" })?.familyLabel, "GPT-OSS");

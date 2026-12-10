@@ -1992,7 +1992,8 @@ function renderPerfStats(perf, perfLines) {
 function renderModeOverrideHint(mode) {
   const strip = $('modeStrip');
   if (!strip) return;
-  document.querySelectorAll<HTMLElement>('#copilotCard .samp-free').forEach((el) => el.classList.toggle('hidden', !!mode));
+  // A sampling-free profile only switches the template: keep the user's sampling editable.
+  document.querySelectorAll<HTMLElement>('#copilotCard .samp-free').forEach((el) => el.classList.toggle('hidden', !!mode && !mode.samplingFree));
   if (!mode) {
     strip.classList.add('hidden');
     strip.title = '';
@@ -2002,6 +2003,16 @@ function renderModeOverrideHint(mode) {
   $('modeStripName').textContent = mode.defaultMode;
   const values = $('modeStripValues');
   values.textContent = '';
+  if (mode.samplingFree) {
+    const chip = document.createElement('span');
+    chip.className = 'chip';
+    chip.textContent = 'your sampling';
+    values.appendChild(chip);
+    strip.title =
+      mode.familyLabel + ' model detected — the Model Mode picker in Copilot Chat or the Copilot SDK harness switches thinking per request. "' +
+      mode.defaultMode + '" is the default. No sampler is published for this model, so requests use the Sampling settings below.';
+    return;
+  }
   for (const text of ['T ' + mode.temperature, 'p ' + mode.topP, 'k ' + mode.topK]) {
     const chip = document.createElement('span');
     chip.className = 'chip';

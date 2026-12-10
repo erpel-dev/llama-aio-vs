@@ -213,7 +213,7 @@ def main():
                 assert marker in rendered, (source["id"], mode, marker, rendered[-160:])
             for marker in expected.get("excludes", []):
                 assert marker not in rendered, (source["id"], mode, marker, rendered[-160:])
-        if source["id"] == "Nanbeige/Nanbeige4.3-33B":
+        if source["id"] in ("Nanbeige/Nanbeige4.3-33B", "Nanbeige/Nanbeige4.3-3B", "Nanbeige/Nanbeige4.3-3B-GGUF"):
             assert "I need the file." in outputs["Think (Agent)", "tools"]
             assert "I need the file." not in outputs["Think (Chat)", "tools"]
             assert "I need the file." not in outputs["No Think", "tools"]
@@ -222,6 +222,12 @@ def main():
                 assert "<parameter=path>" in outputs[mode, "tools"]
                 assert "<tool_response>" in outputs[mode, "tools"]
                 assert outputs[mode, "plain"].rstrip().endswith("</think>" if mode == "No Think" else "<think>")
+        if source["id"] in ("Colby/apertus-v1.5-8b-text-Q4_K_M-GGUF", "katya228/Apertus-v1.5-70B-text-GGUF"):
+            # Public text-only GGUFs embed llama.cpp's swiss-ai-Apertus-v1.5 template;
+            # the author's repository is gated.
+            for fixture in ("plain", "tools"):
+                assert "Deliberation: enabled" in outputs["Think", fixture]
+                assert "Deliberation: disabled" in outputs["No Think", fixture]
         if source["id"] == "LiquidAI/LFM3-1.7B":
             for mode in profile["modes"]:
                 assert "I need the file." not in outputs[mode, "tools"]
