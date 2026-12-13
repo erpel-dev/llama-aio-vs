@@ -111,6 +111,26 @@ describe("discoverLoopbackLlamaServers", () => {
     assert.equal(strataListenerRole("/usr/local/bin/seppia serve m"), undefined, "not Strata");
   });
 
+  it("recognises Radiance and Seppia from Windows tasklist CSV on custom ports", () => {
+    const found = discoverLoopbackLlamaServers({
+      sockets: parseNetstatListeners([
+        "TCP    127.0.0.1:19000    0.0.0.0:0    LISTENING    42",
+        "TCP    127.0.0.1:19001    0.0.0.0:0    LISTENING    43",
+      ].join("\n")),
+      commandLine: pid => pid === 42
+        ? '"Radiance.exe","42","Console","1","12,000 K"\r\n'
+        : '"seppia.exe","43","Console","1","13,000 K"\r\n',
+    });
+    assert.deepEqual(found.map(s => [s.port, s.name]), [[19000, "Radiance"], [19001, "Seppia"]]);
+  });
+
+  it("matches the executable even when arguments mention another server", () => {
+    assert.equal(localListenerName("python -m http.server --directory /home/me/radiance"), undefined);
+    assert.equal(localListenerName("node app.js --name seppia"), undefined);
+    assert.equal(localListenerName("/opt/radiance --model llama-server.gguf"), "Radiance");
+    assert.equal(localListenerName('"C:\\Program Files\\Seppia\\seppia.exe" serve model'), "Seppia");
+  });
+
   it("discovers the new default port and custom ports without a --port argument", () => {
     for (const port of [8095, 18095]) {
       const sockets = parseSsListeners(

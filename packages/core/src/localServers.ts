@@ -64,6 +64,13 @@ export function localListenerName(commandLine: string | undefined): DiscoveredLl
   if (!cmd) {
     return undefined;
   }
+  // Windows tasklist /FO CSV starts with the quoted image name. On Unix we
+  // get the command line. Match only the first field so aliases, config files
+  // and directory arguments cannot override the executable.
+  const first = /^\s*(?:"([^"]+)"|(\S+))/.exec(cmd);
+  const image = (first?.[1] ?? first?.[2] ?? "").split(/[/\\]/).pop()?.replace(/\.exe$/, "");
+  if (image === "radiance") return "Radiance";
+  if (image === "seppia") return "Seppia";
   if (cmd.includes("llama-server")) {
     return "llama-server";
   }
@@ -78,14 +85,6 @@ export function localListenerName(commandLine: string | undefined): DiscoveredLl
   // The Cargo binary is `rustingstrata`. Checked before Strata, whose own pattern needs "strata" as a whole word.
   if (/(^|[^\w-])rustingstrata(\.exe)?([^\w-]|$)/.test(cmd)) {
     return "RustingStrata";
-  }
-  // Radiance (core/CMakeLists.txt) and Seppia (CMakeLists.txt) are single binaries with one HTTP
-  // listener. Only the executable itself counts: a folder or a Python fork such as vllm-radiance does not.
-  if (/(^|[/\\\s])radiance(\.exe)?(\s|$)/.test(cmd)) {
-    return "Radiance";
-  }
-  if (/(^|[/\\\s])seppia(\.exe)?(\s|$)/.test(cmd)) {
-    return "Seppia";
   }
   const role = strataListenerRole(commandLine);
   return role === "internal" ? undefined : role ? "Strata" : undefined;
