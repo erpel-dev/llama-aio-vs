@@ -23,7 +23,8 @@ export interface DiscoveredLlamaServer {
   /** Sidebar wording. Only llama-server may be adopted or stopped; the others are separate apps. */
   name: "llama-server" | "llamafile" | "Strata" | "BigMoeOnEdge" | "Project Maya" | "RustingStrata"
     | "Ollama" | "LM Studio" | "vLLM" | "SGLang" | "TabbyAPI" | "KoboldCpp"
-    | "Radiance" | "Basalt" | "Seppia" | "OpenAI-compatible server";
+    | "Radiance" | "Basalt" | "Seppia" | "QEngine" | "llama-swap" | "Lemonade" | "Jan" | "GPT4All" | "LocalAI"
+    | "OpenAI-compatible server";
 }
 
 /**
@@ -63,6 +64,11 @@ export function localListenerName(commandLine: string | undefined): DiscoveredLl
   const cmd = (commandLine || "").toLowerCase();
   if (!cmd) {
     return undefined;
+  }
+  // Before llama-server: llama-swap's own arguments often name llama-server (a config path, a macro),
+  // and it is a proxy in front of the servers it starts, not one this extension may adopt.
+  if (/(^|[/\\\s])llama-swap(\.exe)?(\s|$)/.test(cmd)) {
+    return "llama-swap";
   }
   if (cmd.includes("llama-server")) {
     return "llama-server";
@@ -289,6 +295,79 @@ export async function probeLocalSeppiaServer(url: string, read = readModelList):
     return true;
   }
   return modelsOwnedBy(url, "seppia", read);
+}
+
+/**
+ * QEngine (bpx03/QEngine server/app.py and dsv4_app.py): model cards are owned_by "qengine". It has no
+ * API key. Its Windows installer serves it through llama-swap on 9292 instead, found as llama-swap.
+ */
+export const QENGINE_DEFAULT_PORTS = [8080] as const;
+export const probeLocalQEngineServer = (url: string, read = readModelList) => modelsOwnedBy(url, "qengine", read);
+
+/**
+ * llama-swap (llama-swap.go: default listen ":8080"): model cards are owned_by "llama-swap"
+ * (internal/server/api.go). With API keys on, /v1/models answers 401 with a challenge naming the
+ * realm "llama-swap" (internal/server/auth.go). QEngine's Windows installer runs it on 9292.
+ */
+export const LLAMA_SWAP_DEFAULT_PORTS = [8080, 9292] as const;
+export async function probeLocalLlamaSwapServer(url: string, read = readModelList): Promise<boolean> {
+  if (await modelsOwnedBy(url, "llama-swap", read)) return true;
+  // The shared model-list read drops headers; ask again only when it was refused.
+  if ((await read(url))?.status !== 401) return false;
+  try {
+    if (!isLoopbackHost(new URL(url).hostname)) return false;
+    const res = await serverRequest(`${url}/v1/models`, probeOptions());
+    await readBody(res, 16 * 1024);
+    return res.statusCode === 401 && /realm="llama-swap"/.test(String(res.headers["www-authenticate"] || ""));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Lemonade (src/cpp/resources/defaults.json: port 13305). Model cards are owned_by "lemonade"
+ * (server/services/model_json.cpp). With nothing downloaded the list is empty, so /api/v1/health is
+ * checked too: status "ok", its version, and loaded-model fields only Lemonade reports
+ * (server/routes/lemonade/system/health.cpp). Both need the key when LEMONADE_API_KEY is set.
+ */
+export const LEMONADE_DEFAULT_PORTS = [13305] as const;
+export async function probeLocalLemonadeServer(url: string, read = readModelList): Promise<boolean> {
+  if (await modelsOwnedBy(url, "lemonade", read)) return true;
+  const res = await probeGet(url, "/api/v1/health");
+  const health = res?.status === 200 ? parseJson(res.body) : undefined;
+  return health?.status === "ok" && typeof health.version === "string" && Array.isArray(health.all_models_loaded)
+    && "pinned_helper_models" in health && typeof health.update_check_done === "boolean";
+}
+
+/**
+ * Jan (web-app/src/hooks/useLocalApiServer.ts: port 1337). Its proxy serves /openapi.json without a
+ * key or Host check (src-tauri/src/core/server/proxy.rs), titled "Jan API Server Endpoints"
+ * (src-tauri/static/openapi.json). Its model list mixes owners such as "llama.cpp" and "remote".
+ */
+export const JAN_DEFAULT_PORTS = [1337] as const;
+export async function probeLocalJanServer(url: string): Promise<boolean> {
+  const res = await probeGet(url, "/openapi.json");
+  const spec = res?.status === 200 ? parseJson(res.body) : undefined;
+  return typeof spec?.openapi === "string" && spec?.info?.title === "Jan API Server Endpoints";
+}
+
+/**
+ * GPT4All Chat's API server (gpt4all-chat/src/mysettings.cpp: networkPort 4891). Model cards are
+ * owned_by "humanity" (src/server.cpp). It has no API key.
+ */
+export const GPT4ALL_DEFAULT_PORTS = [4891] as const;
+export const probeLocalGpt4AllServer = (url: string, read = readModelList) => modelsOwnedBy(url, "humanity", read);
+
+/**
+ * LocalAI (core/cli/run.go: default address ":8080"). /.well-known/localai.json is public even with
+ * API keys (core/http/auth/public_routes.go) and lists its version and endpoints (core/http/routes/localai.go).
+ */
+export const LOCALAI_DEFAULT_PORTS = [8080] as const;
+export async function probeLocalLocalAiServer(url: string): Promise<boolean> {
+  const res = await probeGet(url, "/.well-known/localai.json");
+  const info = res?.status === 200 ? parseJson(res.body) : undefined;
+  return typeof info?.version === "string" && info?.endpoints?.models === "/v1/models"
+    && info.endpoints.chat_completions === "/v1/chat/completions";
 }
 
 /**
@@ -542,6 +621,12 @@ const OTHER_HTTP_PROBES: ReadonlyArray<{
   { name: "Basalt", ports: BASALT_DEFAULT_PORTS, probe: probeLocalBasaltServer },
   { name: "Radiance", ports: RADIANCE_DEFAULT_PORTS, probe: probeLocalRadianceServer },
   { name: "Seppia", ports: SEPPIA_DEFAULT_PORTS, probe: probeLocalSeppiaServer },
+  { name: "QEngine", ports: QENGINE_DEFAULT_PORTS, probe: probeLocalQEngineServer },
+  { name: "llama-swap", ports: LLAMA_SWAP_DEFAULT_PORTS, probe: probeLocalLlamaSwapServer },
+  { name: "LocalAI", ports: LOCALAI_DEFAULT_PORTS, probe: probeLocalLocalAiServer },
+  { name: "Lemonade", ports: LEMONADE_DEFAULT_PORTS, probe: probeLocalLemonadeServer },
+  { name: "Jan", ports: JAN_DEFAULT_PORTS, probe: probeLocalJanServer },
+  { name: "GPT4All", ports: GPT4ALL_DEFAULT_PORTS, probe: probeLocalGpt4AllServer },
   { name: "Ollama", ports: [11434], probe: probeLocalOllamaServer },
   { name: "LM Studio", ports: [1234], probe: probeLocalLmStudioServer },
   { name: "vLLM", ports: [8000], probe: probeLocalVllmServer },
