@@ -65,11 +65,14 @@ export function localListenerName(commandLine: string | undefined): DiscoveredLl
   if (!cmd) {
     return undefined;
   }
-  // Before llama-server: llama-swap's own arguments often name llama-server (a config path, a macro),
-  // and it is a proxy in front of the servers it starts, not one this extension may adopt.
-  if (/(^|[/\\\s])llama-swap(\.exe)?(\s|$)/.test(cmd)) {
-    return "llama-swap";
-  }
+  // Windows tasklist /FO CSV starts with the quoted image name. On Unix we
+  // get the command line. Match only the first field so aliases, config files
+  // and directory arguments cannot override the executable.
+  const first = /^\s*(?:"([^"]+)"|(\S+))/.exec(cmd);
+  const image = (first?.[1] ?? first?.[2] ?? "").split(/[/\\]/).pop()?.replace(/\.exe$/, "");
+  if (image === "radiance") return "Radiance";
+  if (image === "seppia") return "Seppia";
+  if (image === "llama-swap") return "llama-swap";
   if (cmd.includes("llama-server")) {
     return "llama-server";
   }
@@ -84,14 +87,6 @@ export function localListenerName(commandLine: string | undefined): DiscoveredLl
   // The Cargo binary is `rustingstrata`. Checked before Strata, whose own pattern needs "strata" as a whole word.
   if (/(^|[^\w-])rustingstrata(\.exe)?([^\w-]|$)/.test(cmd)) {
     return "RustingStrata";
-  }
-  // Radiance (core/CMakeLists.txt) and Seppia (CMakeLists.txt) are single binaries with one HTTP
-  // listener. Only the executable itself counts: a folder or a Python fork such as vllm-radiance does not.
-  if (/(^|[/\\\s])radiance(\.exe)?(\s|$)/.test(cmd)) {
-    return "Radiance";
-  }
-  if (/(^|[/\\\s])seppia(\.exe)?(\s|$)/.test(cmd)) {
-    return "Seppia";
   }
   const role = strataListenerRole(commandLine);
   return role === "internal" ? undefined : role ? "Strata" : undefined;
@@ -177,11 +172,19 @@ const PROBE = { apiKey: "", timeoutMs: 750 } as const;
 const probeOptions = () => ({ ...PROBE, signal: AbortSignal.timeout(750) });
 
 /** GET `path` on a loopback URL without any key. Undefined for another host or no answer. */
-async function probeGet(url: string, path: string): Promise<{ status: number; body: string } | undefined> {
+async function probeGet(url: string, path: string): Promise<{
+  status: number;
+  body: string;
+  challenge?: string;
+} | undefined> {
   try {
     if (!isLoopbackHost(new URL(url).hostname)) return undefined;
     const res = await serverRequest(`${url}${path}`, probeOptions());
-    return { status: res.statusCode || 0, body: await readBody(res, 256 * 1024) };
+    return {
+      status: res.statusCode || 0,
+      body: await readBody(res, 256 * 1024),
+      challenge: res.headers["www-authenticate"],
+    };
   } catch {
     return undefined;
   }
@@ -219,10 +222,21 @@ export async function probeLocalLmStudioServer(url: string): Promise<boolean> {
 type ReadModelList = (url: string) => ReturnType<typeof probeGet>;
 const readModelList: ReadModelList = url => probeGet(url, "/v1/models");
 
+function catalogMatches(body: string, owner: string): boolean {
+  const models = parseJson(body)?.data;
+  if (!Array.isArray(models)) return false;
+  // llama-swap preserves discovered peers' owned_by fields. Identify the
+  // proxy before any one peer can claim the port (including peer-only lists).
+  const isSwap = models.some(m => {
+    const meta = m?.meta?.llamaswap;
+    return m?.owned_by === "llama-swap" || (meta?.type === "peer" && typeof meta.peerID === "string");
+  });
+  return isSwap ? owner === "llama-swap" : models.some(m => m?.owned_by === owner);
+}
+
 async function modelsOwnedBy(url: string, owner: string, read: ReadModelList): Promise<boolean> {
   const res = await read(url);
-  const list = res?.status === 200 ? parseJson(res.body) : undefined;
-  return Array.isArray(list?.data) && list.data.some((m: any) => m?.owned_by === owner);
+  return res?.status === 200 && catalogMatches(res.body, owner);
 }
 
 /** vLLM (entrypoints/serve/engine/protocol.py): model cards are owned_by "vllm". */
@@ -253,8 +267,7 @@ export const RADIANCE_DEFAULT_PORTS = [8000] as const;
 export async function probeLocalRadianceServer(url: string, read = readModelList): Promise<boolean> {
   const res = await read(url);
   if (res?.status === 200) {
-    const list = parseJson(res.body);
-    return Array.isArray(list?.data) && list.data.some((m: any) => m?.owned_by === "radiance");
+    return catalogMatches(res.body, "radiance");
   }
   if (res?.status !== 401) return false;
   const health = await probeGet(url, "/health");
@@ -311,17 +324,9 @@ export const probeLocalQEngineServer = (url: string, read = readModelList) => mo
  */
 export const LLAMA_SWAP_DEFAULT_PORTS = [8080, 9292] as const;
 export async function probeLocalLlamaSwapServer(url: string, read = readModelList): Promise<boolean> {
-  if (await modelsOwnedBy(url, "llama-swap", read)) return true;
-  // The shared model-list read drops headers; ask again only when it was refused.
-  if ((await read(url))?.status !== 401) return false;
-  try {
-    if (!isLoopbackHost(new URL(url).hostname)) return false;
-    const res = await serverRequest(`${url}/v1/models`, probeOptions());
-    await readBody(res, 16 * 1024);
-    return res.statusCode === 401 && /realm="llama-swap"/.test(String(res.headers["www-authenticate"] || ""));
-  } catch {
-    return false;
-  }
+  const res = await read(url);
+  if (res?.status === 401) return /\brealm="llama-swap"/.test(res.challenge ?? "");
+  return res?.status === 200 && catalogMatches(res.body, "llama-swap");
 }
 
 /**
@@ -510,10 +515,10 @@ export function parseNetstatListeners(text: string): ListeningSocket[] {
   return out;
 }
 
-function preferIpv4(current: DiscoveredLlamaServer, next: DiscoveredLlamaServer): DiscoveredLlamaServer {
-  const currentV4 = current.url.startsWith("http://127.");
-  const nextV4 = next.url.startsWith("http://127.");
-  return !currentV4 && nextV4 ? next : current;
+/** Keep the detected protocol when a dual-stack process also has an IPv4 socket. */
+function preferIpv4(current: DiscoveredLlamaServer, url: string): DiscoveredLlamaServer {
+  if (current.url.includes("://127.") || !url.startsWith("http://127.")) return current;
+  return { ...current, url: current.url.startsWith("https:") ? url.replace(/^http:/, "https:") : url };
 }
 
 /**
@@ -556,7 +561,7 @@ export function discoverLoopbackLlamaServers(opts: {
     const key = `${sock.pid}:${sock.port}`;
     const prev = byProcess.get(key);
     if (prev) {
-      byProcess.set(key, preferIpv4(prev, { ...prev, url }));
+      byProcess.set(key, preferIpv4(prev, url));
       continue;
     }
     const commandLine = opts.commandLine(sock.pid);
@@ -564,7 +569,9 @@ export function discoverLoopbackLlamaServers(opts: {
     if (!name) {
       continue;
     }
-    const server = { url, port: sock.port, pid: sock.pid, name };
+    // llama-swap accepts both -flag value and --flag=value, on any port.
+    const tls = name === "llama-swap" && /\s--?tls-(cert|key)-file(?:=|\s)/.test(commandLine ?? "");
+    const server = { url: tls ? url.replace(/^http:/, "https:") : url, port: sock.port, pid: sock.pid, name };
     if (name === "Strata") {
       strata.push({ server, role: strataListenerRole(commandLine) ?? "engine" });
       continue;
@@ -591,6 +598,18 @@ function* listListeningSockets(): ExecSteps<ListeningSocket[] | undefined> {
   return res.ok ? parseSsListeners(res.stdout) : undefined;
 }
 
+/** tasklist omits arguments. Ask for the TLS flags only for a known llama-swap PID. */
+function* listenerCommandLine(pid: number, summary: string | undefined): ExecSteps<string | undefined> {
+  if (process.platform !== "win32" || localListenerName(summary) !== "llama-swap") return summary;
+  const res = yield {
+    command: "powershell.exe",
+    args: ["-NoProfile", "-NonInteractive", "-Command",
+      `(Get-CimInstance Win32_Process -Filter "ProcessId=${pid}").CommandLine`],
+    timeoutMs: 3000,
+  };
+  return res.ok && res.stdout.trim() ? res.stdout.trim() : summary;
+}
+
 /**
  * llama-server processes on this machine that accept a loopback connection.
  * `skipPids` is the server this extension already owns, so it is not offered twice.
@@ -599,7 +618,7 @@ function* listListeningSockets(): ExecSteps<ListeningSocket[] | undefined> {
 export function discoverLoopbackLlamaServersOnThisMachine(skipPids: readonly number[] = []): DiscoveredLlamaServer[] {
   return discoverLoopbackLlamaServers({
     sockets: runStepsSync(listListeningSockets()),
-    commandLine: processCommandLine,
+    commandLine: pid => runStepsSync(listenerCommandLine(pid, processCommandLine(pid))),
     skipPids,
   });
 }
@@ -675,7 +694,8 @@ export async function discoverLoopbackLlamaServersOnThisMachineAsync(
   const commandLines = new Map<number, string | undefined>();
   for (const pid of new Set((sockets || []).map((sock) => sock.pid))) {
     if (!skipPids.includes(pid)) {
-      commandLines.set(pid, await processCommandLineAsync(pid));
+      const summary = await processCommandLineAsync(pid);
+      commandLines.set(pid, await runStepsAsync(listenerCommandLine(pid, summary)));
     }
   }
   const found = discoverLoopbackLlamaServers({
