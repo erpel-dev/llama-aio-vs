@@ -23,7 +23,8 @@ export interface DiscoveredLlamaServer {
   /** Sidebar wording. Only llama-server may be adopted or stopped; the others are separate apps. */
   name: "llama-server" | "llamafile" | "Strata" | "BigMoeOnEdge" | "Project Maya" | "RustingStrata"
     | "Ollama" | "LM Studio" | "vLLM" | "SGLang" | "TabbyAPI" | "KoboldCpp"
-    | "Radiance" | "Basalt" | "Seppia" | "OpenAI-compatible server";
+    | "Radiance" | "Basalt" | "Seppia" | "QEngine" | "llama-swap" | "Lemonade" | "Jan" | "GPT4All" | "LocalAI"
+    | "OpenAI-compatible server";
 }
 
 /**
@@ -71,6 +72,7 @@ export function localListenerName(commandLine: string | undefined): DiscoveredLl
   const image = (first?.[1] ?? first?.[2] ?? "").split(/[/\\]/).pop()?.replace(/\.exe$/, "");
   if (image === "radiance") return "Radiance";
   if (image === "seppia") return "Seppia";
+  if (image === "llama-swap") return "llama-swap";
   if (cmd.includes("llama-server")) {
     return "llama-server";
   }
@@ -170,11 +172,19 @@ const PROBE = { apiKey: "", timeoutMs: 750 } as const;
 const probeOptions = () => ({ ...PROBE, signal: AbortSignal.timeout(750) });
 
 /** GET `path` on a loopback URL without any key. Undefined for another host or no answer. */
-async function probeGet(url: string, path: string): Promise<{ status: number; body: string } | undefined> {
+async function probeGet(url: string, path: string): Promise<{
+  status: number;
+  body: string;
+  challenge?: string;
+} | undefined> {
   try {
     if (!isLoopbackHost(new URL(url).hostname)) return undefined;
     const res = await serverRequest(`${url}${path}`, probeOptions());
-    return { status: res.statusCode || 0, body: await readBody(res, 256 * 1024) };
+    return {
+      status: res.statusCode || 0,
+      body: await readBody(res, 256 * 1024),
+      challenge: res.headers["www-authenticate"],
+    };
   } catch {
     return undefined;
   }
@@ -212,10 +222,21 @@ export async function probeLocalLmStudioServer(url: string): Promise<boolean> {
 type ReadModelList = (url: string) => ReturnType<typeof probeGet>;
 const readModelList: ReadModelList = url => probeGet(url, "/v1/models");
 
+function catalogMatches(body: string, owner: string): boolean {
+  const models = parseJson(body)?.data;
+  if (!Array.isArray(models)) return false;
+  // llama-swap preserves discovered peers' owned_by fields. Identify the
+  // proxy before any one peer can claim the port (including peer-only lists).
+  const isSwap = models.some(m => {
+    const meta = m?.meta?.llamaswap;
+    return m?.owned_by === "llama-swap" || (meta?.type === "peer" && typeof meta.peerID === "string");
+  });
+  return isSwap ? owner === "llama-swap" : models.some(m => m?.owned_by === owner);
+}
+
 async function modelsOwnedBy(url: string, owner: string, read: ReadModelList): Promise<boolean> {
   const res = await read(url);
-  const list = res?.status === 200 ? parseJson(res.body) : undefined;
-  return Array.isArray(list?.data) && list.data.some((m: any) => m?.owned_by === owner);
+  return res?.status === 200 && catalogMatches(res.body, owner);
 }
 
 /** vLLM (entrypoints/serve/engine/protocol.py): model cards are owned_by "vllm". */
@@ -246,8 +267,7 @@ export const RADIANCE_DEFAULT_PORTS = [8000] as const;
 export async function probeLocalRadianceServer(url: string, read = readModelList): Promise<boolean> {
   const res = await read(url);
   if (res?.status === 200) {
-    const list = parseJson(res.body);
-    return Array.isArray(list?.data) && list.data.some((m: any) => m?.owned_by === "radiance");
+    return catalogMatches(res.body, "radiance");
   }
   if (res?.status !== 401) return false;
   const health = await probeGet(url, "/health");
@@ -288,6 +308,71 @@ export async function probeLocalSeppiaServer(url: string, read = readModelList):
     return true;
   }
   return modelsOwnedBy(url, "seppia", read);
+}
+
+/**
+ * QEngine (bpx03/QEngine server/app.py and dsv4_app.py): model cards are owned_by "qengine". It has no
+ * API key. Its Windows installer serves it through llama-swap on 9292 instead, found as llama-swap.
+ */
+export const QENGINE_DEFAULT_PORTS = [8080] as const;
+export const probeLocalQEngineServer = (url: string, read = readModelList) => modelsOwnedBy(url, "qengine", read);
+
+/**
+ * llama-swap (llama-swap.go: default listen ":8080"): model cards are owned_by "llama-swap"
+ * (internal/server/api.go). With API keys on, /v1/models answers 401 with a challenge naming the
+ * realm "llama-swap" (internal/server/auth.go). QEngine's Windows installer runs it on 9292.
+ */
+export const LLAMA_SWAP_DEFAULT_PORTS = [8080, 9292] as const;
+export async function probeLocalLlamaSwapServer(url: string, read = readModelList): Promise<boolean> {
+  const res = await read(url);
+  if (res?.status === 401) return /\brealm="llama-swap"/.test(res.challenge ?? "");
+  return res?.status === 200 && catalogMatches(res.body, "llama-swap");
+}
+
+/**
+ * Lemonade (src/cpp/resources/defaults.json: port 13305). Model cards are owned_by "lemonade"
+ * (server/services/model_json.cpp). With nothing downloaded the list is empty, so /api/v1/health is
+ * checked too: status "ok", its version, and loaded-model fields only Lemonade reports
+ * (server/routes/lemonade/system/health.cpp). Both need the key when LEMONADE_API_KEY is set.
+ */
+export const LEMONADE_DEFAULT_PORTS = [13305] as const;
+export async function probeLocalLemonadeServer(url: string, read = readModelList): Promise<boolean> {
+  if (await modelsOwnedBy(url, "lemonade", read)) return true;
+  const res = await probeGet(url, "/api/v1/health");
+  const health = res?.status === 200 ? parseJson(res.body) : undefined;
+  return health?.status === "ok" && typeof health.version === "string" && Array.isArray(health.all_models_loaded)
+    && "pinned_helper_models" in health && typeof health.update_check_done === "boolean";
+}
+
+/**
+ * Jan (web-app/src/hooks/useLocalApiServer.ts: port 1337). Its proxy serves /openapi.json without a
+ * key or Host check (src-tauri/src/core/server/proxy.rs), titled "Jan API Server Endpoints"
+ * (src-tauri/static/openapi.json). Its model list mixes owners such as "llama.cpp" and "remote".
+ */
+export const JAN_DEFAULT_PORTS = [1337] as const;
+export async function probeLocalJanServer(url: string): Promise<boolean> {
+  const res = await probeGet(url, "/openapi.json");
+  const spec = res?.status === 200 ? parseJson(res.body) : undefined;
+  return typeof spec?.openapi === "string" && spec?.info?.title === "Jan API Server Endpoints";
+}
+
+/**
+ * GPT4All Chat's API server (gpt4all-chat/src/mysettings.cpp: networkPort 4891). Model cards are
+ * owned_by "humanity" (src/server.cpp). It has no API key.
+ */
+export const GPT4ALL_DEFAULT_PORTS = [4891] as const;
+export const probeLocalGpt4AllServer = (url: string, read = readModelList) => modelsOwnedBy(url, "humanity", read);
+
+/**
+ * LocalAI (core/cli/run.go: default address ":8080"). /.well-known/localai.json is public even with
+ * API keys (core/http/auth/public_routes.go) and lists its version and endpoints (core/http/routes/localai.go).
+ */
+export const LOCALAI_DEFAULT_PORTS = [8080] as const;
+export async function probeLocalLocalAiServer(url: string): Promise<boolean> {
+  const res = await probeGet(url, "/.well-known/localai.json");
+  const info = res?.status === 200 ? parseJson(res.body) : undefined;
+  return typeof info?.version === "string" && info?.endpoints?.models === "/v1/models"
+    && info.endpoints.chat_completions === "/v1/chat/completions";
 }
 
 /**
@@ -430,10 +515,10 @@ export function parseNetstatListeners(text: string): ListeningSocket[] {
   return out;
 }
 
-function preferIpv4(current: DiscoveredLlamaServer, next: DiscoveredLlamaServer): DiscoveredLlamaServer {
-  const currentV4 = current.url.startsWith("http://127.");
-  const nextV4 = next.url.startsWith("http://127.");
-  return !currentV4 && nextV4 ? next : current;
+/** Keep the detected protocol when a dual-stack process also has an IPv4 socket. */
+function preferIpv4(current: DiscoveredLlamaServer, url: string): DiscoveredLlamaServer {
+  if (current.url.includes("://127.") || !url.startsWith("http://127.")) return current;
+  return { ...current, url: current.url.startsWith("https:") ? url.replace(/^http:/, "https:") : url };
 }
 
 /**
@@ -476,7 +561,7 @@ export function discoverLoopbackLlamaServers(opts: {
     const key = `${sock.pid}:${sock.port}`;
     const prev = byProcess.get(key);
     if (prev) {
-      byProcess.set(key, preferIpv4(prev, { ...prev, url }));
+      byProcess.set(key, preferIpv4(prev, url));
       continue;
     }
     const commandLine = opts.commandLine(sock.pid);
@@ -484,7 +569,9 @@ export function discoverLoopbackLlamaServers(opts: {
     if (!name) {
       continue;
     }
-    const server = { url, port: sock.port, pid: sock.pid, name };
+    // llama-swap accepts both -flag value and --flag=value, on any port.
+    const tls = name === "llama-swap" && /\s--?tls-(cert|key)-file(?:=|\s)/.test(commandLine ?? "");
+    const server = { url: tls ? url.replace(/^http:/, "https:") : url, port: sock.port, pid: sock.pid, name };
     if (name === "Strata") {
       strata.push({ server, role: strataListenerRole(commandLine) ?? "engine" });
       continue;
@@ -511,6 +598,18 @@ function* listListeningSockets(): ExecSteps<ListeningSocket[] | undefined> {
   return res.ok ? parseSsListeners(res.stdout) : undefined;
 }
 
+/** tasklist omits arguments. Ask for the TLS flags only for a known llama-swap PID. */
+function* listenerCommandLine(pid: number, summary: string | undefined): ExecSteps<string | undefined> {
+  if (process.platform !== "win32" || localListenerName(summary) !== "llama-swap") return summary;
+  const res = yield {
+    command: "powershell.exe",
+    args: ["-NoProfile", "-NonInteractive", "-Command",
+      `(Get-CimInstance Win32_Process -Filter "ProcessId=${pid}").CommandLine`],
+    timeoutMs: 3000,
+  };
+  return res.ok && res.stdout.trim() ? res.stdout.trim() : summary;
+}
+
 /**
  * llama-server processes on this machine that accept a loopback connection.
  * `skipPids` is the server this extension already owns, so it is not offered twice.
@@ -519,7 +618,7 @@ function* listListeningSockets(): ExecSteps<ListeningSocket[] | undefined> {
 export function discoverLoopbackLlamaServersOnThisMachine(skipPids: readonly number[] = []): DiscoveredLlamaServer[] {
   return discoverLoopbackLlamaServers({
     sockets: runStepsSync(listListeningSockets()),
-    commandLine: processCommandLine,
+    commandLine: pid => runStepsSync(listenerCommandLine(pid, processCommandLine(pid))),
     skipPids,
   });
 }
@@ -541,6 +640,12 @@ const OTHER_HTTP_PROBES: ReadonlyArray<{
   { name: "Basalt", ports: BASALT_DEFAULT_PORTS, probe: probeLocalBasaltServer },
   { name: "Radiance", ports: RADIANCE_DEFAULT_PORTS, probe: probeLocalRadianceServer },
   { name: "Seppia", ports: SEPPIA_DEFAULT_PORTS, probe: probeLocalSeppiaServer },
+  { name: "QEngine", ports: QENGINE_DEFAULT_PORTS, probe: probeLocalQEngineServer },
+  { name: "llama-swap", ports: LLAMA_SWAP_DEFAULT_PORTS, probe: probeLocalLlamaSwapServer },
+  { name: "LocalAI", ports: LOCALAI_DEFAULT_PORTS, probe: probeLocalLocalAiServer },
+  { name: "Lemonade", ports: LEMONADE_DEFAULT_PORTS, probe: probeLocalLemonadeServer },
+  { name: "Jan", ports: JAN_DEFAULT_PORTS, probe: probeLocalJanServer },
+  { name: "GPT4All", ports: GPT4ALL_DEFAULT_PORTS, probe: probeLocalGpt4AllServer },
   { name: "Ollama", ports: [11434], probe: probeLocalOllamaServer },
   { name: "LM Studio", ports: [1234], probe: probeLocalLmStudioServer },
   { name: "vLLM", ports: [8000], probe: probeLocalVllmServer },
@@ -589,7 +694,8 @@ export async function discoverLoopbackLlamaServersOnThisMachineAsync(
   const commandLines = new Map<number, string | undefined>();
   for (const pid of new Set((sockets || []).map((sock) => sock.pid))) {
     if (!skipPids.includes(pid)) {
-      commandLines.set(pid, await processCommandLineAsync(pid));
+      const summary = await processCommandLineAsync(pid);
+      commandLines.set(pid, await runStepsAsync(listenerCommandLine(pid, summary)));
     }
   }
   const found = discoverLoopbackLlamaServers({

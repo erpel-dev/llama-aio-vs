@@ -10,7 +10,12 @@ import {
   parseSsListeners,
   probeLocalBasaltServer,
   probeLocalBigMoeOnEdgeServer,
+  probeLocalGpt4AllServer,
+  probeLocalJanServer,
   probeLocalKoboldCppServer,
+  probeLocalLemonadeServer,
+  probeLocalLlamaSwapServer,
+  probeLocalLocalAiServer,
   probeLocalLmStudioServer,
   probeLocalOllamaServer,
   probeLocalOpenAiCompatibleServer,
@@ -18,6 +23,7 @@ import {
   probeLocalTabbyApiServer,
   probeLocalVllmServer,
   probeLocalProjectMayaServer,
+  probeLocalQEngineServer,
   probeLocalRadianceServer,
   probeLocalRustingStrataServer,
   probeLocalSeppiaServer,
@@ -109,6 +115,12 @@ describe("discoverLoopbackLlamaServers", () => {
     assert.equal(localListenerName("C:\\Users\\me\\AppData\\Local\\seppia\\bin\\seppia.exe serve model.gguf"), "Seppia");
     assert.equal(localListenerName("/home/me/seppia/build/sm89/test_scheduler"), undefined, "a test binary in a seppia folder");
     assert.equal(strataListenerRole("/usr/local/bin/seppia serve m"), undefined, "not Strata");
+    assert.equal(localListenerName("/usr/local/bin/llama-swap --config /etc/llama-swap/config.yaml"), "llama-swap");
+    assert.equal(localListenerName("llama-swap --config llama-server-models.yaml --listen :8080"), "llama-swap",
+      "llama-swap naming llama-server in its arguments is still llama-swap");
+    assert.equal(localListenerName("C:\\Users\\me\\AppData\\Local\\QEngine\\llama-swap.exe -config c.yaml -listen 127.0.0.1:9292"), "llama-swap");
+    assert.equal(localListenerName("/opt/llama-swap/bin/llama-server -m x.gguf --port 5800"), "llama-server",
+      "a llama-server that llama-swap started from its own folder");
   });
 
   it("recognises Radiance and Seppia from Windows tasklist CSV on custom ports", () => {
@@ -129,6 +141,22 @@ describe("discoverLoopbackLlamaServers", () => {
     assert.equal(localListenerName("node app.js --name seppia"), undefined);
     assert.equal(localListenerName("/opt/radiance --model llama-server.gguf"), "Radiance");
     assert.equal(localListenerName('"C:\\Program Files\\Seppia\\seppia.exe" serve model'), "Seppia");
+  });
+
+  it("ignores aliases and directory arguments when recognising llama-swap", () => {
+    assert.equal(localListenerName('"llama-swap.exe","42","Console","1","12,000 K"\r\n'), "llama-swap");
+    assert.equal(localListenerName("llama-server -m m.gguf --alias llama-swap"), "llama-server");
+    assert.equal(localListenerName("python -m http.server --directory /tmp/llama-swap"), undefined);
+  });
+
+  it("uses the llama-swap TLS flags to select HTTPS on any port", () => {
+    const discover = (args: string, port: number) => discoverLoopbackLlamaServers({
+      sockets: [{ bind: "::1", port, pid: 7 }, { bind: "127.0.0.1", port, pid: 7 }],
+      commandLine: () => "llama-swap " + args,
+    })[0]?.url;
+    assert.equal(discover("-tls-cert-file cert.pem -tls-key-file key.pem", 8443), "https://127.0.0.1:8443");
+    assert.equal(discover("--tls-cert-file=c --tls-key-file=k -listen :9443", 9443), "https://127.0.0.1:9443");
+    assert.equal(discover("-listen :8443", 8443), "http://127.0.0.1:8443");
   });
 
   it("discovers the new default port and custom ports without a --port argument", () => {
@@ -485,6 +513,115 @@ describe("Radiance, Basalt and Seppia, identified by their own replies", () => {
       assert.deepEqual(found.filter((s) => s.port === port).map((s) => s.name), ["Basalt"]);
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+});
+
+describe("QEngine, llama-swap, LocalAI, Lemonade, Jan and GPT4All, identified by their own replies", () => {
+  const list = (owner: string, id = "m") => JSON.stringify({ object: "list", data: [{ id, object: "model", owned_by: owner }] });
+  const peer = (owner: string) => ({
+    id: "kitchen/qwen", object: "model", owned_by: owner, meta: { llamaswap: { type: "peer", peerID: "kitchen" } },
+  });
+  // LocalAI core/http/routes/localai.go (trimmed).
+  const localai = { version: "v3.12.0 (077f294)", endpoints: { models: "/v1/models", chat_completions: "/v1/chat/completions",
+    completions: "/v1/completions", embeddings: "/v1/embeddings" }, endpoint_groups: {}, capabilities: {} };
+  // Lemonade server/routes/lemonade/system/health.cpp.
+  const lemonade = { status: "ok", version: "2026.48.3", model_loaded: null, all_models_loaded: [], max_models: {},
+    pinned_models: [], pinned_helper_models: [], update_check_done: true };
+  // Jan src-tauri/static/openapi.json (trimmed).
+  const jan = { openapi: "3.0.0", info: { title: "Jan API Server Endpoints", version: "1.0" }, servers: [], paths: {} };
+  type Case = [string, (url: string) => Promise<boolean>, Record<string, [number, string]>, boolean];
+  const cases: Case[] = [
+    ["QEngine", probeLocalQEngineServer, { "/v1/models": [200, list("qengine", "Qwen3.8-27B")] }, true],
+    ["llama-server's list as QEngine", probeLocalQEngineServer, { "/v1/models": [200, list("llamacpp")] }, false],
+    ["llama-swap", probeLocalLlamaSwapServer, { "/v1/models": [200, list("llama-swap")] }, true],
+    ["another refusal as llama-swap", probeLocalLlamaSwapServer, { "/v1/models": [401, '{"error":"unauthorized"}'] }, false],
+    ["LocalAI", probeLocalLocalAiServer, { "/.well-known/localai.json": [200, JSON.stringify(localai)] }, true],
+    ["another discovery document as LocalAI", probeLocalLocalAiServer, {
+      "/.well-known/localai.json": [200, '{"version":"1","endpoints":{}}'] }, false],
+    ["Lemonade's model list", probeLocalLemonadeServer, { "/v1/models": [200, list("lemonade", "Qwen3-0.6B-GGUF")] }, true],
+    ["Lemonade with nothing downloaded", probeLocalLemonadeServer, {
+      "/v1/models": [200, '{"object":"list","data":[]}'], "/api/v1/health": [200, JSON.stringify(lemonade)] }, true],
+    ["another health reply as Lemonade", probeLocalLemonadeServer, { "/api/v1/health": [200, '{"status":"ok","version":"1"}'] }, false],
+    ["Jan", probeLocalJanServer, { "/openapi.json": [200, JSON.stringify(jan)] }, true],
+    ["another OpenAPI document as Jan", probeLocalJanServer, {
+      "/openapi.json": [200, '{"openapi":"3.1.0","info":{"title":"FastAPI","version":"0.1.0"}}'] }, false],
+    ["GPT4All", probeLocalGpt4AllServer, { "/v1/models": [200, list("humanity", "Llama 3 8B Instruct")] }, true],
+    // Port 8080 is shared by Strata, Project Maya, RustingStrata, Basalt, QEngine, llama-swap and LocalAI.
+    ["llama-swap's list as QEngine", probeLocalQEngineServer, { "/v1/models": [200, list("llama-swap")] }, false],
+    ["QEngine's list as llama-swap", probeLocalLlamaSwapServer, { "/v1/models": [200, list("qengine")] }, false],
+    ["QEngine's list as vLLM", probeLocalVllmServer, { "/v1/models": [200, list("qengine")] }, false],
+    ["QEngine's /health as RustingStrata", probeLocalRustingStrataServer, { "/health": [200, '{"status":"ok"}'] }, false],
+    ["QEngine's /health as Seppia", probeLocalSeppiaServer, { "/health": [200, '{"status":"ok"}'] }, false],
+    ["QEngine's /health as Basalt", probeLocalBasaltServer, { "/health": [200, '{"status":"ok","vision":"ok"}'] }, false],
+    ["LocalAI's discovery document as Basalt", probeLocalBasaltServer, { "/.well-known/localai.json": [200, JSON.stringify(localai)] }, false],
+    ["Jan's model list as GPT4All", probeLocalGpt4AllServer, { "/v1/models": [200, list("llama.cpp")] }, false],
+  ];
+  for (const [what, probe, replies, expected] of cases) {
+    it(`${expected ? "identifies" : "ignores"} ${what}`, () =>
+      withReplies(replies, async (url) => assert.equal(await probe(url), expected)));
+  }
+
+  it("recognises llama-swap peer catalogs even when peers retain another server's owner", async () => {
+    for (const data of [[peer("vllm")], [peer("qengine"), { id: "local", owned_by: "llama-swap" }]]) {
+      await withReplies({ "/v1/models": [200, JSON.stringify({ object: "list", data })] }, async (url) => {
+        assert.equal(await probeLocalLlamaSwapServer(url), true);
+        assert.equal(await probeLocalQEngineServer(url), false);
+        assert.equal(await probeLocalVllmServer(url), false);
+      });
+    }
+  });
+
+  it("identifies llama-swap with API keys on by its challenge", async () => {
+    const challenges = ['Basic realm="llama-swap"', 'Bearer realm="llama-swap"', 'Bearer realm="other"'];
+    for (const challenge of challenges) {
+      let requests = 0;
+      const server = createServer((req, res) => {
+        requests++;
+        assert.equal(req.headers.authorization, undefined);
+        res.writeHead(401, { "www-authenticate": challenge, "content-type": "text/plain" });
+        res.end("unauthorized: invalid or missing API key");
+      });
+      await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+      try {
+        const url = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+        assert.equal(await probeLocalLlamaSwapServer(url), challenge.includes("llama-swap"), challenge);
+        assert.equal(requests, 1);
+      } finally {
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+      }
+    }
+  });
+
+  it("does not probe non-loopback hosts", async () => {
+    for (const probe of [probeLocalQEngineServer, probeLocalLlamaSwapServer, probeLocalLocalAiServer, probeLocalLemonadeServer,
+      probeLocalJanServer, probeLocalGpt4AllServer]) {
+      assert.equal(await probe("http://192.0.2.1:8080"), false);
+    }
+  });
+
+  it("names each of them on an added port", async () => {
+    const { discoverLoopbackLlamaServersOnThisMachineAsync } = await import("../src/localServers");
+    const replies: Array<[string, Record<string, string>]> = [
+      ["QEngine", { "/v1/models": list("qengine"), "/health": '{"status":"ok"}' }],
+      ["llama-swap", { "/v1/models": list("llama-swap"), "/health": "OK" }],
+      ["llama-swap", { "/v1/models": JSON.stringify({ object: "list", data: [peer("qengine")] }) }],
+      ["LocalAI", { "/.well-known/localai.json": JSON.stringify(localai), "/v1/models": '{"object":"list","data":[{"id":"x","object":"model"}]}' }],
+      ["Lemonade", { "/v1/models": list("lemonade") }],
+      ["Jan", { "/openapi.json": JSON.stringify(jan), "/v1/models": list("llama.cpp") }],
+      ["GPT4All", { "/v1/models": list("humanity") }],
+    ];
+    const servers = replies.map(([, body]) => createServer((req, res) => { res.end(body[req.url || ""] ?? "{}"); }));
+    const ports: number[] = [];
+    for (const s of servers) {
+      await new Promise<void>((resolve) => s.listen(0, "127.0.0.1", resolve));
+      ports.push((s.address() as { port: number }).port);
+    }
+    try {
+      const found = await discoverLoopbackLlamaServersOnThisMachineAsync([], ports);
+      assert.deepEqual(ports.map((p) => found.find((s) => s.port === p)?.name), replies.map(([name]) => name));
+    } finally {
+      for (const s of servers) await new Promise<void>((resolve) => s.close(() => resolve()));
     }
   });
 });
