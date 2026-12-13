@@ -8,6 +8,7 @@ import {
   parseLsofListeners,
   parseNetstatListeners,
   parseSsListeners,
+  probeLocalBasaltServer,
   probeLocalBigMoeOnEdgeServer,
   probeLocalKoboldCppServer,
   probeLocalLmStudioServer,
@@ -17,7 +18,9 @@ import {
   probeLocalTabbyApiServer,
   probeLocalVllmServer,
   probeLocalProjectMayaServer,
+  probeLocalRadianceServer,
   probeLocalRustingStrataServer,
+  probeLocalSeppiaServer,
   probeLocalStrataServer,
   strataListenerRole,
 } from "../src/localServers";
@@ -97,6 +100,35 @@ describe("discoverLoopbackLlamaServers", () => {
     assert.equal(localListenerName("llamafile -m model.gguf --server"), "llamafile");
     assert.equal(localListenerName("/x/llamafile-tests"), undefined);
     assert.equal(strataListenerRole("/home/me/RustingStrata/target/release/rustingstrata"), undefined, "not Strata itself");
+    assert.equal(localListenerName("/opt/radiance/bin/radiance --model /models/q.rad --port 8000"), "Radiance");
+    assert.equal(localListenerName("radiance"), "Radiance");
+    assert.equal(localListenerName("C:\\Radiance\\radiance.exe --port 8000"), "Radiance");
+    assert.equal(localListenerName("python -m vllm-radiance.entrypoints.openai.api_server"), undefined, "the vLLM fork is not Radiance");
+    assert.equal(localListenerName("/home/me/radiance/build/rad-yaml --model q.rad"), undefined, "a tool in a radiance folder");
+    assert.equal(localListenerName("/usr/local/bin/seppia serve ./Qwen4-35B-A3B --port 8003"), "Seppia");
+    assert.equal(localListenerName("C:\\Users\\me\\AppData\\Local\\seppia\\bin\\seppia.exe serve model.gguf"), "Seppia");
+    assert.equal(localListenerName("/home/me/seppia/build/sm89/test_scheduler"), undefined, "a test binary in a seppia folder");
+    assert.equal(strataListenerRole("/usr/local/bin/seppia serve m"), undefined, "not Strata");
+  });
+
+  it("recognises Radiance and Seppia from Windows tasklist CSV on custom ports", () => {
+    const found = discoverLoopbackLlamaServers({
+      sockets: parseNetstatListeners([
+        "TCP    127.0.0.1:19000    0.0.0.0:0    LISTENING    42",
+        "TCP    127.0.0.1:19001    0.0.0.0:0    LISTENING    43",
+      ].join("\n")),
+      commandLine: pid => pid === 42
+        ? '"Radiance.exe","42","Console","1","12,000 K"\r\n'
+        : '"seppia.exe","43","Console","1","13,000 K"\r\n',
+    });
+    assert.deepEqual(found.map(s => [s.port, s.name]), [[19000, "Radiance"], [19001, "Seppia"]]);
+  });
+
+  it("matches the executable even when arguments mention another server", () => {
+    assert.equal(localListenerName("python -m http.server --directory /home/me/radiance"), undefined);
+    assert.equal(localListenerName("node app.js --name seppia"), undefined);
+    assert.equal(localListenerName("/opt/radiance --model llama-server.gguf"), "Radiance");
+    assert.equal(localListenerName('"C:\\Program Files\\Seppia\\seppia.exe" serve model'), "Seppia");
   });
 
   it("discovers the new default port and custom ports without a --port argument", () => {
@@ -381,6 +413,78 @@ describe("other common local servers, identified by their own replies", () => {
   it("does not probe non-loopback hosts", async () => {
     for (const probe of [probeLocalOllamaServer, probeLocalLmStudioServer, probeLocalVllmServer, probeLocalKoboldCppServer]) {
       assert.equal(await probe("http://192.0.2.1:11434"), false);
+    }
+  });
+});
+
+describe("Radiance, Basalt and Seppia, identified by their own replies", () => {
+  const list = (owner: string) => JSON.stringify({ object: "list", data: [{ id: "qwen3.8-27b", object: "model", owned_by: owner }] });
+  // Basalt serve/handler.py /health (v0.7.1).
+  const basalt = { status: "ok", max_context: 131072, model: "qwen3.8-27b", images: false, api_key: false, loaded: true,
+    loading: false, service: "basalt", percent: null, swap: null };
+  // Seppia src/serve/chat.cpp health_json.
+  const seppia = { status: "ok", model: "Qwen4-35B-A3B", waiting: 0, running: 1, max_queue: 8 };
+  // Radiance core/server/admin.cpp health_body.
+  const radiance = { status: "ok", model: "qwen3.8-27b", in_flight: 0, queue_cap: 64 };
+  const strataHealth = { status: "ok", max_context: 131072, model: "qwen3.8", service: "strata" };
+  type Case = [string, (url: string) => Promise<boolean>, Record<string, [number, string]>, boolean];
+  const cases: Case[] = [
+    ["Radiance", probeLocalRadianceServer, { "/v1/models": [200, list("radiance")] }, true],
+    ["Radiance with an API key", probeLocalRadianceServer, {
+      "/v1/models": [401, '{"error":{"type":"authentication_error","message":"invalid api key"}}'],
+      "/health": [200, JSON.stringify(radiance)] }, true],
+    ["a wedged Radiance with an API key", probeLocalRadianceServer, {
+      "/v1/models": [401, "{}"], "/health": [503, JSON.stringify({ ...radiance, status: "stuck", stuck_s: 75 })] }, true],
+    ["vLLM's list as Radiance", probeLocalRadianceServer, { "/v1/models": [200, list("vllm")] }, false],
+    ["another keyed server as Radiance", probeLocalRadianceServer, {
+      "/v1/models": [401, "{}"], "/health": [200, '{"status":"ok"}'] }, false],
+    ["Radiance's list as vLLM", probeLocalVllmServer, { "/v1/models": [200, list("radiance")] }, false],
+    ["Basalt", probeLocalBasaltServer, { "/health": [200, JSON.stringify(basalt)] }, true],
+    ["Basalt while starting", probeLocalBasaltServer, {
+      "/health": [503, JSON.stringify({ status: "starting", service: "basalt", api_key: true, startup: {} })] }, true],
+    ["Strata's /health as Basalt", probeLocalBasaltServer, { "/health": [200, JSON.stringify(strataHealth)] }, false],
+    ["Basalt's /health as Strata", probeLocalStrataServer, { "/health": [200, JSON.stringify(basalt)] }, false],
+    ["Basalt's /health as Project Maya", probeLocalProjectMayaServer, { "/health": [200, JSON.stringify(basalt)] }, false],
+    ["Basalt's /health as RustingStrata", probeLocalRustingStrataServer, { "/health": [200, JSON.stringify(basalt)] }, false],
+    ["Basalt's Kobold route as KoboldCpp", probeLocalKoboldCppServer, {
+      "/api/extra/version": [200, '{"result":"KoboldCpp","version":"1.122.1-basalt-raw"}'] }, false],
+    ["Seppia", probeLocalSeppiaServer, { "/health": [200, JSON.stringify(seppia)] }, true],
+    ["Seppia with an API key (/health stays open)", probeLocalSeppiaServer, {
+      "/health": [200, JSON.stringify(seppia)], "/v1/models": [401, "{}"] }, true],
+    ["Seppia's model list", probeLocalSeppiaServer, { "/v1/models": [200, list("seppia")] }, true],
+    ["llama-server's /health as Seppia", probeLocalSeppiaServer, { "/health": [200, '{"status":"ok"}'] }, false],
+    ["RustingStrata's /health as Seppia", probeLocalSeppiaServer, {
+      "/health": [200, '{"status":"ok","waiting":0,"slots":1}'] }, false],
+    ["Seppia's /health as RustingStrata", probeLocalRustingStrataServer, { "/health": [200, JSON.stringify(seppia)] }, false],
+  ];
+  for (const [what, probe, replies, expected] of cases) {
+    it(`${expected ? "identifies" : "ignores"} ${what}`, () =>
+      withReplies(replies, async (url) => assert.equal(await probe(url), expected)));
+  }
+
+  it("does not probe non-loopback hosts", async () => {
+    for (const probe of [probeLocalRadianceServer, probeLocalBasaltServer, probeLocalSeppiaServer]) {
+      assert.equal(await probe("http://192.0.2.1:8000"), false);
+    }
+  });
+
+  it("names Basalt, not KoboldCpp, on an added port", async () => {
+    const { discoverLoopbackLlamaServersOnThisMachineAsync } = await import("../src/localServers");
+    const server = createServer((req, res) => {
+      const body: Record<string, string> = {
+        "/health": JSON.stringify(basalt),
+        "/api/extra/version": '{"result":"KoboldCpp","version":"1.122.1-basalt-raw"}',
+        "/v1/models": list("basalt"),
+      };
+      res.end(body[req.url || ""] ?? "{}");
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = (server.address() as { port: number }).port;
+    try {
+      const found = await discoverLoopbackLlamaServersOnThisMachineAsync([], [port]);
+      assert.deepEqual(found.filter((s) => s.port === port).map((s) => s.name), ["Basalt"]);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   });
 });

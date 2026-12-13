@@ -22,7 +22,8 @@ export interface DiscoveredLlamaServer {
   pid?: number;
   /** Sidebar wording. Only llama-server may be adopted or stopped; the others are separate apps. */
   name: "llama-server" | "llamafile" | "Strata" | "BigMoeOnEdge" | "Project Maya" | "RustingStrata"
-    | "Ollama" | "LM Studio" | "vLLM" | "SGLang" | "TabbyAPI" | "KoboldCpp" | "OpenAI-compatible server";
+    | "Ollama" | "LM Studio" | "vLLM" | "SGLang" | "TabbyAPI" | "KoboldCpp"
+    | "Radiance" | "Basalt" | "Seppia" | "OpenAI-compatible server";
 }
 
 /**
@@ -63,6 +64,13 @@ export function localListenerName(commandLine: string | undefined): DiscoveredLl
   if (!cmd) {
     return undefined;
   }
+  // Windows tasklist /FO CSV starts with the quoted image name. On Unix we
+  // get the command line. Match only the first field so aliases, config files
+  // and directory arguments cannot override the executable.
+  const first = /^\s*(?:"([^"]+)"|(\S+))/.exec(cmd);
+  const image = (first?.[1] ?? first?.[2] ?? "").split(/[/\\]/).pop()?.replace(/\.exe$/, "");
+  if (image === "radiance") return "Radiance";
+  if (image === "seppia") return "Seppia";
   if (cmd.includes("llama-server")) {
     return "llama-server";
   }
@@ -217,10 +225,69 @@ export const probeLocalSglangServer = (url: string, read = readModelList) => mod
 /** TabbyAPI (endpoints/core/types/model.py): model cards are owned_by "tabbyAPI"; default port 5000. */
 export const probeLocalTabbyApiServer = (url: string, read = readModelList) => modelsOwnedBy(url, "tabbyAPI", read);
 
-/** KoboldCpp (koboldcpp.py): /api/extra/version answers result "KoboldCpp"; default port 5001. */
+/**
+ * KoboldCpp (koboldcpp.py): /api/extra/version answers result "KoboldCpp"; default port 5001.
+ * Basalt answers the same route for Kobold clients with a version ending in "-basalt-raw", so that is not KoboldCpp.
+ */
 export async function probeLocalKoboldCppServer(url: string): Promise<boolean> {
   const info = parseJson((await probeGet(url, "/api/extra/version"))?.body);
-  return info?.result === "KoboldCpp" && typeof info.version === "string";
+  return info?.result === "KoboldCpp" && typeof info.version === "string" && !/-basalt\b/i.test(info.version);
+}
+
+/** Radiance's listen port (core/rad_core.h, Config::port), shared with vLLM's default. */
+export const RADIANCE_DEFAULT_PORTS = [8000] as const;
+
+/**
+ * Radiance (core/server/oai.cpp and front.cpp): model cards are owned_by "radiance", in single-model
+ * and fleet mode alike. With --api-key on, /v1/models answers 401, but /health stays open
+ * (server/http.cpp) and a single-model server answers exactly status, model, in_flight and
+ * queue_cap, plus stuck_s when wedged (server/admin.cpp, health_body).
+ */
+export async function probeLocalRadianceServer(url: string, read = readModelList): Promise<boolean> {
+  const res = await read(url);
+  if (res?.status === 200) {
+    const list = parseJson(res.body);
+    return Array.isArray(list?.data) && list.data.some((m: any) => m?.owned_by === "radiance");
+  }
+  if (res?.status !== 401) return false;
+  const health = await probeGet(url, "/health");
+  const body = parseJson(health?.body);
+  if (!body || typeof body !== "object" || Array.isArray(body)) return false;
+  const keys = Object.keys(body).filter((k) => k !== "stuck_s").sort().join(",");
+  return (health?.status === 200 || health?.status === 503) && keys === "in_flight,model,queue_cap,status"
+    && typeof body.status === "string" && Number.isInteger(body.in_flight) && Number.isInteger(body.queue_cap);
+}
+
+/** Basalt's listen port (data/flags.toml, [server] port), shared with Strata's launcher and others on 8080. */
+export const BASALT_DEFAULT_PORTS = [8080] as const;
+
+/**
+ * Basalt (serve/handler.py): /health needs no key and names service "basalt", whether the model is
+ * loaded (200), still starting, or loading behind --health-loading 503.
+ */
+export async function probeLocalBasaltServer(url: string): Promise<boolean> {
+  const res = await probeGet(url, "/health");
+  const health = parseJson(res?.body);
+  return (res?.status === 200 || res?.status === 503) && health?.service === "basalt" && typeof health.status === "string";
+}
+
+/** Seppia's listen port (src/cli/args.h, ServeFlags::port). */
+export const SEPPIA_DEFAULT_PORTS = [8003] as const;
+
+/**
+ * Seppia (src/serve/chat.cpp): /health needs no key, even with --api-key (serve/auth.h guards only
+ * /v1/), and answers exactly status, model, waiting, running and max_queue. Its model cards are
+ * owned_by "seppia", which is checked when /health has other fields.
+ */
+export async function probeLocalSeppiaServer(url: string, read = readModelList): Promise<boolean> {
+  const res = await probeGet(url, "/health");
+  const health = parseJson(res?.body);
+  if (res?.status === 200 && health && typeof health === "object" && !Array.isArray(health)
+    && Object.keys(health).sort().join(",") === "max_queue,model,running,status,waiting"
+    && health.status === "ok" && Number.isInteger(health.waiting) && Number.isInteger(health.running)) {
+    return true;
+  }
+  return modelsOwnedBy(url, "seppia", read);
 }
 
 /**
@@ -470,6 +537,10 @@ const OTHER_HTTP_PROBES: ReadonlyArray<{
   { name: "BigMoeOnEdge", ports: BIGMOEONEDGE_DEFAULT_PORTS, probe: probeLocalBigMoeOnEdgeServer },
   { name: "Project Maya", ports: PROJECT_MAYA_DEFAULT_PORTS, probe: probeLocalProjectMayaServer },
   { name: "RustingStrata", ports: RUSTINGSTRATA_DEFAULT_PORTS, probe: probeLocalRustingStrataServer },
+  // Before KoboldCpp: Basalt also answers KoboldCpp's version route.
+  { name: "Basalt", ports: BASALT_DEFAULT_PORTS, probe: probeLocalBasaltServer },
+  { name: "Radiance", ports: RADIANCE_DEFAULT_PORTS, probe: probeLocalRadianceServer },
+  { name: "Seppia", ports: SEPPIA_DEFAULT_PORTS, probe: probeLocalSeppiaServer },
   { name: "Ollama", ports: [11434], probe: probeLocalOllamaServer },
   { name: "LM Studio", ports: [1234], probe: probeLocalLmStudioServer },
   { name: "vLLM", ports: [8000], probe: probeLocalVllmServer },
