@@ -106,6 +106,7 @@ presets are likewise scenario recipes, not an effort ladder.
 | EXAONE 4.5 33B | **Think**, No Think | 1/.95, presence 1.5 |
 | K-EXAONE 236B / 2.0 750B | **Think**, No Think | 1/.95 |
 | Ling 3.0-flash / 3.1-flash | **Think**, No Think | 3.0: .6/.95/20; 3.1: 1/.95/20 |
+| Ling 3.0-tiny | **Think**, No Think | 1/.95/20 in both modes |
 | dots.llm1.inst | **No Think** only | .7/.8 |
 | AFM-4.5B | **No Think** only | .5/.95/50, repeat penalty 1.1 |
 | Trinity Mini | **No Think** only | .15/.75/50, min-p .06 |
@@ -114,8 +115,10 @@ presets are likewise scenario recipes, not an effort ladder.
 | Laguna XS.2 / XS 2.1 / S 2.1 / M.1 | **Think**, No Think | 1/1; the 2.1 models add top-k 20. The template defaults thinking off, so Think sets it explicitly |
 | ERNIE 4.5 21B-A3B Thinking | **Think** only | .6/.95 |
 | ERNIE 4.5 PT (0.3B / 21B-A3B / 300B-A47B) | **No Think** only | .8/.8 |
+| ERNIE-5.5-Flash-Preview | **High**, Medium, Low, No Think | 1/.95 from the generation config; `reasoning_effort` with `enable_thinking`, which turns thinking off when false |
 | Hy3 | High, Low, **No Think** | .9/1; `reasoning_effort` (template default `no_think`) |
 | Hy4 | **Think (High)**, No Think | .9/1; same controls as Hy4-flash |
+| Hy-Memory 30B-A3B | High, Low, **No Think** | Switches `reasoning_effort` only (template default `no_think`) and keeps your Sampling settings: the card and repo publish no sampler |
 | LFM2.5 8B-A1B | **Think** only | .2, top-k 80, repeat penalty 1.05 |
 | ZAYA1 8B | **General**, Coding, No Think | General/off 1/.95; Coding .6/.95 |
 | Seed-OSS 36B Instruct | **Think**, No Think | 1.1/.95; `thinking_budget` -1 (unlimited) or 0 |
@@ -308,6 +311,46 @@ such as `MiniCPM5-15B-A2.5B-job1616654-iter000164` (MiniCPM5) or `Huggingface`
 checkpoint so far. Hy4-flash's `no_think` and Qwen4's `off` are kept when a
 server advertises `reasoning_effort_levels`, which only lists standard levels.
 
+The publishing suffixes also cover other servers' packaging, all naming how
+the same weights are stored:
+
+- **Radiance `.rad` containers:** the `.rad` extension and the tags of its
+  `data/recipes` and published repos. These are IQR formats (`iq4r`, `iqr-v4`,
+  `iq4r-l-v4`), `exl3`, weight / activation widths (`w4a8`, `w4nl64`, `u4`),
+  int8 forms (`i8`, `i8a8`, `i8g`, `i8e`, `i8vision`), BF16 PLE tables,
+  quantisers (`rtn`, `gptq`), bundled drafters (`df2`, `dflash`, `dspark`),
+  `-radiance` and the recipe options `protected`, `native`, `yarnN`, `keepN`
+  and `hc8m`. A `v1`–`v4` version or an `s` / `m` / `l` size counts only after
+  another suffix, so `qwen4-35b-a3b-v2` stays a variant.
+- **Lemonade backends:** Lemonade names a model after the recipe that serves
+  it: `-NPU`, `-ONNX`, `-Loom`, `-HRX`, `-Strata`, `-vLLM`, `-DS4`, `-Gufo`,
+  `-Halogen` and `-TheNoise`.
+- **Bracketed quants:** a display name may bracket its quant, as in llama-swap's
+  `Qwen4 35B-A3B (Q4_K_M)`.
+
+A `.rad` container packs its drafter, so its `dflash`, `dspark` or `mtp` tag
+does not exclude it the way a standalone drafter GGUF is excluded.
+
+GLM-5.3 (Flash and full) and Spark X2.5 / X2.6 use the strict parser too, in
+Radiance's spellings as well (`glm53-flash`, `spark-x26-4b`). So
+`glm-5.3-flash-uncensored` and `spark-x26-4b-dpo` are unverified variants.
+Muse Glimmer still matches loosely, because its published GGUFs carry
+free-form suffixes such as `KQuant-17GB`. A Glimmer fine-tune is therefore not
+told apart from the checkpoint.
+
+On a remote connection, each specific identity (alias, `/props` model path,
+served checkpoint, name, id) is checked on its own. The served checkpoint is
+what a model card names besides llama-server's model path: vLLM's and
+Radiance's `root`, or Lemonade's `checkpoint`. The first one that matches gives
+the profile, unless another names a variant of that same checkpoint
+(`modelName: Qwen4-35B-A3B-Uncensored` beside `Qwen/Qwen4-35B-A3B`). Then
+none is trusted, as for a contradicting alias list. This applies in any order,
+so a llama-server `--alias` that extends the full checkpoint name with a word
+(`my-qwen4-35b-a3b-test`) also withholds the recipe from the official file.
+Short aliases such as `qwen4-35b` or `coder` identify nothing and do not.
+A name that is merely unrecognised, such as Strata's legacy
+`qwen3-coder-30b-iq1m`, vetoes nothing.
+
 Clef-Omni (`clef-omni`) is a decision model that scores typed options rather
 than generating chat text, and Kyutai Hibiki (`moshi`) is realtime speech
 translation. They get no chat profile; the launcher still checks their minimum
@@ -415,6 +458,7 @@ Additional author cards:
 - [Amazon Ergo, pinned](https://huggingface.co/Amazon-FMR/Ergo/blob/6c3135eb42c8ef2ae46eb693e1a503f57432ff26/README.md): recommended sampling 1/.99 and fixed reasoning effort.
 - [MiniCPM5 15B-A2.5B, pinned](https://huggingface.co/openbmb/MiniCPM5-15B-A2.5B/blob/7fb38b9e63b56bf2bf9558a961bccca65fc2d2b6/README.md): general-task thinking and non-thinking recipes.
 - [Raon-1 mini, pinned](https://huggingface.co/KRAFTON/Raon-1-mini/blob/0e4f53b9a81dd0fac2da1cf0967a8a960b9f7e25/README.md): sampling and reasoning-effort notes.
+- [ERNIE-5.5-Flash-Preview, pinned](https://huggingface.co/baidu/ERNIE-5.5-Flash-Preview/blob/32b76b6af10728554292bfc0f53e5dbb827109b4/README.md) and its [generation config](https://huggingface.co/baidu/ERNIE-5.5-Flash-Preview/blob/32b76b6af10728554292bfc0f53e5dbb827109b4/generation_config.json): sampling 1/.95; thinking on by default, `reasoning_effort` low / medium / high (default high), off with `enable_thinking: false`. The repository ships no chat template, so it is not in the template check; the modes were rendered against Radiance's `deploy/chat-templates/ernie55-chat-template.jinja`.
 - [Hy4-flash, pinned](https://huggingface.co/tencent/Hy4-flash/blob/1e3e4005da28b6ef7f53c1298b09c8e00bfc659e/README.md): `reasoning_effort` `high` / `no_think`, sampling .9/1.
 
 - [Qwen4 35B-A3B, pinned](https://huggingface.co/Qwen/Qwen4-35B-A3B/blob/849378c8db0d4537b7c6731738147378729d8920/generation_config.json): thinking sampler 1/.95/20. The non-thinking recipe and effort levels come from the [original ggml-org GGUF card](https://huggingface.co/ggml-org/Qwen4-35B-A3B-GGUF-old/blob/139730111990ae9f6dee8c4660d15a3b7a127c95/README.md); ggml-org later moved that upload to `-old` and republished split GGUFs under the original name. The check below renders the templates embedded in the pinned current ggml-org Q4_K, original ggml-org Q4_K_M and Unsloth UD-Q4_K_XL GGUFs.
@@ -446,7 +490,7 @@ such as `llama`, `gemma3`, `mistral3`, `seed_oss`, `hy_v3`, `olmo2`,
 stay generic unless a named checkpoint matches. On remote connections the
 eleven tags above count as bare architecture identities, like `qwen4exp`. Some
 also spell a checkpoint name (`minimax-m2`), so they are resolved only after
-every specific alias, path, name and id. An unverified specific identity
+every specific alias, path, served checkpoint, name and id. An unverified specific identity
 still blocks them.
 
 Each surveyed source with more than one mode lists the prompt markers its

@@ -53,6 +53,36 @@ draft-only models are not chat-profile candidates.
    generation recipe: temperature .7, top-p .8, top-k 20, repeat penalty 1.1,
    with no fictitious thinking modes.
 
+## Other local engines
+
+Checked December 14, 2026 against each engine's source. These model-card fields
+now feed profile matching; inline tests in `remoteServer.test.ts` and
+`modelProfiles.test.ts` cover them:
+
+| Engine | Field | Use |
+| --- | --- | --- |
+| vLLM, Radiance | `root` on each `/v1/models` card | Served checkpoint (vLLM's `--model`, Radiance's `.rad` path, one per fleet model) |
+| Lemonade | `checkpoint`, else `checkpoints.main` | Served checkpoint (`unsloth/Qwen3-8B-GGUF:Q4_1`) |
+| llama-swap | top-level `name`; `meta.llamaswap.aliases` | Model name; aliases (filled whether or not alias records are listed) |
+| llama-swap | `/props?model=<id>&autoload=false` | The loaded model's backend `model_path` |
+| GPT4All | `root` | Ignored: it repeats the display name `id` |
+
+The served checkpoint is kept in its own `modelCheckpoint` field, apart from
+`modelPath`. The sidebar treats `modelPath` as a file that may be loaded or
+deleted, and a remote repository id is neither. llama-swap's `/props` is asked
+only for a model whose status is `loaded`. Any `autoload` value other than
+`true` / `1` makes llama-swap answer 409 rather than start a model
+(`internal/server/props.go`). The request has a 2-second timeout, is skipped
+after an API-key refusal, and shows as `/props?model` in the sidebar's probe
+list. Its `model_path` also becomes the TUI's remote model label, which
+therefore shows the backend GGUF instead of the llama-swap alias.
+
+LocalAI (`id` only), Jan (llama-server's own ids) and GPT4All (display names
+such as `Llama 3.2 1B Instruct`) expose no checkpoint. Their names match when
+they spell a profiled checkpoint. QEngine's `dsv4_app` serves DeepSeek V4.1 Flash
+as `deepseek-v4.1-flash-qengine` (its `--served-name` default) whatever model
+folder it loads, so a fine-tune served under that default gets DeepSeek's profile.
+
 ## Limits and verification
 
 An opaque ID without identifying metadata cannot be recognized reliably.

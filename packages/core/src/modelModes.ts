@@ -643,6 +643,9 @@ const K_EXAONE_MODES = hybrid("K-EXAONE", { top_p: 0.95 });
 // inclusionAI Ling 3.x: 3.0-flash .6/.95/20; 3.1-flash 1.0/.95/20.
 const LING30_FLASH_MODES = hybrid("Ling-3.0-flash", { temperature: 0.6, top_p: 0.95, top_k: 20 });
 const LING31_FLASH_MODES = hybrid("Ling-3.1-flash", { top_p: 0.95, top_k: 20 });
+// Ling-3.0-tiny (7.9B-A1.3B): card and generation_config 1.0/.95/20 in both
+// modes; enable_thinking, on by default.
+const LING30_TINY_MODES = hybrid("Ling-3.0-tiny", { top_p: 0.95, top_k: 20 });
 const DOTS_LLM1_MODES = instructOnly("dots.llm1.inst", { temperature: 0.7, top_p: 0.8 });
 // Arcee: AFM .5/.95/50, repeat 1.1; Trinity Mini .15/.75/50, min-p .06;
 // Large Preview .8/.8 (generation_config); Large Thinking .45–.6
@@ -658,6 +661,14 @@ const LAGUNA_M1_MODES = hybrid("Laguna M.1", {});
 // Baidu ERNIE 4.5 generation_config.
 const ERNIE45_THINKING_MODES = thinkOnly("ERNIE-4.5 21B-A3B Thinking", { temperature: 0.6, top_p: 0.95 });
 const ERNIE45_PT_MODES = instructOnly("ERNIE-4.5 PT", { temperature: 0.8, top_p: 0.8 });
+// ERNIE-5.5-Flash-Preview: generation_config 1.0/.95. The card: thinking on by
+// default, reasoning_effort low | medium | high (default high), off with
+// enable_thinking: false. Radiance's template (deploy/chat-templates) honours
+// both and replays earlier turns' reasoning.
+const ERNIE55_FLASH_MODES = effortModes("ERNIE-5.5-Flash", ["high", "medium", "low"], "high",
+  sampling({ top_p: 0.95 }), { enable_thinking: true });
+ERNIE55_FLASH_MODES.preserveReasoning = true;
+ERNIE55_FLASH_MODES.modes["No Think"] = { ...sampling({ top_p: 0.95 }), chat_template_kwargs: { enable_thinking: false } };
 // Tencent Hy3: reasoning_effort no_think (template default) | low | high; .9/1.
 const HY3_MODES: ModelModeSet = {
   familyLabel: "Hy3", defaultMode: "No Think", preserveReasoning: true,
@@ -668,6 +679,18 @@ const HY3_MODES: ModelModeSet = {
   },
 };
 const HY4_MODES: ModelModeSet = { ...HY4_FLASH_MODES, familyLabel: "Hy4" };
+// Tencent Hy-Memory-30B-A3B, a memory-writer model: its template takes
+// reasoning_effort high | low | no_think (default no_think). The card and repo
+// publish no sampler (no generation_config), so sampling stays the user's.
+// Like Hy3's, the template replays earlier turns' reasoning_content.
+const HY_MEMORY_MODES: ModelModeSet = {
+  familyLabel: "Hy-Memory 30B-A3B", defaultMode: "No Think", samplingFree: true, preserveReasoning: true,
+  modes: {
+    "Think (High)": { chat_template_kwargs: { reasoning_effort: "high" } },
+    "Think (Low)": { chat_template_kwargs: { reasoning_effort: "low" } },
+    "No Think": { chat_template_kwargs: { reasoning_effort: "no_think" } },
+  },
+};
 const LFM25_8B_MODES = thinkOnly("LFM2.5 8B-A1B", { temperature: 0.2, top_k: 80, repetition_penalty: 1.05 });
 // Zyphra ZAYA1: general 1.0/.95; agent and code .6/.95 (top-k disabled).
 const ZAYA1_MODES: ModelModeSet = {
@@ -820,6 +843,7 @@ const NAMED_CHECKPOINTS: ReadonlyArray<NamedCheckpoint> = [
   { name: /k[-_ ]exaone[-_ ](?:236b[-_ ]a23b|2[._]0[-_ ]750b[-_ ]a37b)/, profile: K_EXAONE_MODES },
   { name: /ling[-_ ]3[._]0[-_ ]flash/, profile: LING30_FLASH_MODES },
   { name: /ling[-_ ]3[._]1[-_ ]flash/, profile: LING31_FLASH_MODES },
+  { name: /ling[-_ ]3[._]0[-_ ]tiny/, profile: LING30_TINY_MODES },
   { name: /dots[._]llm1[._]inst/, profile: DOTS_LLM1_MODES },
   { name: /afm[-_ ]4[._]5b/, profile: AFM45_MODES },
   { name: /trinity[-_ ]mini/, profile: TRINITY_MINI_MODES },
@@ -830,6 +854,16 @@ const NAMED_CHECKPOINTS: ReadonlyArray<NamedCheckpoint> = [
   { name: /laguna[-_ ]m[._]1/, profile: LAGUNA_M1_MODES },
   { name: /ernie[-_ ]4[._]5[-_ ]21b[-_ ]a3b[-_ ]thinking/, profile: ERNIE45_THINKING_MODES },
   { name: /ernie[-_ ]4[._]5[-_ ](?:0[._]3b|21b[-_ ]a3b|300b[-_ ]a47b)[-_ ]pt/, profile: ERNIE45_PT_MODES },
+  { name: /hy[-_ ]memory[-_ ]30b[-_ ]a3b/, profile: HY_MEMORY_MODES },
+  // Radiance spells the architecture `ernie55` (`ernie55-iqr-v4.rad`); it serves only the Flash Preview.
+  { name: /ernie(?:[-_ ]5[._]5[-_ ]flash|55(?:[-_ ]flash)?)(?:[-_ ]preview)?/, profile: ERNIE55_FLASH_MODES },
+  // GLM-5.3 and Spark X2.x: strict, so a fine-tune (`glm53-flash-uncensored.rad`)
+  // is a variant. Radiance spells them `glm53-flash` and `spark-x26-4b`. The
+  // Flash entry precedes the full model, whose name prefixes it.
+  { name: /glm(?:[-_ ]?5[._]3|53)[-_ ]flash/, profile: GLM53_MODES },
+  { name: /glm(?:[-_ ]?5[._]3|53)/, profile: GLM53_FULL_MODES },
+  { name: /spark[-_ ]?(?:x?2[._]6|x26)(?:[-_ ]\d+(?:[._]\d+)?b)?/, profile: SPARK26_MODES },
+  { name: /spark[-_ ]?(?:x?2[._]5|x25)(?:[-_ ]\d+(?:[._]\d+)?b)?/, profile: SPARK25_MODES },
   { name: /hy[-_ ]?3/, profile: HY3_MODES },
   { name: /hy[-_ ]?4/, profile: HY4_MODES },
   { name: /lfm2[._]5[-_ ]8b[-_ ]a1b/, profile: LFM25_8B_MODES },
@@ -877,6 +911,33 @@ function haystack(caps?: ModelCapabilities, modelId?: string): string {
  */
 const CHECKPOINT_SUFFIX_TOKEN =
   /^(?:gguf|old|ud|mtp|bf16|f16|f32|fp8|fp16|mxfp4|nvfp4|[it]?q[1-8](?:_(?:\d+|k|s|m|l|xl|xs|xxs|nl))*)$/;
+/**
+ * Radiance `.rad` container tokens, from its data/recipes names and published
+ * repos. Each names how the same weights are stored, never a retrained model:
+ * - `rad`, `radiance`: the container or its publisher tag.
+ * - IQR formats `iq2r`..`iq8r` and `iqr` (docs/IQR.md); EXL3 trellis `exl3`.
+ * - Weight / activation widths: `w4a8`, `w4a16`, `w8a8`, `w4a8g`, codebook
+ *   `w4nl64` / `w6nl`, `w5dn64`; asymmetric `u2`..`u8`; GGUF-imported `q4k`, `q4kxl`.
+ * - int8 forms: `i8`, `i8a8`, `i8a16`, `i8g` (grouped), `i8e` (experts), `i8vision`.
+ * - BF16: `bf16ple` (n-gram PLE table), `bf16dit`, `bf16x12`; `mxfp8`.
+ * - Quantisers: `rtn`, `gptq`, `awq`, `autoround`.
+ * - Bundled drafters: `df` / `df2` (DFlash2), `dflash`, `dspark`.
+ * - Recipe options: `protected` (high-energy experts left unquantised),
+ *   `native` (the release's own encoding), `yarnN` (YaRN context scale),
+ *   `keepN` (first N layers kept BF16), `hc8m` (hyper-connection mixing
+ *   matrices in E4M3).
+ */
+const RADIANCE_SUFFIX_TOKEN =
+  /^(?:rad|radiance|iq[1-8]?r|exl[23]|i8(?:a8|a16|g|e|vision)?|w[2-8](?:a(?:8|16))?(?:g|nl|dn)?\d*|u[2-8]|q[2-8]k?(?:xl|[sml])?|bf16(?:ple|dit|x\d+)?|mxfp8|rtn|gptq|awq|autoround|df\d?|dflash\d?|dspark\d?|protected|native|yarn\d+|keep\d+|hc8m)$/;
+/**
+ * Lemonade names a model after the backend recipe that serves the same
+ * checkpoint (src/cpp/resources/server_models.json): `-NPU` ryzenai-llm,
+ * `-ONNX` onnxruntime, `-Loom`, `-HRX` llamacpp-hrx, `-Strata`, `-vLLM`,
+ * `-DS4`, `-Gufo`, `-Halogen`, `-TheNoise`.
+ */
+const RUNTIME_SUFFIX_TOKEN = /^(?:npu|onnx|loom|hrx|strata|vllm|ds4|gufo|halogen|thenoise)$/;
+/** Only after another suffix token: IQR / EXL3 versions (`iq4r-l-v4`, `exl3-v3`) and IQR sizes. */
+const RADIANCE_TRAILING_TOKEN = /^(?:v[1-4]|[sml])$/;
 const SEPARATOR = /[-_ .:]/;
 
 /**
@@ -900,12 +961,16 @@ function checkpointIdentity(identity: string | undefined, name: RegExp): "base" 
   // Re-uploads can chain them (`publisher_Nanbeige_Nanbeige4.3-33B`).
   if (hit.index > 0 && !/^(?:[a-z0-9][a-z0-9.-]*_)+$/.test(text.slice(0, hit.index))) return "variant";
   const rest = text.slice(hit.index + hit[0].length)
-    .replace(/\.gguf$/, "")
+    .replace(/\.(?:gguf|rad)$/, "")
     .replace(/[-_]\d{5}-of-\d{5}$/, "")
     // A bundled MTP head: `Q4_K_M_MTP_Q8_0` → `Q4_K_M MTP Q8_0`.
     .replace(/_mtp(?:_|$)/g, " mtp ")
+    // Display names bracket the quant: llama-swap's `Qwen4 35B-A3B (Q4_K_M)`.
+    .replace(/[()[\]]/g, " ")
     .replace(/^_/, "");
-  return rest.split(/[-\s:.]+/).filter(Boolean).every(token => CHECKPOINT_SUFFIX_TOKEN.test(token)) ? "base" : "variant";
+  return rest.split(/[-\s:.]+/).filter(Boolean).every((token, i) => CHECKPOINT_SUFFIX_TOKEN.test(token)
+    || RADIANCE_SUFFIX_TOKEN.test(token) || RUNTIME_SUFFIX_TOKEN.test(token)
+    || (i > 0 && RADIANCE_TRAILING_TOKEN.test(token))) ? "base" : "variant";
 }
 
 /**
@@ -947,14 +1012,11 @@ function namedProfile(h: string): ModelModeSet | undefined {
   if (/\bsage[-_ ]a1[._]5(?:\b|_)/.test(h)) return SAGE15_MODES;
   if (/\bdeepseek[-_ ]v4[._]1[-_ ]flash[-_ ]1017(?:\b|_)/.test(h)) return DEEPSEEK41_1017_MODES;
   if (/\bdeepseek[-_ ]v4[._]1[-_ ]flash[-_ ]ist[-_ ]das[-_ ](?:1[._]75|2[._](?:00|25))bpw(?:\b|_)/.test(h)) return DEEPSEEK41_1017_MODES;
-  if (/\bdeepseek[-_ ]v4[._]1[-_ ]flash(?=$|[.\s]|[-_](?:gguf|(?:ud[-_ ])?(?:iq|q|fp|bf|mxfp|gsq)[\w.-]*)(?:$|[-_.\s]))/.test(h)) return DEEPSEEK41_MODES;
+  // QEngine's dsv4_app serves this checkpoint as `deepseek-v4.1-flash-qengine` (its --served-name default).
+  if (/\bdeepseek[-_ ]v4[._]1[-_ ]flash(?=$|[.\s]|[-_](?:gguf|qengine|(?:ud[-_ ])?(?:iq|q|fp|bf|mxfp|gsq)[\w.-]*)(?:$|[-_.\s]))/.test(h)) return DEEPSEEK41_MODES;
   if (/\bqwen3[._]8[-_ ]35b[-_ ]a3b[-_ ]distill(?:\b|_)/.test(h)) return QWEN38_DISTILL_MODES;
-  if (/\bspark[-_ ]?x?2[._]6(?=$|[-_.\s/\\])/.test(h)) return SPARK26_MODES;
-  if (/\bspark[-_ ]?x?2[._]5(?=$|[-_.\s/\\])/.test(h)) return SPARK25_MODES;
   if (/\bgpt[-_ ]oss(?:\b|_)/.test(h)) return GPT_OSS_MODES;
   if (/\binkling[- ]?2[- ]mini(?=$|[\s:]|\.gguf(?:$|\s)|-(?:gguf\b|(?:ud-)?(?:iq|q|fp|bf|mxfp|nvfp)\d))/.test(h)) return INKLING_2_MINI_MODES;
-  if (/\bglm[-_ ]?5[._]3[-_ ]flash(?:\b|_)/.test(h)) return GLM53_MODES;
-  if (/\bglm[-_ ]?5[._]3(?=$|[.\s]|[-_](?:gguf|(?:ud[-_ ])?(?:iq|q|fp|bf|mxfp)[\w.-]*)(?:$|[-_.\s]))/.test(h)) return GLM53_FULL_MODES;
   if (/\b(?:ternary[-_ ])?bonsai[-_ ]?2[-_ ]27b(?:\b|_)/.test(h)) return BONSAI2_MODES;
   if (/\bornith[-_ ]1[._]5[-_ ](?:9b|35b(?:[-_ ]a3b)?|122b)(?:\b|_)/.test(h)) return ORNITH15_MODES;
   if (/\bnemotron[-_ ]3[._]5[-_ ]bolt[-_ ]e4b(?:\b|_)/.test(h)) return NEMOTRON_BOLT_MODES;
@@ -1005,7 +1067,9 @@ export function isQwen4expFamily(hay: string): boolean {
     /qwen[-_ ]?3[._-]8[-_. ]flash/.test(h) ||
     /qwen-?3\.8[-_.]?flash/.test(h) ||
     /qwen38[-_.]?flash/.test(h) ||
-    /flash[-_]?next/.test(h)
+    /flash[-_]?next/.test(h) ||
+    // Radiance's published container: `qwen3.8-next-flash-iqr-v4.rad`.
+    /qwen[-_ ]?3[._-]?8[-_. ]next[-_. ]?flash/.test(h)
   );
 }
 
@@ -1018,10 +1082,10 @@ export function isQwen38Family(hay: string): boolean {
   return /qwen3\.8/.test(h) || /qwen-?3\.8/.test(h) || /\bqwen38\b/.test(h) || /qwen3_8/.test(h);
 }
 
-/** Muse Glimmer (`general.architecture = muse-glimmer`). */
+/** Muse Glimmer (`general.architecture = muse-glimmer`; Radiance's plugin and recipes say `museglimmer`). */
 export function isGlimmerFamily(hay: string): boolean {
   const h = hay.toLowerCase();
-  return /\bmuse-glimmer\b/.test(h) || /\bmuse_glimmer\b/.test(h) || /\bmuse glimmer\b/.test(h);
+  return /\bmuse[-_ ]?glimmer\b/.test(h);
 }
 
 /** Gemma 4 language GGUFs — not Gemma 2/3, not the gemma4-assistant MTP sidecar. */
@@ -1065,8 +1129,14 @@ export interface ProfileMatch {
    */
   nameSource?: "file" | "metadata";
   /** Remote only: which advertised identity matched (alias, path, name, id, aliases). */
-  identityField?: "alias" | "path" | "name" | "id" | "aliases";
+  identityField?: "alias" | "path" | "checkpoint" | "name" | "id" | "aliases";
   identity?: string;
+  /**
+   * For `via: "unverified"` from the strict checkpoint parser: the family of
+   * the checkpoint this name extends (`Qwen4-35B-A3B-Uncensored` → Qwen4 35B-A3B).
+   * Absent when the name is merely unrecognised (`qwen3-coder-30b-iq1m`).
+   */
+  variantOf?: string;
 }
 
 /**
@@ -1098,7 +1168,7 @@ export function explainModelModes(caps?: ModelCapabilities, modelId?: string): P
   // qwen4exp with Flash-Next, whose Medium mode the Qwen4 template rejects).
   for (const checkpoint of NAMED_CHECKPOINTS) {
     const match = classifyCheckpoint(caps, modelId, checkpoint);
-    if (match?.kind === "variant") return { via: "unverified" };
+    if (match?.kind === "variant") return { via: "unverified", variantOf: checkpoint.profile.familyLabel };
     if (match) return { profile: checkpoint.profile, via: "name", nameSource: match.nameSource };
   }
   const named = namedProfile(h);
@@ -1129,7 +1199,22 @@ export function explainModelModes(caps?: ModelCapabilities, modelId?: string): P
   return { via: "generic" };
 }
 
-function profileVariantExcluded(h: string): boolean {
+/**
+ * A Radiance `.rad` container packs the model with its drafter
+ * (`qwen3.8-27b-iq8r-dflash.rad`, `ernie-5.5-flash-iq8r-dspark-radiance.rad`).
+ * Its drafter tags name what is bundled, not a standalone draft model, so they
+ * become `df` (DFlash2's container tag): no exclusion rule matches it, and it is
+ * itself a {@link RADIANCE_SUFFIX_TOKEN}, so the rewritten name would still
+ * classify as the checkpoint if it were ever fed to {@link checkpointIdentity}.
+ */
+function withoutBundledRadianceDrafters(h: string): string {
+  return h.split(/\s+/).map(word => word.endsWith(".rad")
+    ? word.replace(/(^|[-_.])(?:dflash|dspark|mtp)\d*(?=[-_.])/g, "$1df")
+    : word).join(" ");
+}
+
+function profileVariantExcluded(hay: string): boolean {
+  const h = withoutBundledRadianceDrafters(hay);
   // These published Swift packages contain the full model plus an MTP head,
   // not a standalone prediction sidecar. Keep all other draft exclusions.
   const withoutBundledSwiftMtp = h.replace(/\bswift-1\.5-qwen3\.8-27b-gsq-rco-(?:iq2[-_]xs|iq2[-_]s|iq3[-_]xxs|iq3[-_]s)-mtp\.gguf(?=$|\s)/g, "");
@@ -1176,22 +1261,23 @@ function bareArchitectureProfile(identity?: string): ModelModeSet | undefined {
  * they wait until every specific identity has been checked.
  */
 function isBareArchitectureIdentity(identity?: string): boolean {
-  return !!identity && (/^(?:qwen4-?exp|muse-glimmer|gemma4(?:-unified)?)$/.test(haystack(undefined, identity).trim())
+  return !!identity && (/^(?:qwen4-?exp|muse-?glimmer|gemma4(?:-unified)?)$/.test(haystack(undefined, identity).trim())
     || bareArchitectureProfile(identity) !== undefined);
 }
 
 /** Shared by remote chat and the sidebar; never consult local model settings. */
 export function resolveRemoteModelModes(
-  info: Pick<RemoteServerInfo, "modelAlias" | "modelPath" | "modelName" | "modelId" | "modelAliases"> | undefined
+  info: Pick<RemoteServerInfo, "modelAlias" | "modelPath" | "modelName" | "modelId" | "modelAliases" | "modelCheckpoint"> | undefined
 ): ModelModeSet | undefined {
   return explainRemoteModelModes(info).profile;
 }
 
 export function explainRemoteModelModes(
-  info: Pick<RemoteServerInfo, "modelAlias" | "modelPath" | "modelName" | "modelId" | "modelAliases"> | undefined
+  info: Pick<RemoteServerInfo, "modelAlias" | "modelPath" | "modelName" | "modelId" | "modelAliases" | "modelCheckpoint"> | undefined
 ): ProfileMatch {
   if (!info) return { via: "generic" };
-  const fields = [["alias", info.modelAlias], ["path", info.modelPath], ["name", info.modelName], ["id", info.modelId]] as const;
+  const fields = [["alias", info.modelAlias], ["path", info.modelPath], ["checkpoint", info.modelCheckpoint],
+    ["name", info.modelName], ["id", info.modelId]] as const;
   // Canonical Base/draft identities take precedence over generic chat aliases.
   const excluded = fields.find(([, identity]) => identity && profileVariantExcluded(haystack(undefined, identity)));
   if (excluded) return { via: "excluded", identityField: excluded[0], identity: excluded[1] };
@@ -1200,11 +1286,24 @@ export function explainRemoteModelModes(
   // A specific identity that names an unverified variant (e.g. a Qwen4
   // -Thinking path) blocks the bare-tag fallback instead of being ignored.
   let unverified: { identityField: ProfileMatch["identityField"]; identity: string } | undefined;
+  let specific: ProfileMatch | undefined;
+  const variants: Array<{ identityField: ProfileMatch["identityField"]; identity: string; variantOf: string }> = [];
   for (const [field, identity] of fields) {
     if (!identity || isBareArchitectureIdentity(identity)) continue;
     const match = explainModelModes(undefined, identity);
-    if (match.profile) return { ...match, identityField: field, identity };
-    if (match.via === "unverified") unverified ??= { identityField: field, identity };
+    if (match.profile) specific ??= { ...match, identityField: field, identity };
+    else if (match.via === "unverified") {
+      unverified ??= { identityField: field, identity };
+      if (match.variantOf) variants.push({ identityField: field, identity, variantOf: match.variantOf });
+    }
+  }
+  // Like a contradicting alias list: another identity naming a fine-tune of
+  // the matched checkpoint (`modelName: Qwen4-35B-A3B-Uncensored` beside the
+  // checkpoint `Qwen/Qwen4-35B-A3B`) vetoes its recipe, in whichever field.
+  // A merely unrecognised name (`qwen3-coder-30b-iq1m`) does not.
+  if (specific) {
+    const veto = variants.find(v => v.variantOf === specific!.profile!.familyLabel);
+    return veto ? { via: "unverified", identityField: veto.identityField, identity: veto.identity, variantOf: veto.variantOf } : specific;
   }
   const aliasList = info.modelAliases ?? [];
   const aliases = aliasList.filter(alias => !isBareArchitectureIdentity(alias))

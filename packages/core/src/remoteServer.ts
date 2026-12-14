@@ -25,7 +25,8 @@ export type RemoteState =
   | "unreachable";
 
 export interface RemoteProbeRow {
-  path: "/health" | "/api/health" | "/v1/models" | "/props" | "/slots" | "/metrics" | "/api/native";
+  /** `/props?model`: llama-swap's per-model /props, passed to the loaded model's backend. */
+  path: "/health" | "/api/health" | "/v1/models" | "/props" | "/props?model" | "/slots" | "/metrics" | "/api/native";
   /** true = answered OK, false = failed, null = skipped or endpoint off. */
   ok: boolean | null;
   status?: number;
@@ -93,6 +94,12 @@ export interface RemoteServerInfo {
   vllmPromptTokensTotal?: number;
   vllmMetricsAt?: number;
   modelPath?: string;
+  /**
+   * The checkpoint a model card names when there is no llama-server
+   * model_path: vLLM's / Radiance's `root`, Lemonade's `checkpoint`. Profile
+   * matching only: it is not a local file the sidebar may treat as loaded.
+   */
+  modelCheckpoint?: string;
   buildInfo?: string;
   vision?: boolean;
   audio?: boolean;
@@ -112,7 +119,15 @@ interface ModelsResponse {
     owned_by?: string;
     alias_of?: string;
     aliases?: unknown;
-    meta?: { size?: number; n_params?: number; n_ctx_train?: number; label?: string; aliases?: unknown; n_ctx?: number; context?: number; instanceId?: string };
+    meta?: { size?: number; n_params?: number; n_ctx_train?: number; label?: string; aliases?: unknown; n_ctx?: number; context?: number; instanceId?: string;
+      llamaswap?: { aliases?: unknown } };
+    /** vLLM / Radiance: the checkpoint or container the id serves. */
+    root?: unknown;
+    /** llama-swap's display name. */
+    name?: unknown;
+    /** Lemonade's Hugging Face checkpoint (`unsloth/Qwen3-8B-GGUF:Q4_1`). */
+    checkpoint?: unknown;
+    checkpoints?: { main?: unknown };
     /** vLLM's served context length. */
     max_model_len?: number;
     /** llama-server router: `{ value: "loaded" | "unloaded" | "loading" }`. */
@@ -144,18 +159,29 @@ export function pickServedModel<T extends { status?: unknown }>(data: readonly T
   return data.find((m) => state(m) === "loaded") ?? data.find((m) => state(m) === "loading") ?? data[0];
 }
 
-/** Shared parsing for the remote monitor and the chat provider's model probe. */
+/**
+ * Shared parsing for the remote monitor and the chat provider's model probe.
+ * Besides llama-server's fields, a model card can name what it serves:
+ * `root` (vLLM's checkpoint, Radiance's `.rad` path, one per fleet model),
+ * Lemonade's `checkpoint`, and llama-swap's `name` and `meta.llamaswap.aliases`.
+ * That checkpoint is `modelCheckpoint`, separate from llama-server's model_path.
+ */
 export function remoteModelIdentity(model: {
-  id?: unknown; alias_of?: unknown; aliases?: unknown;
-  meta?: { label?: unknown; aliases?: unknown };
-} | undefined): Pick<RemoteServerInfo, "modelId" | "modelAlias" | "modelAliases" | "modelName"> {
+  id?: unknown; alias_of?: unknown; aliases?: unknown; root?: unknown; name?: unknown;
+  checkpoint?: unknown; checkpoints?: { main?: unknown };
+  meta?: { label?: unknown; aliases?: unknown; llamaswap?: { aliases?: unknown } };
+} | undefined): Pick<RemoteServerInfo, "modelId" | "modelAlias" | "modelAliases" | "modelName" | "modelCheckpoint"> {
   const string = (value: unknown) => typeof value === "string" && value.trim() ? value.trim() : undefined;
-  const aliases = [...(Array.isArray(model?.aliases) ? model.aliases : []),
-    ...(Array.isArray(model?.meta?.aliases) ? model.meta.aliases : [])];
+  const list = (value: unknown) => Array.isArray(value) ? value : [];
+  const aliases = [...list(model?.aliases), ...list(model?.meta?.aliases), ...list(model?.meta?.llamaswap?.aliases)];
+  const modelId = typeof model?.id === "string" && model.id ? model.id : undefined;
+  const checkpoint = string(model?.root) ?? string(model?.checkpoint) ?? string(model?.checkpoints?.main);
   return {
-    modelId: typeof model?.id === "string" && model.id ? model.id : undefined,
-    modelAlias: string(model?.alias_of), modelName: string(model?.meta?.label),
+    modelId,
+    modelAlias: string(model?.alias_of), modelName: string(model?.meta?.label) ?? string(model?.name),
     modelAliases: [...new Set(aliases.slice(0, 64).map(string).filter((value): value is string => !!value))].sort(),
+    // GPT4All repeats its display name as `root`: that names nothing new.
+    modelCheckpoint: checkpoint && checkpoint !== modelId ? checkpoint : undefined,
   };
 }
 
@@ -173,6 +199,8 @@ interface PropsResponse {
 /** Remote timeouts are looser than local ones: Wi-Fi and VPN round-trips are slow. */
 export const REMOTE_HEALTH_TIMEOUT_MS = 4000;
 const REMOTE_PROPS_TIMEOUT_MS = 5000;
+/** llama-swap's per-model /props: best effort, since its backend may be a slow non-llama.cpp process. */
+const LLAMA_SWAP_PROPS_TIMEOUT_MS = 2000;
 
 function positive(n: unknown): number | undefined {
   return typeof n === "number" && Number.isFinite(n) && n > 0 ? n : undefined;
@@ -621,6 +649,7 @@ export async function probeRemoteServer(
   let strataModel = false;
   let strataInstanceId: string | undefined;
   let modelsEmpty = false;
+  let llamaSwapLoaded: string | undefined;
   let strataAvailability: "ready" | "loading" | "no-model" | undefined;
 
   try {
@@ -638,6 +667,8 @@ export async function probeRemoteServer(
     }
     modelsEmpty = Array.isArray(models.data) && models.data.length === 0;
     strataModel = first?.owned_by === "strata";
+    llamaSwapLoaded = first?.owned_by === "llama-swap" && (first.status as { value?: unknown } | undefined)?.value === "loaded"
+      && typeof first.id === "string" && first.id ? first.id : undefined;
     strataInstanceId = typeof first?.meta?.instanceId === "string" ? first.meta.instanceId : undefined;
     info.strataInstanceId = strataModel ? strataInstanceId : undefined;
     Object.assign(info, remoteModelIdentity(first));
@@ -696,6 +727,28 @@ export async function probeRemoteServer(
         status: e.status,
         detail: e.status === 404 ? "not llama.cpp (no /props)" : e.message,
       });
+    }
+  }
+
+  // llama-swap answers /props only for a named model (internal/server/props.go)
+  // and passes it to that model's backend, a llama-server whose model_path
+  // names the GGUF behind a config alias. autoload=false never starts a model;
+  // only the path is taken, since the other llama-server routes need a model too.
+  if (llamaSwapLoaded && !info.isLlamaCpp && !authFailed) {
+    const path = "/props?model";
+    try {
+      const url = new URL(joinServerUrl(baseUrl, "/props"));
+      url.searchParams.set("model", llamaSwapLoaded);
+      url.searchParams.set("autoload", "false");
+      const props = await serverJson<PropsResponse>(url.toString(), { apiKey: opts.apiKey, timeoutMs: LLAMA_SWAP_PROPS_TIMEOUT_MS });
+      const modelPath = typeof props?.model_path === "string" && props.model_path ? props.model_path : undefined;
+      if (modelPath) info.modelPath = modelPath;
+      info.probes.push({ path, ok: !!modelPath, status: 200,
+        detail: modelPath ? `${llamaSwapLoaded}: ${modelPath.split(/[/\\]/).pop()}` : `${llamaSwapLoaded}: backend reports no model_path` });
+    } catch (err) {
+      // Not a llama-server backend (vLLM, a cmd script): the card identity stays.
+      const e = err instanceof ConnectionError ? err : new ConnectionError("network", String(err));
+      info.probes.push({ path, ok: null, status: e.status, detail: `${llamaSwapLoaded}: backend props unavailable (${e.message})` });
     }
   }
 
@@ -776,6 +829,7 @@ export function remoteModelInfoKey(info: RemoteServerInfo): string {
     info.modelName,
     info.modelAlias,
     info.modelPath,
+    info.modelCheckpoint,
     JSON.stringify(info.modelAliases),
     info.slotContext,
     info.servedContext,
@@ -904,7 +958,7 @@ export class RemoteServerMonitor {
     if (prev && prev.url === next.url && !remoteStateUsable(next.state)
       && (!next.modelId || next.modelId === prev.modelId)) {
       const missingIdentity = !next.modelId;
-      const fields = ["modelId", "modelAlias", "modelAliases", "modelName", "modelPath", "trainedContext",
+      const fields = ["modelId", "modelAlias", "modelAliases", "modelName", "modelPath", "modelCheckpoint", "trainedContext",
         "slotContext", "servedContext", "strataInstanceId", "strataLoadedAt", "vision", "chatTemplateCaps"] as const;
       for (const field of fields) {
         if ((next[field] === undefined || (field === "modelAliases" && missingIdentity)) && prev[field] !== undefined) {
@@ -946,6 +1000,7 @@ export class RemoteServerMonitor {
       prev.modelName !== next.modelName ||
       prev.modelAlias !== next.modelAlias ||
       prev.modelPath !== next.modelPath ||
+      prev.modelCheckpoint !== next.modelCheckpoint ||
       JSON.stringify(prev.chatTemplateCaps) !== JSON.stringify(next.chatTemplateCaps) ||
       JSON.stringify(prev.modelAliases) !== JSON.stringify(next.modelAliases) ||
       prev.slotContext !== next.slotContext ||

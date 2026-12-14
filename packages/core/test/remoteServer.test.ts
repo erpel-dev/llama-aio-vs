@@ -170,6 +170,13 @@ describe("probeRemoteServer", () => {
         );
         return;
       }
+      if (mode === "llama-swap" && path.startsWith("/props")) {
+        // llama-swap answers /props only for a named model, from that model's backend.
+        const named = path === "/props?model=coder&autoload=false";
+        res.writeHead(named ? 200 : 400, { "content-type": "application/json" });
+        res.end(named ? JSON.stringify({ model_path: "/models/Qwen4-35B-A3B-UD-Q4_K_M.gguf", total_slots: 1 }) : '{"error":"model required"}');
+        return;
+      }
       if (path === "/props") {
         if (mode === "desktop") {
           res.writeHead(200, { "content-type": "text/html" });
@@ -233,6 +240,49 @@ describe("probeRemoteServer", () => {
     assert.match(slots?.detail || "", /--slots/);
     assert.equal(metrics?.ok, null);
     assert.match(metrics?.detail || "", /--metrics/);
+  });
+
+  it("reads the GGUF behind a loaded llama-swap model from its backend's /props, without starting one", async () => {
+    mode = "llama-swap";
+    const card = { id: "coder", object: "model", owned_by: "llama-swap", name: "Coder (Q4)",
+      meta: { llamaswap: { aliases: ["code-model"], type: "model" } } };
+    modelsBody = { object: "list", data: [{ ...card, id: "chat", status: { value: "unloaded" } }, { ...card, status: { value: "loaded" } }] };
+    await listen();
+    const info = await probeRemoteServer(base);
+    assert.equal(info.modelId, "coder");
+    assert.equal(info.modelName, "Coder (Q4)");
+    assert.deepEqual(info.modelAliases, ["code-model"]);
+    assert.equal(info.modelPath, "/models/Qwen4-35B-A3B-UD-Q4_K_M.gguf");
+    assert.equal(info.isLlamaCpp, false, "the other llama-server routes still need a model name");
+    assert.ok(seenPaths.includes("/props?model=coder&autoload=false"));
+    assert.deepEqual(info.probes.find(p => p.path === "/props?model"),
+      { path: "/props?model", ok: true, status: 200, detail: "coder: Qwen4-35B-A3B-UD-Q4_K_M.gguf" });
+
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    seenPaths = [];
+    modelsBody = { object: "list", data: [{ ...card, status: { value: "unloaded" } }] };
+    await listen();
+    const idle = await probeRemoteServer(base);
+    assert.equal(idle.modelPath, undefined);
+    assert.equal(seenPaths.some(p => p.startsWith("/props?")), false, "an unloaded model is not asked for, so it is not started");
+  });
+
+  it("keeps a model card's checkpoint apart from llama-server's model_path", async () => {
+    mode = "limited";
+    for (const [card, checkpoint] of [
+      [{ id: "coder", owned_by: "vllm", root: "Qwen/Qwen4-35B-A3B" }, "Qwen/Qwen4-35B-A3B"],
+      [{ id: "flashnext", owned_by: "radiance", root: "/models/qwen3.8-next-flash-iqr-v4.rad" }, "/models/qwen3.8-next-flash-iqr-v4.rad"],
+      [{ id: "user.mine", owned_by: "lemonade", checkpoint: "unsloth/Qwen3-8B-GGUF:Q4_1" }, "unsloth/Qwen3-8B-GGUF:Q4_1"],
+      [{ id: "Llama 3.2 1B Instruct", owned_by: "humanity", root: "Llama 3.2 1B Instruct" }, undefined],
+    ] as const) {
+      modelsBody = { object: "list", data: [card] };
+      await listen();
+      const info = await probeRemoteServer(base);
+      assert.equal(info.modelCheckpoint, checkpoint, card.id);
+      assert.equal(info.modelPath, undefined, "the sidebar never treats a remote checkpoint as a local file");
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+    server = undefined as unknown as Server;
   });
 
   it("retains alias identities and fork labels without treating every provider as Strata", async () => {

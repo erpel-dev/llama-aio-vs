@@ -657,6 +657,24 @@
     }
   },
   {
+    "id": "inclusionAI/Ling-3.0-tiny",
+    "revision": "9a98e35fe1c9ee255f78dd64771c7ae15a799481",
+    "expect": {
+      "Think": {
+        "endsWith": "<role>ASSISTANT</role>\n<think>",
+        "contains": [
+          "detailed thinking on"
+        ]
+      },
+      "No Think": {
+        "endsWith": "<role>ASSISTANT</role>\n<think></think>",
+        "contains": [
+          "detailed thinking off"
+        ]
+      }
+    }
+  },
+  {
     "id": "dots-studio/dots.llm1.inst",
     "revision": "d18d3ecfbb3c030d4be5fd911521d2d714bf7718",
     "noTools": true
@@ -753,6 +771,30 @@
       },
       "No Think": {
         "endsWith": "<think:opensource></think:opensource>",
+        "contains": [
+          "reasoning_effort:no_think"
+        ]
+      }
+    }
+  },
+  {
+    "id": "tencent/Hy-Memory-30B-A3B",
+    "revision": "64a460a94d5498b7316fb02395c72d01c47a7347",
+    "expect": {
+      "Think (High)": {
+        "endsWith": "<｜hy_Assistant｜><think>",
+        "contains": [
+          "reasoning_effort:high"
+        ]
+      },
+      "Think (Low)": {
+        "endsWith": "<｜hy_Assistant｜><think>",
+        "contains": [
+          "reasoning_effort:low"
+        ]
+      },
+      "No Think": {
+        "endsWith": "<｜hy_Assistant｜><think></think>",
         "contains": [
           "reasoning_effort:no_think"
         ]

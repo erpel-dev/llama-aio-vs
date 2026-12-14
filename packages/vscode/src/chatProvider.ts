@@ -66,7 +66,11 @@ interface OpenAiModel {
   owned_by?: string;
   alias_of?: string;
   aliases?: unknown;
-  meta?: { label?: string; aliases?: unknown; n_ctx?: number };
+  meta?: { label?: string; aliases?: unknown; n_ctx?: number; llamaswap?: { aliases?: unknown } };
+  root?: unknown;
+  name?: unknown;
+  checkpoint?: unknown;
+  checkpoints?: { main?: unknown };
   max_model_len?: number;
   context_length?: number;
   architecture?: { input_modalities?: string[] };
@@ -456,7 +460,7 @@ export class LlamaAioChatProvider implements vscode.LanguageModelChatProvider {
   private static readonly ROUTER_LOAD_TIMEOUT_MS = 300_000;
   private readyProbe: { endpoint: string; at: number } | undefined;
   private propsProbe: { endpoint: string; at: number; props: ServerProps } | undefined;
-  private modelProbe: { endpoint: string; at: number; modelId: string; modelName?: string; modelAlias?: string; modelAliases?: string[] } | undefined;
+  private modelProbe: { endpoint: string; at: number; modelId: string; modelName?: string; modelAlias?: string; modelAliases?: string[]; modelCheckpoint?: string } | undefined;
   /**
    * Last served id → label that /v1/models reported. Kept because a probe taken
    * while the server swaps models can list the id without its label, which used
@@ -704,6 +708,7 @@ export class LlamaAioChatProvider implements vscode.LanguageModelChatProvider {
     const current = cached?.endpoint === endpoint && cached.modelId === modelId ? cached : undefined;
     const remoteApplies = !remote?.modelId || remote.modelId === modelId;
     const file = props?.model_path || (remoteApplies ? remote?.modelPath : undefined);
+    const checkpoint = current?.modelCheckpoint ?? (remoteApplies ? remote?.modelCheckpoint : undefined);
     const canonical = props?.model_alias || current?.modelAlias || (remoteApplies ? remote?.modelAlias : undefined);
     const aliases = current?.modelAliases ?? (remoteApplies ? remote?.modelAliases : undefined);
     // The remote server may run on a different OS. Match only its filename,
@@ -716,8 +721,9 @@ export class LlamaAioChatProvider implements vscode.LanguageModelChatProvider {
       ? rememberedLabel.name : undefined;
     const name = cachedName
       ?? (remote?.modelId === modelId ? remote.modelName : undefined);
-    const hasIdentity = !!(canonical || filename || name || aliases?.some(alias => alias !== modelId));
-    const found = resolveRemoteModelModes({ modelAlias: canonical, modelPath: filename, modelName: name, modelId, modelAliases: aliases })
+    const hasIdentity = !!(canonical || filename || checkpoint || name || aliases?.some(alias => alias !== modelId));
+    const found = resolveRemoteModelModes({ modelAlias: canonical, modelPath: filename, modelCheckpoint: checkpoint,
+      modelName: name, modelId, modelAliases: aliases })
       ?? (!hasIdentity ? resolveModelModes(undefined, rememberedName) : undefined);
     if (found) {
       this.lastModeSet = { endpoint, modelId, modeSet: found };

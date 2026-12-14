@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { denseCaps } from "./helpers";
-import { resolveServerModelModes, applyModeToRequestBody, buildModeConfigurationSchema, quickestModeName, resolveModeParams, resolveModelModes, resolveLocalModelModes, resolveRemoteModelModes } from "../src/modelModes";
+import { explainRemoteModelModes, resolveServerModelModes, applyModeToRequestBody, buildModeConfigurationSchema, quickestModeName, resolveModeParams, resolveModelModes, resolveLocalModelModes, resolveRemoteModelModes } from "../src/modelModes";
 
 describe("reasoning discovery from server templates", () => {
   it("discovers only valid effort values without changing free sampling", () => {
@@ -475,6 +475,133 @@ describe("profile identity boundaries", () => {
     assert.equal(resolveModelModes(denseCaps({ architecture: "qwen35", path: "/models/LFM3-Omni-2B.gguf" }))?.familyLabel, "LFM3 Omni 2B");
     assert.equal(resolveModelModes(denseCaps({ architecture: "gemma4", path: "/models/gemma-4-12B-it-Q4_0-MTP.gguf" })), undefined);
     assert.equal(resolveModelModes(denseCaps({ architecture: "gemma4", path: "/models/gemma-4-12B-it-mmproj.gguf" })), undefined);
+  });
+});
+
+describe("Radiance .rad containers", () => {
+  it("matches a served short alias by the container path in /props", () => {
+    // Radiance 2.9 with `models: { qwen4-35b: { model: …/qwen4-35b-a3b-iq4r-v4.rad } }`.
+    const served = { modelId: "qwen4-35b", modelAlias: "qwen4-35b",
+      modelPath: "qwen4-35b-a3b-iq4r-v4.rad" };
+    assert.equal(resolveRemoteModelModes(served)?.familyLabel, "Qwen4 35B-A3B");
+    assert.equal(resolveLocalModelModes(undefined, "qwen4-35b",
+      "/home/u/models/qwen4-35b-a3b-iq4r-v4/qwen4-35b-a3b-iq4r-v4.rad")?.familyLabel, "Qwen4 35B-A3B");
+  });
+  it("treats Radiance quant, drafter and packaging tags as publishing suffixes", () => {
+    for (const [file, family] of [
+      ["qwen4-35b-a3b-iq8r-df2.rad", "Qwen4 35B-A3B"],
+      ["qwen4-35b-a3b-iqr-v4-protected.rad", "Qwen4 35B-A3B"],
+      ["StillDeadcode/qwen4-35b-a3b-iq8r-rtn", "Qwen4 35B-A3B"],
+      ["qwen3.8-next-flash-iqr-v4.rad", "Qwen3.8 Flash-Next"],
+      ["qwen3.8-27b-iq8r-dflash.rad", "Qwen3.8"],
+      ["glm53-flash-iqr-v4.rad", "GLM-5.3-Flash"],
+      ["museglimmer-30b-iq4r-s-v4.rad", "Glimmer"],
+      ["muse-glimmer-30b-iq8r-dflash.rad", "Glimmer"],
+      ["spark-x26-4b-iq8r.rad", "Spark X2.6"],
+      ["hy4-flash-iqr-v4.rad", "Hy4-flash"],
+      ["raon-1-mini-df2-iq4r-v4.rad", "Raon-1 mini"],
+      ["nanbeige4.3-33b-iq8r-df2.rad", "Nanbeige4.3 33B"],
+      ["nemotron-3.5-bolt-74b-a9b-iq8r.rad", "Nemotron 3.5 Bolt 74B"],
+    ] as const) {
+      assert.equal(resolveRemoteModelModes({ modelId: "opaque", modelPath: file })?.familyLabel, family, file);
+    }
+  });
+  it("profiles the other chat models Radiance publishes", () => {
+    for (const [ids, family] of [
+      [["ling-3.0-tiny-iq8r.rad", "inclusionAI/Ling-3.0-tiny", "Ling-3.0-tiny-Q4_K_M.gguf"], "Ling-3.0-tiny"],
+      [["ernie-5.5-flash-iq8r-dspark-radiance.rad", "ernie55-iqr-v4.rad", "baidu/ERNIE-5.5-Flash-Preview"], "ERNIE-5.5-Flash"],
+      [["hy-memory-30b-a3b-w4.rad", "tencent/Hy-Memory-30B-A3B", "Hy-Memory-30B-A3B-Q4_K_M.gguf"], "Hy-Memory 30B-A3B"],
+    ] as const) {
+      for (const id of ids) assert.equal(resolveRemoteModelModes({ modelId: "opaque", modelPath: id })?.familyLabel, family, id);
+    }
+    const ernie = resolveModelModes(undefined, "ernie55-iqr-v4.rad")!;
+    assert.deepEqual(Object.keys(ernie.modes), ["Think (High)", "Think (Medium)", "Think (Low)", "No Think"]);
+    assert.equal(ernie.defaultMode, "Think (High)");
+    assert.deepEqual(ernie.modes["No Think"].chat_template_kwargs, { enable_thinking: false });
+    assert.equal(ernie.modes["Think (Low)"].top_p, 0.95);
+    const memory = resolveModelModes(undefined, "hy-memory-30b-a3b-w4.rad")!;
+    assert.equal(memory.samplingFree, true);
+    assert.equal(memory.defaultMode, "No Think");
+    assert.deepEqual(memory.modes["No Think"], { chat_template_kwargs: { reasoning_effort: "no_think" } });
+    assert.equal(resolveModelModes(undefined, "ling-3.0-tiny-iq8r.rad")!.modes.Think.top_k, 20);
+    for (const id of ["ernie-5.5-flash-preview-abliterated", "ling-3.0-tiny-sft-iq8r.rad", "hy-memory-30b-a3b-instruct.rad"]) {
+      assert.equal(resolveModelModes(undefined, id), undefined, id);
+    }
+  });
+  it("still refuses fine-tunes, bare versions and standalone drafters", () => {
+    for (const id of ["qwen4-35b-a3b-v2.rad", "qwen4-35b-a3b-s.rad", "qwen4-35b-a3b-uncensored-iq4r-v4.rad",
+      "Qwen3.8-27B-DFlash-Q8_0.gguf", "qwen3.8-27b-dflash"]) {
+      assert.equal(resolveRemoteModelModes({ modelId: "opaque", modelPath: id }), undefined, id);
+    }
+  });
+});
+
+describe("model identities reported by other local engines", () => {
+  it("matches a served checkpoint behind an arbitrary served name", () => {
+    for (const [identity, family] of [
+      [{ modelId: "coder", modelCheckpoint: "Qwen/Qwen4-35B-A3B" }, "Qwen4 35B-A3B"],
+      [{ modelId: "flashnext", modelCheckpoint: "/models/qwen3.8-next-flash-iqr-v4.rad" }, "Qwen3.8 Flash-Next"],
+      [{ modelId: "user.mine", modelCheckpoint: "unsloth/Qwen3-8B-GGUF:Q4_1" }, "Qwen3"],
+    ] as const) {
+      assert.equal(explainRemoteModelModes(identity).identityField, "checkpoint", identity.modelId);
+      assert.equal(resolveRemoteModelModes(identity)?.familyLabel, family, identity.modelId);
+    }
+    // A draft checkpoint still excludes the request alias it serves.
+    assert.equal(explainRemoteModelModes({ modelId: "coder", modelCheckpoint: "z-lab/Qwen3.8-27B-DFlash" }).via, "excluded");
+  });
+  it("reads llama-swap display names, Lemonade runtime builds and QEngine's default name", () => {
+    for (const [identity, family] of [
+      [{ modelId: "coder", modelName: "Qwen4 35B-A3B (Q4_K_M)" }, "Qwen4 35B-A3B"],
+      [{ modelId: "coder", modelName: "Qwen4-35B-A3B [UD-Q4_K_XL]" }, "Qwen4 35B-A3B"],
+      [{ modelId: "Llama-3.2-1B-Instruct-NPU" }, "Llama 3.x Instruct"],
+      [{ modelId: "Meta-Llama-3.1-8B-Instruct-HRX" }, "Llama 3.x Instruct"],
+      [{ modelId: "deepseek-v4.1-flash-qengine" }, "DeepSeek V4.1 Flash"],
+      [{ modelId: "Llama 3.2 1B Instruct" }, "Llama 3.x Instruct"],
+    ] as const) {
+      assert.equal(resolveRemoteModelModes(identity)?.familyLabel, family, JSON.stringify(identity));
+    }
+    for (const name of ["Qwen4 35B-A3B (abliterated)", "Llama-3.2-1B-Instruct-NPU-Uncensored", "Llama-3.2-1B-Instruct-Hybrid"]) {
+      assert.equal(resolveRemoteModelModes({ modelId: "coder", modelName: name }), undefined, name);
+    }
+  });
+});
+
+describe("contradicting identities and suffix-token bounds", () => {
+  it("lets a named fine-tune in any field veto the checkpoint it extends", () => {
+    for (const [identity, field, variantOf] of [
+      [{ modelId: "x", modelCheckpoint: "Qwen/Qwen4-35B-A3B", modelName: "Qwen4-35B-A3B-Uncensored" }, "name", "Qwen4 35B-A3B"],
+      [{ modelId: "x", modelCheckpoint: "glm-5.3-flash", modelName: "GLM 5.3 Flash DPO" }, "name", "GLM-5.3-Flash"],
+      [{ modelId: "x", modelPath: "qwen4-35b-a3b.rad", modelCheckpoint: "z-lab/Qwen4-35B-A3B-Distill" }, "checkpoint", "Qwen4 35B-A3B"],
+      [{ modelId: "Qwen4-35B-A3B-abliterated", modelPath: "Qwen4-35B-A3B-Q4_K_M.gguf" }, "id", "Qwen4 35B-A3B"],
+    ] as const) {
+      const match = explainRemoteModelModes(identity);
+      assert.deepEqual([match.via, match.identityField, match.variantOf, match.profile], ["unverified", field, variantOf, undefined],
+        JSON.stringify(identity));
+    }
+    // Agreeing or merely unrecognised identities keep the recipe.
+    assert.equal(resolveRemoteModelModes({ modelId: "qwen4-35b", modelAlias: "qwen4-35b",
+      modelPath: "qwen4-35b-a3b-iq4r-v4.rad", modelCheckpoint: "/m/qwen4-35b-a3b-iq4r-v4.rad" })?.familyLabel, "Qwen4 35B-A3B");
+    assert.equal(resolveRemoteModelModes({ modelId: "qwen3-coder-30b-iq1m", modelName: "Qwen3-Coder-30B-A3B-Instruct" })?.familyLabel,
+      "Qwen3-Coder Instruct");
+  });
+  it("accepts only the storage tags Radiance and Lemonade publish", () => {
+    for (const tag of ["i8", "i8a8", "i8g", "i8e", "i8vision", "hc8m", "keep12", "protected", "native", "yarn2", "npu", "hrx", "loom"]) {
+      assert.equal(resolveModelModes(undefined, `Qwen4-35B-A3B-${tag}`)?.familyLabel, "Qwen4 35B-A3B", tag);
+    }
+    for (const tag of ["i8zzz", "tp4", "gpu", "cpu", "oga", "flm", "hybrid", "hc9m"]) {
+      assert.equal(resolveModelModes(undefined, `Qwen4-35B-A3B-${tag}`), undefined, tag);
+    }
+  });
+  it("matches GLM-5.3 and Spark X2.x strictly, in Radiance's spellings too", () => {
+    for (const [id, family] of [["glm53-flash-iqr-v4.rad", "GLM-5.3-Flash"], ["unsloth/GLM-5.3-Flash-GGUF:UD-Q4_K_XL", "GLM-5.3-Flash"],
+      ["GLM-5.3-Q4_K_M.gguf", "GLM-5.3"], ["spark-x26-4b-iq8r.rad", "Spark X2.6"], ["Spark-X2.6-1.7B-Q4_K_M.gguf", "Spark X2.6"],
+      ["Spark-X2.5-4B-Q8_0.gguf", "Spark X2.5"], ["ernie55-iqr-v4.rad", "ERNIE-5.5-Flash"]] as const) {
+      assert.equal(resolveModelModes(undefined, id)?.familyLabel, family, id);
+    }
+    for (const id of ["glm-53-Q4_K_M.gguf", "glm 53", "glm530", "glm53-flash-uncensored.rad", "glm-5.3-flash-uncensored-Q4_K_M.gguf",
+      "spark-x26-4b-uncensored.rad", "spark-x26-4b-dpo.rad", "spark-x2.6-4b-uncensored-Q4_K_M.gguf", "xernie55", "ernie550", "ernie-5.5-iq8r.rad"]) {
+      assert.equal(resolveModelModes(undefined, id), undefined, id);
+    }
   });
 });
 

@@ -1030,7 +1030,7 @@ const PROFILE_VIA = {
   unverified: 'variant without a verified profile',
   generic: 'no profile matched',
 };
-const PROFILE_FIELD = { alias: 'server alias', path: 'model path', name: 'model name', id: 'model id', aliases: 'alias list' };
+const PROFILE_FIELD = { alias: 'server alias', path: 'model path', checkpoint: 'served checkpoint', name: 'model name', id: 'model id', aliases: 'alias list' };
 
 /** Name the exact thing that matched: file name, GGUF metadata, or a server identity. */
 function profileRecognition(info) {
