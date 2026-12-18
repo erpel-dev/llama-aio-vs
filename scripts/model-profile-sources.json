@@ -1141,6 +1141,128 @@
     }
   },
   {
+    "id": "Aleph-Alpha/Bienenelfe-1.1",
+    "revision": "240734afff498ddbb37064bd4f37e98cde4dd2bf",
+    "expect": {
+      "Think (High)": {
+        "endsWith": "<|im_start|>assistant",
+        "contains": [
+          "Reasoning effort is set to high."
+        ]
+      },
+      "Think (Medium)": {
+        "endsWith": "<|im_start|>assistant",
+        "contains": [
+          "Reasoning effort is set to medium."
+        ]
+      },
+      "Think (Low)": {
+        "endsWith": "<|im_start|>assistant",
+        "contains": [
+          "Reasoning effort is set to low."
+        ]
+      },
+      "No Think": {
+        "endsWith": "assistant\n<think>\n\n</think>",
+        "contains": [
+          "Reasoning is disabled."
+        ]
+      }
+    }
+  },
+  {
+    "id": "Aleph-Alpha/Bienenelfe-1.1-GGUF",
+    "revision": "6fbbeacdf30f6e7f85ba8c0d9e2bd64c97e5f297",
+    "gguf": "Bienenelfe-1.1-Q4_0.gguf",
+    "expect": {
+      "Think (High)": {
+        "endsWith": "<|im_start|>assistant",
+        "contains": [
+          "Reasoning effort is set to high."
+        ]
+      },
+      "Think (Medium)": {
+        "endsWith": "<|im_start|>assistant",
+        "contains": [
+          "Reasoning effort is set to medium."
+        ]
+      },
+      "Think (Low)": {
+        "endsWith": "<|im_start|>assistant",
+        "contains": [
+          "Reasoning effort is set to low."
+        ]
+      },
+      "No Think": {
+        "endsWith": "assistant\n<think>\n\n</think>",
+        "contains": [
+          "Reasoning is disabled."
+        ]
+      }
+    }
+  },
+  {
+    "id": "Aleph-Alpha/Bienenelfe-Mini",
+    "revision": "4c0e8a1dcd3dbdf94ae16ec5eebb3cd19d9fc1d5",
+    "expect": {
+      "Think (High)": {
+        "endsWith": "<|im_start|>assistant",
+        "contains": [
+          "Reasoning effort is set to high."
+        ]
+      },
+      "Think (Medium)": {
+        "endsWith": "<|im_start|>assistant",
+        "contains": [
+          "Reasoning effort is set to medium."
+        ]
+      },
+      "Think (Low)": {
+        "endsWith": "<|im_start|>assistant",
+        "contains": [
+          "Reasoning effort is set to low."
+        ]
+      },
+      "No Think": {
+        "endsWith": "assistant\n<think>\n\n</think>",
+        "contains": [
+          "Reasoning is disabled."
+        ]
+      }
+    }
+  },
+  {
+    "id": "Aleph-Alpha/Bienenelfe-Mini-GGUF",
+    "revision": "0786ea75f40cceaf684456b03259fe507ee6b9cd",
+    "gguf": "Bienenelfe-Mini-Q4_K_M.gguf",
+    "expect": {
+      "Think (High)": {
+        "endsWith": "<|im_start|>assistant",
+        "contains": [
+          "Reasoning effort is set to high."
+        ]
+      },
+      "Think (Medium)": {
+        "endsWith": "<|im_start|>assistant",
+        "contains": [
+          "Reasoning effort is set to medium."
+        ]
+      },
+      "Think (Low)": {
+        "endsWith": "<|im_start|>assistant",
+        "contains": [
+          "Reasoning effort is set to low."
+        ]
+      },
+      "No Think": {
+        "endsWith": "assistant\n<think>\n\n</think>",
+        "contains": [
+          "Reasoning is disabled."
+        ]
+      }
+    }
+  },
+  {
     "id": "ricursiveAI/Ripple-65B-Preview",
     "revision": "d58dbcf43344e27494a40cec6727e180450f4a6b"
   },

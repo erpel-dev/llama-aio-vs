@@ -138,6 +138,7 @@ presets are likewise scenario recipes, not an effort ladder.
 | K2-Horizon 7B / 32B / MoVA 36B-A4B | **High**, Medium, Low | 1/.95 |
 | Beam 1.0 501B-A23B | **Max**, XHigh, High, Medium, Low, Minimal | .7/.99 |
 | Kolibri-1 / Bienenelfe-1 | **High**, Medium, Low, No Think | 1/.97/128 |
+| Bienenelfe 1.1 / Mini | **High**, Medium, Low, No Think | 1/.99/128; also matches the 1.1 GGUF's "Kolibri 1.1" name |
 | Ripple 65B Preview | **Think** only | 1/.95 |
 | Limite 1B Violetto | **No Think** only | .6/.95; text-only template without tools |
 | Xing4.0 29B-A4B | **Think**, No Think | 1/.95, repeat penalty 1.05 |
@@ -537,12 +538,14 @@ model card or `generation_config.json`) and the template rendered for every mode
 For gated Meta and Google repos, the sampler and template come from
 Unsloth's verbatim copies. Matching is by checkpoint name. An architecture
 fallback is used only where every published checkpoint shares one recipe:
-`minimax-m2`, `minimax-m3`, `exaone-moe`, `kolibri1`, `zaya1`, `k2-horizon`,
+`minimax-m2`, `minimax-m3`, `exaone-moe`, `zaya1`, `k2-horizon`,
 `beam`, `xing4_0`, `limite`, `mistral-large4`, `ricursive` and `nemochonk`. Architectures
 such as `llama`, `gemma3`, `mistral3`, `seed_oss`, `hy_v3`, `olmo2`,
 `laguna`, `step35` and `deepseek2` carry many unrelated fine-tunes, so they
-stay generic unless a named checkpoint matches. On remote connections the
-twelve tags above count as bare architecture identities, like `qwen4exp`. Some
+stay generic unless a named checkpoint matches. `kolibri1` and `bienenelfe1`
+also stay generic: official GGUFs of Bienenelfe 1.0 (top-p .97) and 1.1
+(top-p .99) both say `kolibri1`, so only the name tells them apart. On remote connections the
+eleven tags above count as bare architecture identities, like `qwen4exp`. Some
 also spell a checkpoint name (`minimax-m2`), so they are resolved only after
 every specific alias, path, served checkpoint, name and id. An unverified specific identity
 still blocks them.

@@ -797,6 +797,13 @@ const KOLIBRI1_MODES = effortModes("Kolibri-1", ["high", "medium", "low"], "high
   sampling({ top_p: 0.97, top_k: 128 }), { enable_thinking: true });
 KOLIBRI1_MODES.preserveReasoning = true;
 KOLIBRI1_MODES.modes["No Think"] = { ...sampling({ top_p: 0.97, top_k: 128 }), chat_template_kwargs: { reasoning_effort: "none" } };
+// Bienenelfe 1.1 and Mini share one template and generation_config: 1.0/.99/128,
+// same efforts. The official 1.1 GGUF still says `kolibri1` / "Kolibri 1.1";
+// Mini's says `bienenelfe1` / "Bienenelfe-Mini".
+const BIENENELFE11_MODES = effortModes("Bienenelfe 1.1 / Mini", ["high", "medium", "low"], "high",
+  sampling({ top_p: 0.99, top_k: 128 }), { enable_thinking: true });
+BIENENELFE11_MODES.preserveReasoning = true;
+BIENENELFE11_MODES.modes["No Think"] = { ...sampling({ top_p: 0.99, top_k: 128 }), chat_template_kwargs: { reasoning_effort: "none" } };
 const RIPPLE65_MODES = thinkOnly("Ripple 65B Preview", { top_p: 0.95 });
 const LIMITE_MODES = instructOnly("Limite 1B Violetto", { temperature: 0.6, top_p: 0.95 });
 const XING40_MODES = hybrid("Xing4.0 29B-A4B", { top_p: 0.95, repetition_penalty: 1.05 });
@@ -910,6 +917,8 @@ const NAMED_CHECKPOINTS: ReadonlyArray<NamedCheckpoint> = [
   { name: /nanbeige[-_ ]?4[._]2[-_ ]3b/, profile: NANBEIGE42_MODES },
   { name: /k2[-_ ]horizon[-_ ](?:7b|32b|mova[-_ ]36b[-_ ]a4b)/, profile: K2_HORIZON_MODES },
   { name: /beam[-_ ]1[._]0[-_ ]501b[-_ ]a23b/, profile: BEAM1_MODES },
+  // Before Kolibri-1, which would otherwise claim "Kolibri 1.1" as its variant.
+  { name: /(?:kolibri|bienenelfe)[-_ ]1[._]1|bienenelfe[-_ ]mini/, profile: BIENENELFE11_MODES },
   { name: /(?:kolibri|bienenelfe)[-_ ]1/, profile: KOLIBRI1_MODES },
   { name: /ripple[-_ ]65b[-_ ]preview/, profile: RIPPLE65_MODES },
   { name: /limite[-_ ]1b[-_ ]violetto/, profile: LIMITE_MODES },
@@ -1175,7 +1184,6 @@ const SURVEY_ARCHITECTURE_PROFILES: Readonly<Record<string, ModelModeSet>> = {
   "minimax-m2": MINIMAX_M2_MODES,
   "minimax-m3": MINIMAX_M3_MODES,
   "exaone-moe": K_EXAONE_MODES,
-  kolibri1: KOLIBRI1_MODES,
   zaya1: ZAYA1_MODES,
   "k2-horizon": K2_HORIZON_MODES,
   beam: BEAM1_MODES,
@@ -1280,7 +1288,7 @@ export function explainLocalModelModes(
 }
 
 /** GGUF architecture names that the name matchers also accept as a family identity. */
-/** The survey profile for an advertised bare architecture tag (`minimax-m3`, `kolibri1`). */
+/** The survey profile for an advertised bare architecture tag (`minimax-m3`, `zaya1`). */
 function bareArchitectureProfile(identity?: string): ModelModeSet | undefined {
   if (!identity) return undefined;
   const tag = haystack(undefined, identity).trim();
