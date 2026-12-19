@@ -538,6 +538,36 @@ describe("applyModeToRequestBody", () => {
     assert.equal(of({ path: "/m/model.gguf", tokenizerPre: "inkling2" }), "generic ");
   });
 
+  it("drops a bare Glimmer tag per identity before joining local identities", () => {
+    const of = (caps: Parameters<typeof denseCaps>[0], modelId?: string) => {
+      const match = explainModelModes(denseCaps({ architecture: "muse-glimmer", ...caps }), modelId);
+      return [match.via, match.profile?.familyLabel].join(" ");
+    };
+    // Joined, these read `hf-src model.gguf muse-glimmer`: an unversioned (1.0) name.
+    for (const tag of ["muse-glimmer", "museglimmer", "muse_glimmer", "local/muse-glimmer"]) {
+      assert.equal(of({ name: "Hf_Src", path: "/m/model.gguf" }, tag), "generic ", tag);
+    }
+    assert.equal(of({ name: "muse-glimmer", path: "/m/model.gguf" }), "generic ");
+    // Other identities still decide.
+    assert.equal(of({ name: "Hf_Src", path: "/m/Muse-Glimmer-1.5-30B-Q4_K.gguf" }, "muse-glimmer"), "name Glimmer 1.5");
+    assert.equal(of({ name: "Muse Glimmer 30B", path: "/m/model.gguf" }, "muse-glimmer"), "name Glimmer");
+  });
+
+  it("excludes Meta's standalone Glimmer -assistant drafters", () => {
+    // DFlash-2 / DFlash drafters (DFlash2DraftModel, MuseGlimmerAssistantModel).
+    for (const id of ["meta-models/Muse-Glimmer-1.5-30B-INT4-assistant", "meta-models/Muse-Glimmer-1.5-30B-NVFP4-assistant",
+      "meta-models/Muse-Glimmer-1.5-30B-assistant", "meta-models/Muse-Glimmer-30B-assistant",
+      "SharkQuant/Muse-Glimmer-1.5-30B-assistant-EXL3-5.0bpw"]) {
+      assert.equal(explainModelModes(undefined, id).via, "excluded", id);
+      assert.equal(explainRemoteModelModes({ modelId: id }).via, "excluded", id);
+    }
+    // Their main checkpoints still match.
+    for (const id of ["meta-models/Muse-Glimmer-1.5-30B-INT4", "meta-models/Muse-Glimmer-1.5-30B-NVFP4", "SharkQuant/Muse-Glimmer-1.5-30B-EXL3-5.0bpw"]) {
+      assert.equal(resolveModelModes(undefined, id)?.familyLabel, "Glimmer 1.5", id);
+    }
+    assert.equal(resolveModelModes(undefined, "meta-models/Muse-Glimmer-30B")?.familyLabel, "Glimmer");
+  });
+
   it("puts Glimmer 1.5 reasoning_effort on chat_template_kwargs, defaulting to XHigh", () => {
     const set = resolveModelModes(undefined, "Muse-Glimmer-1.5-30B")!;
     assert.equal(set.familyLabel, "Glimmer 1.5");

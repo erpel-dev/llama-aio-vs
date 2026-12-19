@@ -962,6 +962,22 @@ const BONSAI2_MODES = effortModes("Ternary Bonsai 2 27B", ["xhigh", "medium"], "
 BONSAI2_MODES.modes["No Think"] = QWEN_NO_THINK;
 
 /** Only actual model identity, excluding parent directories named for other models. */
+/**
+ * A bare `muse-glimmer` / `museglimmer` names neither Glimmer 1.0 nor 1.5,
+ * which use different controls. Drop it per identity before the identities
+ * are joined, so a served id `muse-glimmer` beside a renamed file cannot turn
+ * the joined text into an unversioned (1.0) Glimmer name.
+ */
+function isBareGlimmerTag(value?: string): boolean {
+  return !!value && /^muse[-_ ]?glimmer$/i.test((value.split(/[/\\]/).pop() ?? "").trim());
+}
+
+/** {@link haystack} for {@link namedProfile}: without bare Glimmer tags. */
+function namedHaystack(caps?: ModelCapabilities, modelId?: string): string {
+  const keep = (value?: string) => isBareGlimmerTag(value) ? undefined : value;
+  return haystack(caps ? { ...caps, name: keep(caps.name), path: keep(caps.path) ?? "" } : undefined, keep(modelId));
+}
+
 function haystack(caps?: ModelCapabilities, modelId?: string): string {
   const basename = (value?: string) => value?.split(/[/\\]/).pop();
   return [caps?.name, basename(caps?.path), basename(modelId)].filter(Boolean).join(" ").toLowerCase()
@@ -1115,8 +1131,8 @@ function namedProfile(h: string): ModelModeSet | undefined {
   if (isQwen38Family(h)) return QWEN38_THINKING_MODES;
   if (isGlimmer15Family(h)) return GLIMMER15_THINKING_MODES;
   // Every published 1.5 name says 1.5, so an unversioned Glimmer name is 1.0.
-  // The bare architecture tag names neither.
-  if (isGlimmerFamily(h) && !/^muse[-_ ]?glimmer$/.test(h.trim())) return GLIMMER_THINKING_MODES;
+  // Callers drop the bare architecture tag first ({@link namedHaystack}).
+  if (isGlimmerFamily(h)) return GLIMMER_THINKING_MODES;
   if (isGemma4Family(h)) return GEMMA4_THINKING_MODES;
   if (/\bqwen[-_ ]?3[._][56](?=$|[-_.\s/\\])/.test(h)) return QWEN35_THINKING_MODES;
   if (/\bqwen3[-_ ]coder(?:\b|_)/.test(h)) return undefined;
@@ -1258,10 +1274,10 @@ export function explainModelModes(caps?: ModelCapabilities, modelId?: string): P
       if (match) return { profile: checkpoint.profile, via: "name", nameSource: match.nameSource };
     }
   }
-  const named = namedProfile(h);
+  const named = namedProfile(namedHaystack(caps, modelId));
   if (named) {
     // Same matcher, narrower input: does the file name / id alone match?
-    const byFile = namedProfile(haystack(caps?.path ? { path: caps.path } as ModelCapabilities : undefined, modelId));
+    const byFile = namedProfile(namedHaystack(caps?.path ? { path: caps.path } as ModelCapabilities : undefined, modelId));
     return { profile: named, via: "name", nameSource: byFile === named ? "file" : "metadata" };
   }
   // An explicitly named, unverified variant must not inherit a misleading
@@ -1317,6 +1333,9 @@ function profileVariantExcluded(hay: string): boolean {
     || /(?:^|[-_.\s])dflash\d*(?:$|[-_.\s])/.test(h)
     || /(?:^|[-_.\s])dspark\d*(?:$|[-_.\s])/.test(h)
     || /(?:^|[-_.\s])draft(?:$|[-_.\s])/.test(h)
+    // Meta's standalone DFlash drafters for Glimmer 1.0 and 1.5
+    // (`Muse-Glimmer-1.5-30B-INT4-assistant`, `Muse-Glimmer-30B-assistant`).
+    || /\bmuse[-_ ]?glimmer[^\s]*?[-_]assistant(?=$|[-_.\s])/.test(h)
     || /(?:^|[-_.\s])base(?:$|[-_.\s])/.test(h);
 }
 

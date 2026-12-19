@@ -347,7 +347,10 @@ told apart from the checkpoint. Glimmer 1.5 shares 1.0's architecture and
 tokenizer, so only the name separates them: a name with `1.5` (or Radiance's
 `museglimmer15`) gets the 1.5 profile, and an unversioned Glimmer name is 1.0,
 because every published 1.5 name carries its version. The `muse-glimmer`
-architecture alone selects neither.
+architecture alone selects neither, and a bare `muse-glimmer` id, alias or
+`general.name` is dropped before the remaining names are matched. Meta's
+`-assistant` checkpoints (`Muse-Glimmer-1.5-30B-INT4-assistant`,
+`Muse-Glimmer-30B-assistant`) are standalone DFlash drafters and are excluded.
 
 On a remote connection, each specific identity (alias, `/props` model path,
 served checkpoint, name, id) is checked on its own. The served checkpoint is
