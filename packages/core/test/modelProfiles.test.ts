@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { denseCaps } from "./helpers";
-import { explainRemoteModelModes, resolveServerModelModes, applyModeToRequestBody, buildModeConfigurationSchema, quickestModeName, resolveModeParams, resolveModelModes, resolveLocalModelModes, resolveRemoteModelModes } from "../src/modelModes";
+import { adaptRequestToServer, explainModelModes, explainRemoteModelModes, resolveServerModelModes, applyModeToRequestBody, buildModeConfigurationSchema, quickestModeName, resolveModeParams, resolveModelModes, resolveLocalModelModes, resolveRemoteModelModes } from "../src/modelModes";
 
 describe("reasoning discovery from server templates", () => {
   it("discovers only valid effort values without changing free sampling", () => {
@@ -110,6 +110,9 @@ const cases: Array<[string, string, string, string[]]> = [
   ["Qwen3.8-27B", "Qwen3.8", "Think (XHigh)", ["Think (XHigh)", "Think (Medium)", "Think (Low)", "No Think"]],
   ["gemma-4-12B-it", "Gemma 4", "Think", ["Think", "No Think"]],
   ["Muse-Glimmer-30B", "Glimmer", "Think (High)", ["Think (XHigh)", "Think (High)", "Think (Medium)", "Think (Low)"]],
+  ["mistralai/NemoChonk-Nano-95B-A7B-Preview", "Mistral 5 Nano Preview", "Think (High)", ["Think (Max)", "Think (High)", "Think (Low)"]],
+  ["NemoChonk-Nano-95B-A7B-Preview-MXFP4_MOE.gguf", "Mistral 5 Nano Preview", "Think (High)", ["Think (Max)", "Think (High)", "Think (Low)"]],
+  ["mistralai/NemoChonk-Flash-422B-A24B-Preview", "Mistral 5 Flash Preview", "Think (High)", ["Think (Max)", "Think (High)", "Think (Low)"]],
 ];
 
 describe("author profile contracts and Copilot effort compatibility", () => {
@@ -475,6 +478,119 @@ describe("profile identity boundaries", () => {
     assert.equal(resolveModelModes(denseCaps({ architecture: "qwen35", path: "/models/LFM3-Omni-2B.gguf" }))?.familyLabel, "LFM3 Omni 2B");
     assert.equal(resolveModelModes(denseCaps({ architecture: "gemma4", path: "/models/gemma-4-12B-it-Q4_0-MTP.gguf" })), undefined);
     assert.equal(resolveModelModes(denseCaps({ architecture: "gemma4", path: "/models/gemma-4-12B-it-mmproj.gguf" })), undefined);
+  });
+});
+
+describe("Mistral 5 (NemoChonk) Preview", () => {
+  const MODES = ["Think (Max)", "Think (High)", "Think (Low)"];
+  it("matches the official ids, published GGUFs, GGUF names and Radiance containers", () => {
+    for (const [id, family] of [
+      ["NemoChonk-Nano-95B-A7B-Preview-BF16.gguf", "Mistral 5 Nano Preview"],
+      ["NemoChonk-Nano-95B-A7B-Preview-MXFP4-MTP.gguf", "Mistral 5 Nano Preview"],
+      ["NemoChonk-Nano-95B-A7B-Preview-BF16-MXFP4-00001-of-00002.gguf", "Mistral 5 Nano Preview"],
+      ["mistralai.NemoChonk-Nano-95B-A7B-Preview.f16.gguf.Q4_K_M.gguf-00001-of-00005.gguf", "Mistral 5 Nano Preview"],
+      ["Serveurperso/NemoChonk-Nano-95B-A7B-Preview-GGUF", "Mistral 5 Nano Preview"],
+      ["gostar77/NemoChonk-Nano-95B-A7B-Preview-radiance", "Mistral 5 Nano Preview"],
+      ["nemochonk-nano-native.rad", "Mistral 5 Nano Preview"],
+      ["mistral-5-nano", "Mistral 5 Nano Preview"],
+      ["NemoChonk-Flash-422B-A24B-Preview-Q4_K_M-00001-of-00008.gguf", "Mistral 5 Flash Preview"],
+      ["NemoChonk-Flash-422B-A24B-Preview-MXFP4_MOE-00001-of-00007.gguf", "Mistral 5 Flash Preview"],
+      ["Mistral 5 Flash Preview", "Mistral 5 Flash Preview"],
+    ] as const) {
+      assert.equal(resolveModelModes(undefined, id)?.familyLabel, family, id);
+    }
+    // GGUF general.name as the converters write it, behind an opaque file name.
+    for (const name of ["NemoChonk Nano 95B A7B Preview", "Nemochonk Nano", "mistralai.NemoChonk Nano 95B A7B Preview"]) {
+      assert.equal(resolveModelModes(denseCaps({ architecture: "nemochonk", name, path: "/m/model.gguf" }))?.familyLabel,
+        "Mistral 5 Nano Preview", name);
+    }
+  });
+  it("refuses fine-tunes, sidecars and unknown sizes", () => {
+    for (const [id, variantOf] of [
+      ["aurel92/NemoChonk-Nano-95B-A7B-Uncensored-Basalt", "Mistral 5 Nano Preview"],
+      ["mrfakename/NemoChonk-Nano-95B-A7B-Preview-abliterated", "Mistral 5 Nano Preview"],
+      ["AtomicChat/NemoChonk-Nano-95B-A7B-Preview-Uncensored-GGUF", "Mistral 5 Nano Preview"],
+      ["Dankpaws/NemoChonk-Nano-95B-A7B-Preview-DankAttn", "Mistral 5 Nano Preview"],
+      ["NemoChonk-Nano-30B-A3B-Preview", "Mistral 5 Nano Preview"],
+      ["nemochonk-flash-uncensored.rad", "Mistral 5 Flash Preview"],
+    ] as const) {
+      const match = explainModelModes(undefined, id);
+      assert.deepEqual([match.via, match.variantOf, match.profile], ["unverified", variantOf, undefined], id);
+    }
+    // A named fine-tune keeps its own name even on the shared architecture.
+    assert.equal(resolveModelModes(denseCaps({ architecture: "nemochonk", path: "/m/NemoChonk-Nano-95B-A7B-Uncensored-Q4_K_M.gguf" })),
+      undefined);
+    for (const id of ["mtp-NemoChonk-Nano-95B-A7B-Preview-BF16.gguf", "mmproj-NemoChonk-Nano-95B-A7B-Preview-BF16.gguf",
+      "NemoChonk-Nano-95B-A7B-Preview-Base", "nemochonk-nanox", "mistral-50-nano"]) {
+      assert.equal(resolveModelModes(undefined, id), undefined, id);
+    }
+  });
+  it("falls back to the nemochonk architecture and its bare remote tag", () => {
+    // loom-fun's GGUF reports the snapshot directory as its general.name.
+    const match = explainModelModes(denseCaps({ architecture: "nemochonk", name: "9cd610c3", path: "/m/opaque.gguf" }));
+    assert.deepEqual([match.via, match.profile?.familyLabel], ["architecture", "Mistral 5 Preview"]);
+    assert.equal(resolveRemoteModelModes({ modelId: "chat", modelAliases: ["nemochonk"] })?.familyLabel, "Mistral 5 Preview");
+    assert.equal(resolveRemoteModelModes({ modelId: "chat", modelAliases: ["nemochonk"],
+      modelPath: "/m/NemoChonk-Flash-422B-A24B-Preview-Q4_K_M-00001-of-00008.gguf" })?.familyLabel, "Mistral 5 Flash Preview");
+    assert.equal(resolveRemoteModelModes({ modelId: "chat", modelAliases: ["nemochonk"],
+      modelName: "NemoChonk-Nano-95B-A7B-Uncensored" }), undefined);
+  });
+  it("spells the unfiltered top-k as 0 only for Radiance, which refuses -1", () => {
+    const params = resolveModeParams(resolveModelModes(undefined, "nemochonk-nano-native.rad")!, undefined).params;
+    for (const [servedBy, topK] of [["radiance", 0], ["vllm", -1], ["sglang", -1], [undefined, -1]] as const) {
+      const body: Record<string, unknown> = {};
+      applyModeToRequestBody(body, params);
+      adaptRequestToServer(body, servedBy);
+      assert.equal(body.top_k, topK, String(servedBy));
+    }
+    // A real cutoff is left alone.
+    const qwen: Record<string, unknown> = { top_k: 20 };
+    adaptRequestToServer(qwen, "radiance");
+    assert.equal(qwen.top_k, 20);
+  });
+  it("sends Mistral efforts to vLLM as a top-level field, without chat_template_kwargs", () => {
+    for (const [id, effort] of [["NemoChonk-Nano-95B-A7B-Preview", "high"], ["NemoChonk-Flash-422B-A24B-Preview", "high"],
+      ["Mistral-Small-4-119B-2603", "none"], ["Mistral-Large-4-1T-A52B", "high"], ["Leanstral-1.5-119B-A6B", "high"]]) {
+      const set = resolveModelModes(undefined, id)!;
+      const { params } = resolveModeParams(set, undefined);
+      for (const servedBy of ["vllm", "radiance", undefined]) {
+        const body: Record<string, unknown> = {};
+        applyModeToRequestBody(body, params);
+        adaptRequestToServer(body, servedBy, set);
+        assert.equal(body.reasoning_effort, servedBy === "vllm" ? effort : undefined, `${id} ${servedBy}`);
+        assert.equal("chat_template_kwargs" in body, servedBy !== "vllm", `${id} ${servedBy}`);
+      }
+      assert.deepEqual(params.chat_template_kwargs, { reasoning_effort: effort }, "the shared profile is not modified");
+    }
+    // vLLM refuses even an empty object; other families keep their kwargs.
+    const empty: Record<string, unknown> = { chat_template_kwargs: {} };
+    adaptRequestToServer(empty, "vllm");
+    assert.deepEqual(empty, {});
+    const other: Record<string, unknown> = { chat_template_kwargs: { reasoning_effort: "high" } };
+    adaptRequestToServer(other, "vllm", resolveModelModes(undefined, "GLM-5.3-Flash"));
+    assert.deepEqual(other, { chat_template_kwargs: { reasoning_effort: "high" } });
+  });
+  it("sends the card's sampler and the three efforts the templates accept", () => {
+    for (const id of ["NemoChonk-Nano-95B-A7B-Preview", "NemoChonk-Flash-422B-A24B-Preview", "nemochonk"]) {
+      const set = id === "nemochonk"
+        ? resolveModelModes(denseCaps({ architecture: id, path: "/m/opaque.gguf" }))!
+        : resolveModelModes(undefined, id)!;
+      assert.deepEqual(Object.keys(set.modes), MODES, id);
+      assert.equal(set.defaultMode, "Think (High)");
+      assert.equal(set.preserveReasoning, true);
+      assert.equal(quickestModeName(set), "Think (Low)");
+      for (const [mode, effort] of [["Think (Max)", "max"], ["Think (High)", "high"], ["Think (Low)", "low"]]) {
+        const body: Record<string, unknown> = { temperature: 0.2, top_p: 0.5, top_k: 40, min_p: 0.1, repeat_penalty: 1.2 };
+        applyModeToRequestBody(body, set.modes[mode]);
+        assert.deepEqual(body, { temperature: 1, top_p: 1, top_k: -1, min_p: 0.005, repeat_penalty: 1,
+          presence_penalty: 0, frequency_penalty: 0, chat_template_kwargs: { reasoning_effort: effort } }, `${id} ${mode}`);
+      }
+      // Copilot's `none` has no NemoChonk equivalent: the default applies.
+      assert.equal(resolveModeParams(set, { reasoningEffort: "none" }).modeName, "Think (High)");
+      // llama.cpp's template probe advertises exactly these levels.
+      assert.deepEqual(Object.keys(resolveServerModelModes(set, { reasoning_effort_levels: ["low", "high", "max"] })!.modes).sort(),
+        [...MODES].sort());
+    }
   });
 });
 

@@ -28,6 +28,10 @@ export interface LlamaBuildRequirement {
 }
 
 export const LLAMA_BUILD_REQUIREMENTS: readonly LlamaBuildRequirement[] = [
+  // Merged as 80ca635e, two commits after b13442. There is no b13443 or b13444
+  // tag, so b13445 is the first release with it. Its pre-tokenizer `tekken-num3`
+  // is older.
+  { model: "Mistral 5 (NemoChonk)", minBuild: 13445, pullRequest: 35028, architectures: ["nemochonk"] },
   { model: "Qwen4-35B-A3B", minBuild: 12969, pullRequest: 33626, tokenizerPres: ["qwen4"] },
   { model: "Amazon Ergo", minBuild: 12938, pullRequest: 33485, architectures: ["ergo"] },
   { model: "Cloudflare Clef-Omni", minBuild: 12920, pullRequest: 33354, architectures: ["clef-omni"] },

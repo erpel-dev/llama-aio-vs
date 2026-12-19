@@ -54,6 +54,8 @@ export interface RemoteServerInfo {
   error?: { kind: ConnectionErrorKind; message: string };
   /** `/props` answered: this is llama.cpp with its extras (`/tokenize`, slots). */
   isLlamaCpp: boolean;
+  /** `owned_by` of the served model card (`radiance`, `vllm`, `strata` …). */
+  servedBy?: string;
   modelId?: string;
   /** Canonical served identity, distinct from a user-facing request alias. */
   modelAlias?: string;
@@ -667,6 +669,7 @@ export async function probeRemoteServer(
     }
     modelsEmpty = Array.isArray(models.data) && models.data.length === 0;
     strataModel = first?.owned_by === "strata";
+    info.servedBy = typeof first?.owned_by === "string" && first.owned_by ? first.owned_by : undefined;
     llamaSwapLoaded = first?.owned_by === "llama-swap" && (first.status as { value?: unknown } | undefined)?.value === "loaded"
       && typeof first.id === "string" && first.id ? first.id : undefined;
     strataInstanceId = typeof first?.meta?.instanceId === "string" ? first.meta.instanceId : undefined;
@@ -836,6 +839,7 @@ export function remoteModelInfoKey(info: RemoteServerInfo): string {
     info.lastKnownModel,
     info.vision,
     info.isLlamaCpp,
+    info.servedBy,
     // Router models added, removed, loaded or unloaded change the picker.
     info.routerCatalog,
   ].join("|");

@@ -145,6 +145,11 @@ def main():
             # falls back to its generic tool format, so only the plain prompt is ours.
             fixtures = [("plain", plain)] + ([] if source.get("noTools") else [("tools", history)])
             for fixture, messages in fixtures:
+                if fixture == "tools" and source.get("assistantAfterTools"):
+                    # Strict user/assistant alternation (llama.cpp PR #35025's
+                    # NemoChonk v15 template): a user turn may not follow tool
+                    # results directly, so the assistant answers in between.
+                    messages = messages[:-1] + [{"role": "assistant", "content": "It is an example."}] + messages[-1:]
                 if source.get("stringArguments"):
                     # OpenAI wire format: llama.cpp passes JSON-string arguments
                     # to templates that concatenate them (DeepSeek V3.1 / R1).
@@ -261,6 +266,25 @@ def main():
                 assert f"Thinking effort level: {effort}<|end_message|>" in outputs[mode, "plain"]
                 assert "<|content_thinking|>I need the file." in outputs[mode, "tools"]
                 assert '<|content_invoke_tool_json|>{"name":"read_file","args":{"path":"README.md"}}' in outputs[mode, "tools"]
+        if "NemoChonk" in source["id"]:
+            # Mistral 5 has no generation prompt: the model opens its own [THINK].
+            for mode in profile["modes"]:
+                assert outputs[mode, "plain"].endswith("[INST]Read README.md.[/INST]"), (source["id"], mode)
+                assert '[TOOL_CALLS]read_file[ARGS]{"path": "README.md"}' in outputs[mode, "tools"], (source["id"], mode)
+                assert "[TOOL_RESULTS]Example project.[/TOOL_RESULTS]" in outputs[mode, "tools"], (source["id"], mode)
+            # No off switch: the llama.cpp templates reject every other effort,
+            # so Copilot's none / medium / xhigh are not offered as presets.
+            for effort in ["none", "minimal", "medium", "xhigh"]:
+                context.update(messages=plain, reasoning_effort=effort)
+                try:
+                    compiled.render(**context)
+                except ValueError:
+                    continue
+                raise AssertionError(f"{source['id']}: reasoning_effort {effort} rendered")
+            # The merged llama.cpp template replays earlier reasoning; PR #35025's
+            # v15 template drops reasoning_content.
+            retained = "[THINK]I need the file.[/THINK]" in outputs["Think (High)", "tools"]
+            assert retained == (source["id"] != "Nu0p/NemoChonk-Nano-95B-A7B-Preview-GGUF"), (source["id"], retained)
         digest = hashlib.sha256(template.encode()).hexdigest()[:12]
         print(f'{source["id"]}@{source["revision"][:12]} template={digest}: {len(modes)} modes OK', flush=True)
     print(f"PASS: {count} template renders across {len(sources)} checkpoints")

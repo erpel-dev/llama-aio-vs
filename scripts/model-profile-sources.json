@@ -953,6 +953,73 @@
     }
   },
   {
+    "id": "ggml-org/NemoChonk-Nano-95B-A7B-Preview-GGUF",
+    "revision": "48991d10ec5bf9742ac5f36964b3109b393728db",
+    "gguf": "NemoChonk-Nano-95B-A7B-Preview-MXFP4.gguf",
+    "expect": {
+      "Think (Max)": {
+        "contains": [
+          "[MODEL_SETTINGS]{\"reasoning_effort\": \"max\"}[/MODEL_SETTINGS]"
+        ]
+      },
+      "Think (High)": {
+        "contains": [
+          "[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS]"
+        ]
+      },
+      "Think (Low)": {
+        "contains": [
+          "[MODEL_SETTINGS]{\"reasoning_effort\": \"low\"}[/MODEL_SETTINGS]"
+        ]
+      }
+    }
+  },
+  {
+    "id": "ggml-org/NemoChonk-Flash-422B-A24B-Preview-GGUF",
+    "revision": "7587a0b85c5fb146d069588cb2a7aa6912eb3af9",
+    "gguf": "NemoChonk-Flash-422B-A24B-Preview-MXFP4-00001-of-00003.gguf",
+    "expect": {
+      "Think (Max)": {
+        "contains": [
+          "[MODEL_SETTINGS]{\"reasoning_effort\": \"max\"}[/MODEL_SETTINGS]"
+        ]
+      },
+      "Think (High)": {
+        "contains": [
+          "[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS]"
+        ]
+      },
+      "Think (Low)": {
+        "contains": [
+          "[MODEL_SETTINGS]{\"reasoning_effort\": \"low\"}[/MODEL_SETTINGS]"
+        ]
+      }
+    }
+  },
+  {
+    "id": "Nu0p/NemoChonk-Nano-95B-A7B-Preview-GGUF",
+    "revision": "0d525ba91cf51a674ae7ee58d756006839d42fbb",
+    "gguf": "NemoChonk-Nano-95B-A7B-Preview-MXFP4-MTP.gguf",
+    "expect": {
+      "Think (Max)": {
+        "contains": [
+          "[MODEL_SETTINGS]{\"reasoning_effort\": \"max\"}[/MODEL_SETTINGS]"
+        ]
+      },
+      "Think (High)": {
+        "contains": [
+          "[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS]"
+        ]
+      },
+      "Think (Low)": {
+        "contains": [
+          "[MODEL_SETTINGS]{\"reasoning_effort\": \"low\"}[/MODEL_SETTINGS]"
+        ]
+      }
+    },
+    "assistantAfterTools": true
+  },
+  {
     "id": "XiaomiMiMo/MiMo-V2.5",
     "revision": "e810e497e21470fcaa726f403ecbf2c369cddb13",
     "expect": {

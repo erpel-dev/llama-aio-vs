@@ -279,6 +279,7 @@ describe("probeRemoteServer", () => {
       await listen();
       const info = await probeRemoteServer(base);
       assert.equal(info.modelCheckpoint, checkpoint, card.id);
+      assert.equal(info.servedBy, card.owned_by, card.id);
       assert.equal(info.modelPath, undefined, "the sidebar never treats a remote checkpoint as a local file");
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }

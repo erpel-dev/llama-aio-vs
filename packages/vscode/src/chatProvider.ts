@@ -7,6 +7,7 @@ import * as path from "path";
 import * as vscode from "vscode";
 import {
   applyModeToRequestBody,
+  adaptRequestToServer,
   applyReplacementsToSystemMessages,
   buildModeConfigurationSchema,
   buildReplacementStats,
@@ -1096,6 +1097,7 @@ export class LlamaAioChatProvider implements vscode.LanguageModelChatProvider {
       }
       applyModeToRequestBody(body, params);
     }
+    adaptRequestToServer(body, remote ? remoteInfo?.servedBy : undefined, modeSet);
 
     let toolChars = 0;
     if (tools?.length) {

@@ -711,6 +711,25 @@ describe("LlamaAioChatProvider requests", () => {
     });
   }
 
+  for (const [servedBy, topK] of [["radiance", 0], ["vllm", -1], [undefined, -1]]) {
+    it(`sends a NemoChonk request in the spelling a ${servedBy ?? "unlabelled"} server accepts`, async () => {
+      // Radiance refuses top_k -1 with HTTP 400; its 0 is the full candidate width.
+      servedModelId = "nemochonk-nano";
+      propsStatus = 404;
+      const { provider } = setup({ remote: true,
+        remoteInfo: { modelId: "nemochonk-nano", modelCheckpoint: "nemochonk-nano-native.rad", servedBy } });
+      const [model] = await provider.provideLanguageModelChatInformation({}, cancelToken().token);
+      assert.equal(provider.modeSetFor(model.id, undefined).familyLabel, "Mistral 5 Nano Preview");
+      await provider.provideLanguageModelChatResponse(model, [msg(Role.User, new TextPart("hello"))],
+        { modelConfiguration: { reasoningEffort: "low" } }, { report() {} }, cancelToken().token);
+      assert.deepEqual([lastBody.temperature, lastBody.top_p, lastBody.top_k, lastBody.min_p], [1, 1, topK, 0.005]);
+      // vLLM's Mistral tokenizer refuses any chat_template_kwargs with HTTP 400.
+      const vllm = servedBy === "vllm";
+      assert.deepEqual(lastBody.chat_template_kwargs, vllm ? undefined : { reasoning_effort: "low" });
+      assert.equal(lastBody.reasoning_effort, vllm ? "low" : undefined);
+    });
+  }
+
   for (const row of catalogs.legacyRows) {
     it(`uses the family label of legacy Strata entry ${row.id}`, async () => {
       servedModelId = row.id;

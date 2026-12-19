@@ -131,6 +131,7 @@ presets are likewise scenario recipes, not an effort ladder.
 | Leanstral 1.5 | **High**, No Think | Temperature 1; `reasoning_effort` high / none |
 | Mistral Small 4 | High, **No Think** | Temperature .7 (the card allows 0–.7 without reasoning); the template defaults to none |
 | Mistral Large 4 | **High**, Medium, Low | 1/.95; no off setting |
+| Mistral 5 Nano / Flash Preview (NemoChonk) | Max, **High**, Low | 1/1, min-p .005; no off setting. Earlier reasoning stays in the history |
 | MiMo V2.5 / V2.6 Flash / Pro (RL, MOPD) | **Think**, No Think | 1/.95 |
 | Step-3.5-Flash | **Agent**, Chat | Agent 1/.95; Chat .6/.95; always reasons |
 | Nanbeige4.2 3B | **Think**, No Think | .6/.95/20; preserves earlier thinking |
@@ -147,7 +148,9 @@ Slash-separated numeric recipes above mean temperature / top-p / top-k.
 Profiles reset frequency penalty to 0 and repeat penalty to 1 unless specified.
 They disable min-p unless specified, and disable top-k when no cutoff is given.
 Unspecified presence penalties are 0. This prevents unrelated request settings
-or server sampler defaults from silently changing a selected recipe. GPT-OSS
+or server sampler defaults from silently changing a selected recipe. A disabled
+top-k is sent as -1, except to Radiance (model cards `owned_by: "radiance"`),
+which refuses -1 and reads 0 as its full candidate width. GPT-OSS
 has no numeric sampler prescribed in its generation config: its unfiltered
 recipe is an extension choice. Nemotron's No Think preset uses the tool-calling
 sampler; Ornith's No Think sampler follows its Qwen base recipe.
@@ -303,7 +306,9 @@ checkpoint rule as Qwen4: a name followed only by publishing suffixes (quant
 type, `UD`, `GGUF`, `MXFP4`, a bundled `MTP` head, split numbering) is the
 checkpoint; any other word (`-Abliterated`, `-preview`, `-SFT`, a fine-tune
 prefix) makes it an unverified variant with no curated profile. A publisher's
-`author_` prefix (`Qwen_Qwen4-35B-A3B-Q4_K_M.gguf`) is not a fine-tune. The file
+`author_` prefix (`Qwen_Qwen4-35B-A3B-Q4_K_M.gguf`) or DevQuasar's `author.`
+prefix (`mistralai.NemoChonk-Nano-95B-A7B-Preview.f16.gguf.Q4_K_M.gguf`) is not
+a fine-tune. llama.cpp's `MXFP4_MOE` file type counts as a quant suffix. The file
 name or ID decides before GGUF `general.name`, since official GGUFs carry names
 such as `MiniCPM5-15B-A2.5B-job1616654-iter000164` (MiniCPM5) or `Huggingface`
 (Hy4-flash). A renamed GGUF falls back to its architecture (`ergo`,
@@ -350,6 +355,54 @@ so a llama-server `--alias` that extends the full checkpoint name with a word
 Short aliases such as `qwen4-35b` or `coder` identify nothing and do not.
 A name that is merely unrecognised, such as Strata's legacy
 `qwen3-coder-30b-iq1m`, vetoes nothing.
+
+Mistral 5 Nano Preview ([NemoChonk-Nano-95B-A7B-Preview](https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview))
+and Mistral 5 Flash Preview ([NemoChonk-Flash-422B-A24B-Preview](https://huggingface.co/mistralai/NemoChonk-Flash-422B-A24B-Preview))
+share one recipe. Both cards give temperature 1, top-p 1 and min-p .005, and
+`reasoning_effort` low / high / max with high as the default. Every template in
+use rejects any other effort and has no off switch: llama.cpp's merged
+`mistralai-NemoChonk.jinja`, the v15 template of the open
+[llama.cpp PR #35025](https://github.com/ggml-org/llama.cpp/pull/35025) and
+Radiance's `mistrallarge5.jinja`. So the picker offers Max, High and Low, and
+Copilot's `none` selects the default. The checkpoints ship only `tekken.json`,
+with no Jinja template, because vLLM renders through `mistral_common`. The
+llama.cpp and Radiance templates write each earlier `[THINK]` block back into
+the history, so the profiles preserve reasoning across tool turns. PR #35025's
+template drops `reasoning_content`. It also refuses a user turn straight after
+tool results (its role-alternation check), which the merged template accepts.
+
+They match strictly, because fine-tunes (`-Uncensored`, `-abliterated`,
+`-DankAttn`) were published on release day. The name may be spelled
+`NemoChonk-Nano-95B-A7B-Preview`, `Nemochonk Nano` (a GGUF `general.name`) or
+`mistral-5-nano`, followed only by publishing suffixes. These include
+llama.cpp's `MXFP4_MOE` file type and Radiance's `nemochonk-nano-native.rad`.
+llama.cpp's converter writes the MTP head into the main GGUF, so a
+`NemoChonk-…-MTP.gguf` is the full model. The standalone drafter is published
+as `mtp-NemoChonk-…` and stays excluded, as do `mmproj-` projectors. A GGUF
+whose `general.name` names neither model (one published GGUF reports the
+snapshot hash `9cd610c3`) falls back to the `nemochonk` architecture, which
+both models use. A remote server can also advertise `nemochonk` as a bare tag.
+
+Runtime support:
+
+- **llama.cpp:** support comes from [#35028](https://github.com/ggml-org/llama.cpp/pull/35028),
+  merged on December 17 at `80ca635e`. The first release with it is b13445
+  (b13443 and b13444 were never tagged). The launcher's version guard asks for b13445 or
+  newer for the `nemochonk` architecture. It covers text, vision, DSA sparse
+  attention and the MTP head for both sizes. #35025 (draft, branch `mistral5`) adds
+  long-context DSA work, the MTP recurrent replay and a faster conversion.
+- **Radiance:** support is the open WIP [pull request #1394](https://codeberg.org/StillDeadcode/radiance/pulls/1394)
+  (`mistrallarge5`), which serves Nano only. It parses Flash's
+  `gdp.decay.lower_bound` and `moe.router_bias_space` and refuses them by name
+  until they are verified. Radiance maps `enable_thinking: false` to low. These
+  profiles always send an explicit effort, so that mapping is never used.
+- **vLLM, including Mistral's fork:** the card serves the model with
+  `--tokenizer-mode mistral`. In that mode vLLM answers HTTP 400 to any
+  `chat_template_kwargs` and reads `reasoning_effort` as a top-level request
+  field. llama.cpp and Radiance expect it inside `chat_template_kwargs`. The
+  extension sends the top-level field when the model card says
+  `owned_by: "vllm"`, also for Mistral Small 4, Mistral Large 4 and Leanstral 1.5.
+  A proxy that hides `owned_by` gets the `chat_template_kwargs` form.
 
 Clef-Omni (`clef-omni`) is a decision model that scores typed options rather
 than generating chat text, and Kyutai Hibiki (`moshi`) is realtime speech
@@ -460,6 +513,7 @@ Additional author cards:
 - [Raon-1 mini, pinned](https://huggingface.co/KRAFTON/Raon-1-mini/blob/0e4f53b9a81dd0fac2da1cf0967a8a960b9f7e25/README.md): sampling and reasoning-effort notes.
 - [ERNIE-5.5-Flash-Preview, pinned](https://huggingface.co/baidu/ERNIE-5.5-Flash-Preview/blob/32b76b6af10728554292bfc0f53e5dbb827109b4/README.md) and its [generation config](https://huggingface.co/baidu/ERNIE-5.5-Flash-Preview/blob/32b76b6af10728554292bfc0f53e5dbb827109b4/generation_config.json): sampling 1/.95; thinking on by default, `reasoning_effort` low / medium / high (default high), off with `enable_thinking: false`. The repository ships no chat template, so it is not in the template check; the modes were rendered against Radiance's `deploy/chat-templates/ernie55-chat-template.jinja`.
 - [Hy4-flash, pinned](https://huggingface.co/tencent/Hy4-flash/blob/1e3e4005da28b6ef7f53c1298b09c8e00bfc659e/README.md): `reasoning_effort` `high` / `no_think`, sampling .9/1.
+- [Mistral 5 Nano Preview, pinned](https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview/blob/734979ee6f2e51b194a223139ce58b00f7a6dde2/README.md) and [Flash Preview, pinned](https://huggingface.co/mistralai/NemoChonk-Flash-422B-A24B-Preview/blob/418b84aa0a1f4c912fe220f544f515a44b259389/README.md): sampling 1/1, min-p .005; `reasoning_effort` low / high / max (default high). The repositories ship no Jinja template. The check renders the merged llama.cpp template embedded in ggml-org's [Nano](https://huggingface.co/ggml-org/NemoChonk-Nano-95B-A7B-Preview-GGUF/tree/48991d10ec5bf9742ac5f36964b3109b393728db) and [Flash](https://huggingface.co/ggml-org/NemoChonk-Flash-422B-A24B-Preview-GGUF/tree/7587a0b85c5fb146d069588cb2a7aa6912eb3af9) MXFP4 GGUFs and PR #35025's template embedded in [Nu0p's MXFP4-MTP GGUF](https://huggingface.co/Nu0p/NemoChonk-Nano-95B-A7B-Preview-GGUF/tree/0d525ba91cf51a674ae7ee58d756006839d42fbb). Nu0p's needs `assistantAfterTools`, because that template refuses a user turn straight after tool results. Radiance's [`mistrallarge5.jinja`](https://codeberg.org/hazyumps/radiance/src/commit/7b32124646ebf77201f35560fb063849a089e635/deploy/chat-templates/mistrallarge5.jinja) (PR #1394, Codeberg) was rendered separately with the same fixtures: all three presets, reasoning kept, and none / medium / xhigh rejected.
 
 - [Qwen4 35B-A3B, pinned](https://huggingface.co/Qwen/Qwen4-35B-A3B/blob/849378c8db0d4537b7c6731738147378729d8920/generation_config.json): thinking sampler 1/.95/20. The non-thinking recipe and effort levels come from the [original ggml-org GGUF card](https://huggingface.co/ggml-org/Qwen4-35B-A3B-GGUF-old/blob/139730111990ae9f6dee8c4660d15a3b7a127c95/README.md); ggml-org later moved that upload to `-old` and republished split GGUFs under the original name. The check below renders the templates embedded in the pinned current ggml-org Q4_K, original ggml-org Q4_K_M and Unsloth UD-Q4_K_XL GGUFs.
 
@@ -484,11 +538,11 @@ For gated Meta and Google repos, the sampler and template come from
 Unsloth's verbatim copies. Matching is by checkpoint name. An architecture
 fallback is used only where every published checkpoint shares one recipe:
 `minimax-m2`, `minimax-m3`, `exaone-moe`, `kolibri1`, `zaya1`, `k2-horizon`,
-`beam`, `xing4_0`, `limite`, `mistral-large4` and `ricursive`. Architectures
+`beam`, `xing4_0`, `limite`, `mistral-large4`, `ricursive` and `nemochonk`. Architectures
 such as `llama`, `gemma3`, `mistral3`, `seed_oss`, `hy_v3`, `olmo2`,
 `laguna`, `step35` and `deepseek2` carry many unrelated fine-tunes, so they
 stay generic unless a named checkpoint matches. On remote connections the
-eleven tags above count as bare architecture identities, like `qwen4exp`. Some
+twelve tags above count as bare architecture identities, like `qwen4exp`. Some
 also spell a checkpoint name (`minimax-m2`), so they are resolved only after
 every specific alias, path, served checkpoint, name and id. An unverified specific identity
 still blocks them.

@@ -12,6 +12,7 @@
  * sends enable_thinking=false with reasoning_effort=off.
  * Muse Glimmer: reasoning_strength (low | medium | high | xhigh); thinking cannot be off.
  * Gemma 4: enable_thinking on/off (template injects <|think|>); official top_k is 64.
+ * Mistral 5 (NemoChonk): reasoning_effort max | high | low; no off switch.
  */
 
 import type { ModelCapabilities } from "./ggufMetadata";
@@ -43,6 +44,11 @@ export interface ModelModeSet {
    * keep the user's Sampling settings and the sidebar leaves them editable.
    */
   samplingFree?: boolean;
+  /**
+   * vLLM renders this model through mistral_common (`--tokenizer-mode mistral`),
+   * which takes `reasoning_effort` only as a top-level request field.
+   */
+  mistralTokenizer?: boolean;
 }
 
 export interface ChatTemplateCaps {
@@ -742,7 +748,7 @@ const MINISTRAL3_14B_REASONING_MODES = thinkOnly("Ministral 3 14B Reasoning", { 
 const MINISTRAL3_REASONING_MODES = thinkOnly("Ministral 3 Reasoning (3B / 8B)", { temperature: 0.7, top_p: 0.95 });
 function mistralNoneHigh(label: string, o: ModelModeParams, defaultMode: string): ModelModeSet {
   return {
-    familyLabel: label, defaultMode, preserveReasoning: true,
+    familyLabel: label, defaultMode, preserveReasoning: true, mistralTokenizer: true,
     modes: {
       "Think (High)": { ...sampling(o), chat_template_kwargs: { reasoning_effort: "high" } },
       "No Think": { ...sampling(o), chat_template_kwargs: { reasoning_effort: "none" } },
@@ -753,6 +759,21 @@ const LEANSTRAL15_MODES = mistralNoneHigh("Leanstral 1.5", {}, "Think (High)");
 const MISTRAL_SMALL4_MODES = mistralNoneHigh("Mistral Small 4", { temperature: 0.7 }, "No Think");
 const MISTRAL_LARGE4_MODES = effortModes("Mistral Large 4", ["high", "medium", "low"], "high", sampling({ top_p: 0.95 }));
 MISTRAL_LARGE4_MODES.preserveReasoning = true;
+MISTRAL_LARGE4_MODES.mistralTokenizer = true;
+// Mistral 5 (NemoChonk) Nano and Flash Preview: both cards give 1/1, min-p .005
+// and reasoning_effort low | high | max (default high). There is no off switch:
+// llama.cpp's and Radiance's templates raise on any other effort. Both replay
+// earlier [THINK] blocks in the history, so reasoning is preserved.
+function mistral5Modes(label: string): ModelModeSet {
+  const set = effortModes(label, ["max", "high", "low"], "high", sampling({ min_p: 0.005 }));
+  set.preserveReasoning = true;
+  set.mistralTokenizer = true;
+  return set;
+}
+const MISTRAL5_NANO_MODES = mistral5Modes("Mistral 5 Nano Preview");
+const MISTRAL5_FLASH_MODES = mistral5Modes("Mistral 5 Flash Preview");
+/** The `nemochonk` architecture fallback: Nano and Flash share the recipe and template. */
+const MISTRAL5_MODES = mistral5Modes("Mistral 5 Preview");
 const MIMO_V2_MODES = hybrid("MiMo V2.5 / V2.6", { top_p: 0.95 });
 // StepFun Step-3.5-Flash: chat .6/.95; reasoning and agent 1.0/.95.
 const STEP35_FLASH_MODES: ModelModeSet = {
@@ -879,6 +900,11 @@ const NAMED_CHECKPOINTS: ReadonlyArray<NamedCheckpoint> = [
   { name: /leanstral[-_ ]1[._]5[-_ ]119b[-_ ]a6b/, profile: LEANSTRAL15_MODES },
   { name: /mistral[-_ ]small[-_ ]4[-_ ]119b[-_ ]2603/, profile: MISTRAL_SMALL4_MODES },
   { name: /mistral[-_ ]large[-_ ]4[-_ ]1t[-_ ]a52b/, profile: MISTRAL_LARGE4_MODES },
+  // Mistral 5 (NemoChonk): strict, since fine-tunes (`-Uncensored`, `-abliterated`)
+  // were published on release day. GGUF names may omit the size (`Nemochonk Nano`),
+  // and the cards title them `Mistral 5 Nano` / `Mistral 5 Flash`.
+  { name: /(?:nemo[-_ ]?chonk|mistral[-_ ]?5)[-_ ]nano(?:[-_ ]95b[-_ ]a7b)?(?:[-_ ]preview)?/, profile: MISTRAL5_NANO_MODES },
+  { name: /(?:nemo[-_ ]?chonk|mistral[-_ ]?5)[-_ ]flash(?:[-_ ]422b[-_ ]a24b)?(?:[-_ ]preview)?/, profile: MISTRAL5_FLASH_MODES },
   { name: /mimo[-_ ]v2[._](?:5|6[-_ ](?:flash|pro)[-_ ](?:rl|mopd))/, profile: MIMO_V2_MODES },
   { name: /step[-_ ]3[._]5[-_ ]flash/, profile: STEP35_FLASH_MODES },
   { name: /nanbeige[-_ ]?4[._]2[-_ ]3b/, profile: NANBEIGE42_MODES },
@@ -906,11 +932,11 @@ function haystack(caps?: ModelCapabilities, modelId?: string): string {
 }
 
 /**
- * One token of a GGUF publishing suffix: quant type, `UD`, `GGUF`, `MXFP4`, a
- * bundled `MTP` head, or ggml-org's `-old` rename.
+ * One token of a GGUF publishing suffix: quant type, `UD`, `GGUF`, `MXFP4` (and
+ * llama.cpp's `MXFP4_MOE` file type), a bundled `MTP` head, or ggml-org's `-old` rename.
  */
 const CHECKPOINT_SUFFIX_TOKEN =
-  /^(?:gguf|old|ud|mtp|bf16|f16|f32|fp8|fp16|mxfp4|nvfp4|[it]?q[1-8](?:_(?:\d+|k|s|m|l|xl|xs|xxs|nl))*)$/;
+  /^(?:gguf|old|ud|mtp|bf16|f16|f32|fp8|fp16|mxfp4(?:_moe)?|nvfp4|[it]?q[1-8](?:_(?:\d+|k|s|m|l|xl|xs|xxs|nl))*)$/;
 /**
  * Radiance `.rad` container tokens, from its data/recipes names and published
  * repos. Each names how the same weights are stored, never a retrained model:
@@ -958,8 +984,9 @@ function checkpointIdentity(identity: string | undefined, name: RegExp): "base" 
     return undefined; // Part of a longer word, e.g. "ergonomics".
   }
   // `Qwen_Qwen4-35B-A3B-Q4_K_M.gguf`: a publisher's `author_` prefix, not a fine-tune.
-  // Re-uploads can chain them (`publisher_Nanbeige_Nanbeige4.3-33B`).
-  if (hit.index > 0 && !/^(?:[a-z0-9][a-z0-9.-]*_)+$/.test(text.slice(0, hit.index))) return "variant";
+  // Re-uploads can chain them (`publisher_Nanbeige_Nanbeige4.3-33B`), and DevQuasar
+  // writes `author.` (`mistralai.NemoChonk-Nano-95B-A7B-Preview.f16.gguf.Q4_K_M.gguf`).
+  if (hit.index > 0 && !/^(?:[a-z0-9][a-z0-9.-]*[_.])+$/.test(text.slice(0, hit.index))) return "variant";
   const rest = text.slice(hit.index + hit[0].length)
     .replace(/\.(?:gguf|rad)$/, "")
     .replace(/[-_]\d{5}-of-\d{5}$/, "")
@@ -1156,6 +1183,7 @@ const SURVEY_ARCHITECTURE_PROFILES: Readonly<Record<string, ModelModeSet>> = {
   limite: LIMITE_MODES,
   "mistral-large4": MISTRAL_LARGE4_MODES,
   ricursive: RIPPLE65_MODES,
+  nemochonk: MISTRAL5_MODES,
 };
 
 /** `resolveModelModes` with the reason; the single implementation of profile matching. */
@@ -1215,12 +1243,16 @@ function withoutBundledRadianceDrafters(h: string): string {
 
 function profileVariantExcluded(hay: string): boolean {
   const h = withoutBundledRadianceDrafters(hay);
-  // These published Swift packages contain the full model plus an MTP head,
+  // These published Swift and NemoChonk packages contain the full model plus an MTP head,
   // not a standalone prediction sidecar. Keep all other draft exclusions.
-  const withoutBundledSwiftMtp = h.replace(/\bswift-1\.5-qwen3\.8-27b-gsq-rco-(?:iq2[-_]xs|iq2[-_]s|iq3[-_]xxs|iq3[-_]s)-mtp\.gguf(?=$|\s)/g, "");
+  const withoutBundledMtp = h.replace(/\bswift-1\.5-qwen3\.8-27b-gsq-rco-(?:iq2[-_]xs|iq2[-_]s|iq3[-_]xxs|iq3[-_]s)-mtp\.gguf(?=$|\s)/g, "")
+    // llama.cpp's NemoChonk converter writes the MTP head into the main GGUF
+    // (`NemoChonk-Nano-95B-A7B-Preview-MXFP4-MTP.gguf`, 60 GB); its standalone
+    // drafter is published as `mtp-NemoChonk-…`, which the prefix rule excludes.
+    .replace(/\bnemo-?chonk-(?:nano|flash)[\w.-]*-mtp\.gguf(?=$|\s)/g, "");
   return /(?:^|[\s])(?:mmproj|mtp)[-_.]/.test(h)
     || /(?:^|[-_.\s])mmproj(?:$|[-_.\s])/.test(h)
-    || /-mtp\.gguf(?:$|\s)/.test(withoutBundledSwiftMtp)
+    || /-mtp\.gguf(?:$|\s)/.test(withoutBundledMtp)
     || /(?:^|[-_.\s])dflash\d*(?:$|[-_.\s])/.test(h)
     || /(?:^|[-_.\s])dspark\d*(?:$|[-_.\s])/.test(h)
     || /(?:^|[-_.\s])draft(?:$|[-_.\s])/.test(h)
@@ -1430,6 +1462,36 @@ export function quickestModeName(modeSet: ModelModeSet): string {
   }
   if (best) return best.name;
   return modeSet.modes[modeSet.defaultMode] ? modeSet.defaultMode : entries[0]?.[0] ?? modeSet.defaultMode;
+}
+
+/**
+ * Spell a request the way the serving engine accepts it.
+ *
+ * Sampler: profiles write "no top-k filter" as -1 (llama.cpp treats any value <= 0 as off; vLLM and
+ * SGLang take -1, and SGLang refuses 0). Radiance refuses -1 with HTTP 400
+ * (core/server/oai.cpp, kSamplerRanges: "must be >= 0"); its 0 samples the
+ * full candidate width, so 0 is the same setting there.
+ *
+ * Template kwargs: with a Mistral tokenizer, vLLM answers HTTP 400 to any
+ * `chat_template_kwargs`, even an empty object (vllm/tokenizers/mistral.py,
+ * validate_request_params), and reads the top-level `reasoning_effort`. If the
+ * model is served through a Jinja template instead, vLLM merges that field into
+ * the template kwargs, so the top-level spelling works either way.
+ */
+export function adaptRequestToServer(
+  body: Record<string, unknown>,
+  servedBy: string | undefined,
+  modeSet?: ModelModeSet
+): void {
+  if (servedBy === "radiance" && typeof body.top_k === "number" && body.top_k < 0) body.top_k = 0;
+  if (servedBy !== "vllm" || !body.chat_template_kwargs) return;
+  const kwargs = { ...(body.chat_template_kwargs as Record<string, unknown>) };
+  if (modeSet?.mistralTokenizer && typeof kwargs.reasoning_effort === "string") {
+    body.reasoning_effort = kwargs.reasoning_effort;
+    delete kwargs.reasoning_effort;
+  }
+  if (Object.keys(kwargs).length) body.chat_template_kwargs = kwargs;
+  else delete body.chat_template_kwargs;
 }
 
 /** Merge mode sampling + chat_template_kwargs into an OpenAI chat body. */

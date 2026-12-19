@@ -574,6 +574,8 @@ describe("architecture survey profiles", () => {
       ["mistralai/Ministral-3-14B-Reasoning-2512", "Ministral 3 14B Reasoning"],
       ["mistralai/Ministral-3-3B-Reasoning-2512", "Ministral 3 Reasoning (3B / 8B)"],
       ["mistralai/Mistral-Large-4-1T-A52B", "Mistral Large 4"], ["XiaomiMiMo/MiMo-V2.6-Pro-RL", "MiMo V2.5 / V2.6"],
+      ["mistralai/NemoChonk-Nano-95B-A7B-Preview", "Mistral 5 Nano Preview"],
+      ["mistralai/NemoChonk-Flash-422B-A24B-Preview", "Mistral 5 Flash Preview"],
       ["IFM/K2-Horizon-MoVA-36B-A4B", "K2-Horizon"], ["Aleph-Alpha/Bienenelfe-1", "Kolibri-1"],
       ["openbmb/MiniCPM5-1B", "MiniCPM5 1B"], ["openbmb/MiniCPM5-2B", "MiniCPM5 2B"],
     ] as const) {
@@ -685,7 +687,7 @@ describe("architecture survey profiles", () => {
     for (const [arch, label] of [["minimax-m2", "MiniMax M2"], ["minimax-m3", "MiniMax M3"], ["exaone-moe", "K-EXAONE"],
       ["kolibri1", "Kolibri-1"], ["zaya1", "ZAYA1 8B"], ["k2-horizon", "K2-Horizon"], ["beam", "Beam 1.0"],
       ["xing4_0", "Xing4.0 29B-A4B"], ["limite", "Limite 1B Violetto"], ["mistral-large4", "Mistral Large 4"],
-      ["ricursive", "Ripple 65B Preview"]] as const) {
+      ["ricursive", "Ripple 65B Preview"], ["nemochonk", "Mistral 5 Preview"]] as const) {
       const match = explainModelModes(denseCaps({ architecture: arch, name: "Huggingface", path: "/m/model-Q4_K_M.gguf" }));
       assert.equal(match.via, "architecture", arch);
       assert.equal(match.profile?.familyLabel, label, arch);
