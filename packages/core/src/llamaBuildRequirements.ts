@@ -33,7 +33,7 @@ export const LLAMA_BUILD_REQUIREMENTS: readonly LlamaBuildRequirement[] = [
   // is older.
   { model: "Mistral 5 (NemoChonk)", minBuild: 13445, pullRequest: 35028, architectures: ["nemochonk"] },
   // The 2026-12-10 rename: Bienenelfe-Mini GGUFs say `bienenelfe1`; older builds know only `kolibri1`.
-  { model: "Aleph Alpha Bienenelfe", minBuild: 13173, pullRequest: 34301, architectures: ["bienenelfe1"] },
+  { model: "Aleph Alpha Bienenelfe", minBuild: 13172, pullRequest: 34301, architectures: ["bienenelfe1"] },
   { model: "Qwen4-35B-A3B", minBuild: 12969, pullRequest: 33626, tokenizerPres: ["qwen4"] },
   { model: "Amazon Ergo", minBuild: 12938, pullRequest: 33485, architectures: ["ergo"] },
   { model: "Cloudflare Clef-Omni", minBuild: 12920, pullRequest: 33354, architectures: ["clef-omni"] },
@@ -45,7 +45,7 @@ export const LLAMA_BUILD_REQUIREMENTS: readonly LlamaBuildRequirement[] = [
   { model: "Inkling 2 Mini", minBuild: 12600, pullRequest: 32694, architectures: ["inkling2_loop"] },
   { model: "Domyn Edge 4B", minBuild: 12568, pullRequest: 32559, architectures: ["domynedge"], tokenizerPres: ["domyn-edge", "f2llmv2"] },
   // The official Bienenelfe 1.1 GGUF still uses this name.
-  { model: "Aleph Alpha Kolibri-1 / Bienenelfe 1.1", minBuild: 11710, pullRequest: 30673, architectures: ["kolibri1"] },
+  { model: "Aleph Alpha Kolibri-1 / Bienenelfe 1.1", minBuild: 11709, pullRequest: 30673, architectures: ["kolibri1"] },
 ];
 
 /** Metadata keys {@link readModelCapabilities} keeps for this table. */

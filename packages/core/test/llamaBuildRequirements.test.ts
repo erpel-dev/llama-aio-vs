@@ -50,8 +50,8 @@ describe("modelBuildRequirement", () => {
       [{ architecture: "inkling2_loop" }, 12600],
       [{ architecture: "domynedge", tokenizerPre: "domyn-edge" }, 12568],
       // Official Bienenelfe-Mini GGUF; the 1.1 GGUF keeps the pre-rename name.
-      [{ architecture: "bienenelfe1", tokenizerPre: "qwen2" }, 13173],
-      [{ architecture: "kolibri1", tokenizerPre: "qwen2" }, 11710],
+      [{ architecture: "bienenelfe1", tokenizerPre: "qwen2" }, 13172],
+      [{ architecture: "kolibri1", tokenizerPre: "qwen2" }, 11709],
     ];
     for (const [model, build] of cases) assert.equal(modelBuildRequirement(model)?.minBuild, build, JSON.stringify(model));
   });
@@ -60,9 +60,16 @@ describe("modelBuildRequirement", () => {
     const support = checkModelBuildSupport({ architecture: "bienenelfe1" }, { tag: "b13171" });
     assert.equal(support.status, "too-old");
     assert.match(describeBuildRequirement(support as Extract<typeof support, { status: "too-old" }>),
-      /Aleph Alpha Bienenelfe needs llama\.cpp b13173 or newer \(ggml-org\/llama\.cpp#34301\); the installed build is b13171\./);
-    assert.equal(checkModelBuildSupport({ architecture: "bienenelfe1" }, { tag: "b13173" }).status, "ok");
+      /Aleph Alpha Bienenelfe needs llama\.cpp b13172 or newer \(ggml-org\/llama\.cpp#34301\); the installed build is b13171\./);
     assert.equal(checkModelBuildSupport({ architecture: "kolibri1" }, { tag: "b13171" }).status, "ok");
+  });
+
+  it("puts each Bienenelfe boundary on the tag that points at its support commit", () => {
+    // b13172 → a9760f820 (#34301, the rename); b11709 → 62318cd57 (#30673).
+    for (const [architecture, minimum] of [["bienenelfe1", 13172], ["kolibri1", 11709]] as const) {
+      assert.equal(checkModelBuildSupport({ architecture }, { tag: `b${minimum}` }).status, "ok", architecture);
+      assert.equal(checkModelBuildSupport({ architecture }, { tag: `b${minimum - 1}` }).status, "too-old", architecture);
+    }
   });
 
   it("identifies Apertus v1.5 by its new metadata key", () => {

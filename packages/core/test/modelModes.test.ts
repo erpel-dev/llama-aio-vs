@@ -714,6 +714,9 @@ describe("architecture survey profiles", () => {
     assert.equal(of({ architecture: "bienenelfe1", name: "Bienenelfe-Mini", path: "/m/model.gguf" }), "name Bienenelfe 1.1 / Mini");
     assert.equal(of({ architecture: "kolibri1", name: "Kolibri 1.1", path: "/m/model.gguf" }), "name Bienenelfe 1.1 / Mini");
     assert.equal(of({ architecture: "kolibri1", name: "Kolibri 1", path: "/m/Kolibri-1-Q4_K_M.gguf" }), "name Kolibri-1");
+    // A fine-tune file that kept the 1.1 general.name is still the Kolibri-1 variant it names.
+    assert.equal(of({ architecture: "kolibri1", name: "Kolibri 1.1", path: "/m/Kolibri-1-abliterated-Q4_K_M.gguf" }), "unverified ");
+    assert.equal(of({ architecture: "kolibri1", name: "Kolibri 1", path: "/m/Bienenelfe-1.1-abliterated-Q4_K_M.gguf" }), "unverified ");
     // Base is excluded; SFT is not the published chat recipe.
     assert.equal(of({ architecture: "bienenelfe1", path: "/m/Bienenelfe-Mini-Base-Q4_K_M.gguf" }), "excluded ");
     assert.equal(of({ architecture: "bienenelfe1", path: "/m/Bienenelfe-Mini-SFT-Q4_K_M.gguf" }), "unverified ");
@@ -727,5 +730,18 @@ describe("architecture survey profiles", () => {
     assert.equal(mini.preserveReasoning, true);
     assert.equal(quickestModeName(mini), "No Think");
     assert.equal(resolveModelModes(undefined, "Kolibri-1")!.modes["Think (High)"].top_p, 0.97);
+  });
+
+  it("keeps an advertised Bienenelfe-Mini-SFT unverified beside a shorter Mini alias", () => {
+    const of = (info: Parameters<typeof explainRemoteModelModes>[0]) => {
+      const match = explainRemoteModelModes(info);
+      return [match.via, match.identityField, match.identity].join(" ");
+    };
+    assert.equal(of({ modelId: "Aleph-Alpha/Bienenelfe-Mini-SFT", modelAliases: ["Bienenelfe-Mini"] }),
+      "unverified id Aleph-Alpha/Bienenelfe-Mini-SFT");
+    assert.equal(of({ modelAlias: "Bienenelfe-Mini-SFT", modelAliases: ["Bienenelfe-Mini"] }), "unverified alias Bienenelfe-Mini-SFT");
+    assert.equal(of({ modelAliases: ["Bienenelfe-Mini", "Bienenelfe-Mini-SFT"] }), "unverified aliases Bienenelfe-Mini-SFT");
+    // An unrelated id does not veto the alias.
+    assert.equal(of({ modelId: "local-model", modelAliases: ["Bienenelfe-Mini"] }), "name aliases Bienenelfe-Mini");
   });
 });
