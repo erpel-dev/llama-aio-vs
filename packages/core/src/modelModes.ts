@@ -11,6 +11,7 @@
  * Qwen4-35B-A3B (also qwen4exp): reasoning_effort xhigh | high | low; No Think
  * sends enable_thinking=false with reasoning_effort=off.
  * Muse Glimmer: reasoning_strength (low | medium | high | xhigh); thinking cannot be off.
+ * Muse Glimmer 1.5: reasoning_effort (same levels, default xhigh); thinking cannot be off.
  * Gemma 4: enable_thinking on/off (template injects <|think|>); official top_k is 64.
  * Mistral 5 (NemoChonk): reasoning_effort max | high | low; no off switch.
  */
@@ -257,6 +258,35 @@ const GLIMMER_THINKING_MODES: ModelModeSet = {
     },
     "Think (Low)": {
       chat_template_kwargs: { reasoning_strength: "low" },
+      ...GEMMA4_GLIMMER_SAMPLING,
+    },
+  },
+};
+
+/**
+ * Muse Glimmer 1.5 — same sampler and architecture as 1.0, but its template
+ * reads reasoning_effort and ignores 1.0's reasoning_strength, so the 1.0
+ * profile would leave every mode at the template default (xhigh).
+ * https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B
+ */
+const GLIMMER15_THINKING_MODES: ModelModeSet = {
+  familyLabel: "Glimmer 1.5",
+  defaultMode: "Think (XHigh)",
+  modes: {
+    "Think (XHigh)": {
+      chat_template_kwargs: { reasoning_effort: "xhigh" },
+      ...GEMMA4_GLIMMER_SAMPLING,
+    },
+    "Think (High)": {
+      chat_template_kwargs: { reasoning_effort: "high" },
+      ...GEMMA4_GLIMMER_SAMPLING,
+    },
+    "Think (Medium)": {
+      chat_template_kwargs: { reasoning_effort: "medium" },
+      ...GEMMA4_GLIMMER_SAMPLING,
+    },
+    "Think (Low)": {
+      chat_template_kwargs: { reasoning_effort: "low" },
       ...GEMMA4_GLIMMER_SAMPLING,
     },
   },
@@ -1083,7 +1113,10 @@ function namedProfile(h: string): ModelModeSet | undefined {
   if (/\bqwen3[-_ ].*?[-_ ]thinking[-_ ]2507(?:\b|_)/.test(h)) return QWEN3_THINKING_ONLY_MODES;
   if (isQwen4expFamily(h)) return QWEN4EXP_THINKING_MODES;
   if (isQwen38Family(h)) return QWEN38_THINKING_MODES;
-  if (isGlimmerFamily(h)) return GLIMMER_THINKING_MODES;
+  if (isGlimmer15Family(h)) return GLIMMER15_THINKING_MODES;
+  // Every published 1.5 name says 1.5, so an unversioned Glimmer name is 1.0.
+  // The bare architecture tag names neither.
+  if (isGlimmerFamily(h) && !/^muse[-_ ]?glimmer$/.test(h.trim())) return GLIMMER_THINKING_MODES;
   if (isGemma4Family(h)) return GEMMA4_THINKING_MODES;
   if (/\bqwen[-_ ]?3[._][56](?=$|[-_.\s/\\])/.test(h)) return QWEN35_THINKING_MODES;
   if (/\bqwen3[-_ ]coder(?:\b|_)/.test(h)) return undefined;
@@ -1132,6 +1165,12 @@ export function isQwen38Family(hay: string): boolean {
 export function isGlimmerFamily(hay: string): boolean {
   const h = hay.toLowerCase();
   return /\bmuse[-_ ]?glimmer\b/.test(h);
+}
+
+/** Muse Glimmer 1.5 (`Muse-Glimmer-1.5-30B`, `Muse Glimmer 1.5 30B`, `museglimmer-1.5`, `museglimmer15`). */
+export function isGlimmer15Family(hay: string): boolean {
+  const h = hay.toLowerCase();
+  return /\bmuse[-_ ]?glimmer[-_ ]?(?:1[._]5|15)(?![\d.]*\d|b\b)/.test(h);
 }
 
 /** Gemma 4 language GGUFs — not Gemma 2/3, not the gemma4-assistant MTP sidecar. */
@@ -1242,7 +1281,9 @@ export function explainModelModes(caps?: ModelCapabilities, modelId?: string): P
   if (/^qwen3(?:moe)?$/.test(arch)) return byArch(QWEN3_THINKING_MODES);
   // Spark X2.5 and X2.6 share spark2_5; architecture alone cannot select
   // their different controls (some published GGUF names are just "Dense F32").
-  if (isGlimmerFamily(arch)) return byArch(GLIMMER_THINKING_MODES);
+  // `muse-glimmer` is shared by Glimmer 1.0 (reasoning_strength) and 1.5
+  // (reasoning_effort); neither the tokenizer nor other metadata tells them
+  // apart (third-party 1.5 GGUFs say `llama4` like 1.0), so only a name can.
   if (isGemma4Family(arch)) return byArch(GEMMA4_THINKING_MODES);
   return { via: "generic" };
 }

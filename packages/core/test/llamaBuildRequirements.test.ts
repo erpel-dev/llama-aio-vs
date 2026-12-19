@@ -52,6 +52,9 @@ describe("modelBuildRequirement", () => {
       // Official Bienenelfe-Mini GGUF; the 1.1 GGUF keeps the pre-rename name.
       [{ architecture: "bienenelfe1", tokenizerPre: "qwen2" }, 13172],
       [{ architecture: "kolibri1", tokenizerPre: "qwen2" }, 11709],
+      // Official Muse Glimmer 1.5 GGUF; third-party 1.5 and all 1.0 GGUFs say llama4.
+      [{ architecture: "muse-glimmer", tokenizerPre: "inkling2" }, 12406],
+      [{ architecture: "muse-glimmer", tokenizerPre: "llama4" }, 10353],
     ];
     for (const [model, build] of cases) assert.equal(modelBuildRequirement(model)?.minBuild, build, JSON.stringify(model));
   });
@@ -62,6 +65,19 @@ describe("modelBuildRequirement", () => {
     assert.match(describeBuildRequirement(support as Extract<typeof support, { status: "too-old" }>),
       /Aleph Alpha Bienenelfe needs llama\.cpp b13172 or newer \(ggml-org\/llama\.cpp#34301\); the installed build is b13171\./);
     assert.equal(checkModelBuildSupport({ architecture: "kolibri1" }, { tag: "b13171" }).status, "ok");
+  });
+
+  it("asks for Inkling 2's tokenizer before loading Meta's Glimmer 1.5 GGUF", () => {
+    const official = { architecture: "muse-glimmer", tokenizerPre: "inkling2" };
+    const support = checkModelBuildSupport(official, { tag: "b12405" });
+    assert.equal(support.status, "too-old");
+    assert.match(describeBuildRequirement(support as Extract<typeof support, { status: "too-old" }>),
+      /Muse Glimmer 1\.5 \/ Inkling 2 tokenizer needs llama\.cpp b12406 or newer \(ggml-org\/llama\.cpp#32217\)/);
+    // b12406 → 5c008e000 (#32217). b10353 is the first tag after 62bf73d25 (#26841).
+    assert.equal(checkModelBuildSupport(official, { tag: "b12406" }).status, "ok");
+    assert.equal(checkModelBuildSupport({ architecture: "muse-glimmer", tokenizerPre: "llama4" }, { tag: "b12405" }).status, "ok");
+    assert.equal(checkModelBuildSupport({ architecture: "muse-glimmer" }, { tag: "b10353" }).status, "ok");
+    assert.equal(checkModelBuildSupport({ architecture: "muse-glimmer" }, { tag: "b10352" }).status, "too-old");
   });
 
   it("puts each Bienenelfe boundary on the tag that points at its support commit", () => {

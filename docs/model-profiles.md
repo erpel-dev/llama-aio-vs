@@ -77,6 +77,7 @@ presets are likewise scenario recipes, not an effort ladder.
 | Hy4-flash | **Think (High)**, No Think | .9/1; `reasoning_effort` `high` or `no_think`, the only values the template accepts |
 | Gemma 4 | **Think**, No Think | 1/.95/64 |
 | Muse Glimmer | XHigh, **High**, Medium, Low | 1/.95/64; uses reasoning_strength; always thinks |
+| Muse Glimmer 1.5 | **XHigh**, High, Medium, Low | 1/.95/64; uses reasoning_effort (ignores reasoning_strength); always thinks |
 | Llama 3.1 8B / 3.2 1B, 3B / 3.3 70B Instruct | **No Think** only | .6/.9 from Meta's generation config (3.1 70B's copy was not readable, so it stays generic) |
 | Llama 4 Scout / Maverick Instruct | **No Think** only | .6/.9 |
 | Gemma 3 1B / 4B / 12B / 27B IT (incl. QAT) | **No Think** only | 1/.95/64. The template has no tool role |
@@ -342,7 +343,11 @@ Radiance's spellings as well (`glm53-flash`, `spark-x26-4b`). So
 `glm-5.3-flash-uncensored` and `spark-x26-4b-dpo` are unverified variants.
 Muse Glimmer still matches loosely, because its published GGUFs carry
 free-form suffixes such as `KQuant-17GB`. A Glimmer fine-tune is therefore not
-told apart from the checkpoint.
+told apart from the checkpoint. Glimmer 1.5 shares 1.0's architecture and
+tokenizer, so only the name separates them: a name with `1.5` (or Radiance's
+`museglimmer15`) gets the 1.5 profile, and an unversioned Glimmer name is 1.0,
+because every published 1.5 name carries its version. The `muse-glimmer`
+architecture alone selects neither.
 
 On a remote connection, each specific identity (alias, `/props` model path,
 served checkpoint, name, id) is checked on its own. The served checkpoint is
@@ -431,14 +436,15 @@ whose name and `general.name` both omit v1.5 (the 70B's `apertus-70b-Q4_K_M.gguf
 
 Published `alias_of`, `aliases`, and `meta.aliases` can identify an opaque model
 too; conflicting alias families leave sampling free. A bare GGUF architecture
-tag (`qwen4exp`, `gemma4`, `gemma4_unified`, `muse-glimmer`) is shared by several
+tag (`qwen4exp`, `gemma4`, `gemma4_unified`) is shared by several
 checkpoints, so remote resolution consults it last: first the specific alias,
 path, name and ID, then specific entries of the advertised alias list, then any
 bare tag. A bare tag therefore never overrides a specific identity that names
 another family, and contradicting specific aliases stay unverified rather than
 falling back to the tag's family. A specific identity that names an
-unverified variant also blocks the bare-tag fallback. This applies equally to Gemma 4 and Glimmer
-servers, which previously took the tag's family in both cases. Human-readable `meta.label`
+unverified variant also blocks the bare-tag fallback. This applies equally to Gemma 4
+servers, which previously took the tag's family in both cases. A bare `muse-glimmer`
+tag selects no profile, since Glimmer 1.0 and 1.5 use different controls. Human-readable `meta.label`
 is accepted from compatible forks as well as Strata. Alias changes invalidate
 picker probes so a reused served ID cannot keep another model's profile.
 See the [Strata/Maya catalog audit](remote-catalog-audit.md) for the complete
@@ -527,7 +533,8 @@ Additional author cards:
 - [Nanbeige4.3 33B, pinned](https://huggingface.co/Nanbeige/Nanbeige4.3-33B/blob/c1093c501cc6460427c0ac634db7223d0450c0ee/README.md): agent/chat samplers, binary thinking control, reasoning-history policy, XML tools, and 512K model context.
 - [Nanbeige4.3 3B, pinned](https://huggingface.co/Nanbeige/Nanbeige4.3-3B/blob/e46ac262e4e8baad8ac4c34ea96e49ab4d3a81de/README.md) and [official GGUF card, pinned](https://huggingface.co/Nanbeige/Nanbeige4.3-3B-GGUF/blob/fe50591c889c2beeb957f0bc39a9bec23783846f/README.md): agent/chat samplers with top-k 20, binary thinking control, reasoning-history policy, XML tools, and 512K model context; architecture is the upstream `nanbeige` looped layout shared with 4.2 3B.
 - [Bonsai 2 27B, pinned](https://huggingface.co/prism-ml/Ternary-Bonsai-2-27B-gguf/blob/b072e1d3b35a0a630cece372c2127528e0994386/README.md): sampler and supported efforts; the repository publishes GGUFs, so template verification uses its Qwen3.8 base rather than claiming a direct Bonsai template render.
-- [Muse Glimmer, pinned](https://huggingface.co/meta-models/Muse-Glimmer-30B-GGUF/blob/b44f1072cf75e918a1b82a3a17b45c4389b076e7/README.md): existing reasoning_strength controls and sampler; no standalone author template was available for this check.
+- [Muse Glimmer, pinned](https://huggingface.co/meta-models/Muse-Glimmer-30B-GGUF/blob/b44f1072cf75e918a1b82a3a17b45c4389b076e7/README.md): reasoning_strength controls and sampler; the [author template](https://huggingface.co/meta-models/Muse-Glimmer-30B/blob/1b461a261934254dc8f8a1cdce71687c72498b50/chat_template.jinja) verifies all four efforts.
+- [Muse Glimmer 1.5, pinned](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B/blob/4bc2b4050e6e7ea0d989131dbe55d7eb5b1a72aa/README.md): reasoning_effort (low / medium / high / xhigh, default xhigh) and the unchanged 1.0 sampler from `generation_config.json`; the author template and the [official GGUF](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B-GGUF/tree/916bf4e6737f6e99751310a7d4c569f21da516aa) render each effort's reasoning budget (8 / 32 / 256 / 512).
 
 ### Architecture coverage
 

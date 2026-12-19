@@ -44,8 +44,13 @@ export const LLAMA_BUILD_REQUIREMENTS: readonly LlamaBuildRequirement[] = [
   { model: "Kyutai Hibiki (Moshi)", minBuild: 12619, pullRequest: 32491, architectures: ["moshi"] },
   { model: "Inkling 2 Mini", minBuild: 12600, pullRequest: 32694, architectures: ["inkling2_loop"] },
   { model: "Domyn Edge 4B", minBuild: 12568, pullRequest: 32559, architectures: ["domynedge"], tokenizerPres: ["domyn-edge", "f2llmv2"] },
+  // Inkling 2's pre-tokenizer (b12406 → 5c008e000). Meta's official Muse
+  // Glimmer 1.5 GGUF uses it; third-party 1.5 GGUFs keep 1.0's `llama4`.
+  { model: "Muse Glimmer 1.5 / Inkling 2 tokenizer", minBuild: 12406, pullRequest: 32217, tokenizerPres: ["inkling2"] },
   // The official Bienenelfe 1.1 GGUF still uses this name.
   { model: "Aleph Alpha Kolibri-1 / Bienenelfe 1.1", minBuild: 11709, pullRequest: 30673, architectures: ["kolibri1"] },
+  // Merged as 62bf73d25; b10353 is the first release with it.
+  { model: "Muse Glimmer", minBuild: 10353, pullRequest: 26841, architectures: ["muse-glimmer"] },
 ];
 
 /** Metadata keys {@link readModelCapabilities} keeps for this table. */

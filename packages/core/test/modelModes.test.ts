@@ -6,6 +6,7 @@ import {
   buildModeConfigurationSchema,
   isGemma4Family,
   isGlimmerFamily,
+  isGlimmer15Family,
   isQwen38Family,
   isQwen4expFamily,
   quickestModeName,
@@ -88,6 +89,23 @@ describe("isGlimmerFamily", () => {
   it("does not match unrelated names", () => {
     assert.equal(isGlimmerFamily("gemma4"), false);
     assert.equal(isGlimmerFamily("qwen3"), false);
+  });
+});
+
+describe("isGlimmer15Family", () => {
+  it("matches 1.5 names in published and Radiance spellings", () => {
+    for (const name of ["Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf", "Muse Glimmer 1.5 30B INT4 (Q4_K)",
+      "meta-models/Muse-Glimmer-1.5-30B-GGUF", "museglimmer-1.5-30b-iq4r.rad", "museglimmer15-30b-iq8r-dflash.rad",
+      "Muse_Glimmer_1_5_30B"]) {
+      assert.equal(isGlimmer15Family(name), true, name);
+    }
+  });
+
+  it("does not match 1.0, sizes or longer versions", () => {
+    for (const name of ["Muse-Glimmer-30B", "muse-glimmer", "Muse Glimmer Hf", "Muse-Glimmer-15B-test.gguf",
+      "Muse-Glimmer-1.55-30B", "Muse-Glimmer-1.5.1-30B", "Mako-Glimmer-1.5-30B"]) {
+      assert.equal(isGlimmer15Family(name), false, name);
+    }
   });
 });
 
@@ -377,7 +395,7 @@ describe("resolveModelModes", () => {
     assert.equal(mixed.profile, undefined);
     assert.equal(mixed.via, "unverified");
     // The same bare-tag ordering applies to the other architecture-named families.
-    for (const [tag, family] of [["gemma4", "Gemma 4"], ["gemma4_unified", "Gemma 4"], ["muse-glimmer", "Glimmer"]]) {
+    for (const [tag, family] of [["gemma4", "Gemma 4"], ["gemma4_unified", "Gemma 4"]]) {
       // Alone, or with nothing more specific, the tag still selects its family.
       assert.equal(resolveRemoteModelModes({ modelId: tag })?.familyLabel, family, tag);
       assert.equal(resolveRemoteModelModes({ modelAlias: tag, modelPath: "/models/opaque.gguf" })?.familyLabel, family, tag);
@@ -388,6 +406,17 @@ describe("resolveModelModes", () => {
       const contradicted = explainRemoteModelModes({ modelId: tag, modelAliases: ["Qwen4-35B-A3B", "Qwen3.8-Flash-Next"] });
       assert.equal(contradicted.profile, undefined, tag);
       assert.equal(contradicted.via, "unverified", tag);
+    }
+    // `muse-glimmer` is shared by Glimmer 1.0 and 1.5, which use different
+    // controls, so the bare tag alone selects neither.
+    for (const tag of ["muse-glimmer", "museglimmer", "muse_glimmer"]) {
+      assert.equal(explainRemoteModelModes({ modelId: tag }).via, "generic", tag);
+      assert.equal(resolveRemoteModelModes({ modelAlias: tag, modelPath: "/models/Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf" })?.familyLabel,
+        "Glimmer 1.5", tag);
+      assert.equal(resolveRemoteModelModes({ modelAlias: tag, modelPath: "/models/Muse-Glimmer-30B-Q4_K_M.gguf" })?.familyLabel,
+        "Glimmer", tag);
+      assert.equal(resolveRemoteModelModes({ modelAlias: tag, modelPath: "/models/Qwen4-35B-A3B-Q4_K_M.gguf" })?.familyLabel,
+        "Qwen4 35B-A3B", tag);
     }
     // A descriptive alias keeps its precedence over the path.
     assert.equal(resolveRemoteModelModes({ modelAlias: "Qwen3.8-Flash-Next", modelPath: "/models/Qwen4-35B-A3B-Q4_K_M.gguf" })?.familyLabel,
@@ -489,6 +518,41 @@ describe("applyModeToRequestBody", () => {
       "xhigh"
     );
     assert.equal(body.reasoning_effort, undefined);
+  });
+
+  it("tells Glimmer 1.5 from 1.0 by name only", () => {
+    const of = (caps: Parameters<typeof denseCaps>[0]) => {
+      const match = explainModelModes(denseCaps({ architecture: "muse-glimmer", ...caps }));
+      return [match.via, match.profile?.familyLabel].join(" ");
+    };
+    // Official GGUF metadata (meta-models/Muse-Glimmer-1.5-30B-GGUF, meta-models/Muse-Glimmer-30B-GGUF).
+    assert.equal(of({ name: "Muse Glimmer 1.5 30B INT4 (Q4_K)", path: "/m/Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf", tokenizerPre: "inkling2" }), "name Glimmer 1.5");
+    assert.equal(of({ name: "Muse Glimmer Hf", path: "/m/Muse-Glimmer-30B-Q4_K_M.gguf", tokenizerPre: "llama4" }), "name Glimmer");
+    // Third-party 1.5 GGUFs keep 1.0's tokenizer; the file name or general.name decides.
+    assert.equal(of({ name: "Hf_Src", path: "/m/Muse-Glimmer-1.5-30B-Uncensored-Q8_0.gguf", tokenizerPre: "llama4" }), "name Glimmer 1.5");
+    assert.equal(of({ name: "Muse Glimmer 1.5 30B", path: "/m/model.gguf", tokenizerPre: "llama4" }), "name Glimmer 1.5");
+    // Every published 1.5 name says 1.5; unversioned names are 1.0.
+    assert.equal(of({ name: "Muse Glimmer 30B", path: "/m/model.gguf" }), "name Glimmer");
+    // The architecture alone is either.
+    assert.equal(of({ name: "Hf_Src", path: "/m/model.gguf" }), "generic ");
+    assert.equal(of({ path: "/m/model.gguf", tokenizerPre: "inkling2" }), "generic ");
+  });
+
+  it("puts Glimmer 1.5 reasoning_effort on chat_template_kwargs, defaulting to XHigh", () => {
+    const set = resolveModelModes(undefined, "Muse-Glimmer-1.5-30B")!;
+    assert.equal(set.familyLabel, "Glimmer 1.5");
+    assert.equal(set.defaultMode, "Think (XHigh)");
+    assert.equal(set.preserveReasoning, undefined);
+    const efforts = Object.values(set.modes).map(mode => mode.chat_template_kwargs);
+    assert.deepEqual(efforts, [{ reasoning_effort: "xhigh" }, { reasoning_effort: "high" }, { reasoning_effort: "medium" }, { reasoning_effort: "low" }]);
+    const { params } = resolveModeParams(set, { reasoningEffort: "Think (Low)" });
+    const body: Record<string, unknown> = {};
+    applyModeToRequestBody(body, params);
+    assert.equal(body.top_k, 64);
+    assert.equal(body.top_p, 0.95);
+    assert.equal(body.temperature, 1);
+    assert.deepEqual(body.chat_template_kwargs, { reasoning_effort: "low" });
+    assert.equal(quickestModeName(set), "Think (Low)");
   });
 
   it("puts Glimmer reasoning_strength on chat_template_kwargs", () => {
