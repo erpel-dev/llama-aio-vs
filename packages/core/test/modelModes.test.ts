@@ -577,6 +577,7 @@ describe("architecture survey profiles", () => {
       ["mistralai/NemoChonk-Nano-95B-A7B-Preview", "Mistral 5 Nano Preview"],
       ["mistralai/NemoChonk-Flash-422B-A24B-Preview", "Mistral 5 Flash Preview"],
       ["IFM/K2-Horizon-MoVA-36B-A4B", "K2-Horizon"], ["Aleph-Alpha/Bienenelfe-1", "Kolibri-1"],
+      ["Aleph-Alpha/Bienenelfe-1.1", "Bienenelfe 1.1 / Mini"], ["Aleph-Alpha/Bienenelfe-Mini-GGUF:Q4_K_M", "Bienenelfe 1.1 / Mini"],
       ["openbmb/MiniCPM5-1B", "MiniCPM5 1B"], ["openbmb/MiniCPM5-2B", "MiniCPM5 2B"],
     ] as const) {
       assert.equal(family(id), label, id);
@@ -667,7 +668,9 @@ describe("architecture survey profiles", () => {
     assert.equal(remote({ modelAlias: "kolibri1", modelName: "Kolibri-1-abliterated" }), "unverified  name");
     // Alone, a bare tag uses that architecture's recipe.
     assert.equal(remote({ modelAlias: "minimax-m2" }), "name MiniMax M2 alias");
-    assert.equal(remote({ modelAlias: "kolibri1" }), "architecture Kolibri-1 alias");
+    // 1.0 and 1.1 GGUFs both say `kolibri1`, with different samplers.
+    assert.equal(remote({ modelAlias: "kolibri1" }), "generic  ");
+    assert.equal(remote({ modelAlias: "kolibri1", modelPath: "/models/Bienenelfe-1.1-Q4_0.gguf" }), "name Bienenelfe 1.1 / Mini path");
     assert.equal(remote({ modelAliases: ["k2-horizon"] }), "architecture K2-Horizon aliases");
     assert.equal(remote({ modelAlias: "xing4_0", modelPath: "/models/model.gguf" }), "architecture Xing4.0 29B-A4B alias");
     assert.equal(remote({ modelAlias: "k2-horizon", modelPath: "/models/K2-Horizon-7B-Q4_K_M.gguf" }), "name K2-Horizon path");
@@ -685,7 +688,7 @@ describe("architecture survey profiles", () => {
 
   it("falls back by architecture only where one recipe covers every published checkpoint", () => {
     for (const [arch, label] of [["minimax-m2", "MiniMax M2"], ["minimax-m3", "MiniMax M3"], ["exaone-moe", "K-EXAONE"],
-      ["kolibri1", "Kolibri-1"], ["zaya1", "ZAYA1 8B"], ["k2-horizon", "K2-Horizon"], ["beam", "Beam 1.0"],
+      ["zaya1", "ZAYA1 8B"], ["k2-horizon", "K2-Horizon"], ["beam", "Beam 1.0"],
       ["xing4_0", "Xing4.0 29B-A4B"], ["limite", "Limite 1B Violetto"], ["mistral-large4", "Mistral Large 4"],
       ["ricursive", "Ripple 65B Preview"], ["nemochonk", "Mistral 5 Preview"]] as const) {
       const match = explainModelModes(denseCaps({ architecture: arch, name: "Huggingface", path: "/m/model-Q4_K_M.gguf" }));
@@ -693,9 +696,52 @@ describe("architecture survey profiles", () => {
       assert.equal(match.profile?.familyLabel, label, arch);
     }
     // Shared architectures stay generic without a named checkpoint.
-    for (const arch of ["llama", "gemma3", "seed_oss", "hy_v3", "olmo2", "laguna", "step35", "mistral3", "deepseek2"]) {
+    for (const arch of ["llama", "gemma3", "seed_oss", "hy_v3", "olmo2", "laguna", "step35", "mistral3", "deepseek2",
+      "kolibri1", "bienenelfe1"]) {
       assert.equal(explainModelModes(denseCaps({ architecture: arch, name: "Huggingface", path: "/m/model-Q4_K_M.gguf" })).profile,
         undefined, arch);
     }
+  });
+  it("tells Bienenelfe 1.1 / Mini from Kolibri-1 by the official GGUF names", () => {
+    const of = (caps: Parameters<typeof denseCaps>[0]) => {
+      const match = explainModelModes(denseCaps(caps));
+      return [match.via, match.profile?.familyLabel].join(" ");
+    };
+    // Official GGUF metadata (Aleph-Alpha/Bienenelfe-Mini-GGUF, Aleph-Alpha/Bienenelfe-1.1-GGUF).
+    assert.equal(of({ architecture: "bienenelfe1", name: "Bienenelfe-Mini", path: "/m/Bienenelfe-Mini-Q4_K_M.gguf" }), "name Bienenelfe 1.1 / Mini");
+    assert.equal(of({ architecture: "kolibri1", name: "Kolibri 1.1", path: "/m/Bienenelfe-1.1-Q4_0.gguf" }), "name Bienenelfe 1.1 / Mini");
+    // Renamed files fall back to general.name.
+    assert.equal(of({ architecture: "bienenelfe1", name: "Bienenelfe-Mini", path: "/m/model.gguf" }), "name Bienenelfe 1.1 / Mini");
+    assert.equal(of({ architecture: "kolibri1", name: "Kolibri 1.1", path: "/m/model.gguf" }), "name Bienenelfe 1.1 / Mini");
+    assert.equal(of({ architecture: "kolibri1", name: "Kolibri 1", path: "/m/Kolibri-1-Q4_K_M.gguf" }), "name Kolibri-1");
+    // A fine-tune file that kept the 1.1 general.name is still the Kolibri-1 variant it names.
+    assert.equal(of({ architecture: "kolibri1", name: "Kolibri 1.1", path: "/m/Kolibri-1-abliterated-Q4_K_M.gguf" }), "unverified ");
+    assert.equal(of({ architecture: "kolibri1", name: "Kolibri 1", path: "/m/Bienenelfe-1.1-abliterated-Q4_K_M.gguf" }), "unverified ");
+    // Base is excluded; SFT is not the published chat recipe.
+    assert.equal(of({ architecture: "bienenelfe1", path: "/m/Bienenelfe-Mini-Base-Q4_K_M.gguf" }), "excluded ");
+    assert.equal(of({ architecture: "bienenelfe1", path: "/m/Bienenelfe-Mini-SFT-Q4_K_M.gguf" }), "unverified ");
+
+    const mini = resolveModelModes(undefined, "Bienenelfe-Mini")!;
+    assert.equal(mini.defaultMode, "Think (High)");
+    assert.deepEqual(Object.keys(mini.modes), ["Think (High)", "Think (Medium)", "Think (Low)", "No Think"]);
+    assert.equal(mini.modes["Think (High)"].top_p, 0.99);
+    assert.equal(mini.modes["Think (High)"].top_k, 128);
+    assert.deepEqual(mini.modes["No Think"].chat_template_kwargs, { reasoning_effort: "none" });
+    assert.equal(mini.preserveReasoning, true);
+    assert.equal(quickestModeName(mini), "No Think");
+    assert.equal(resolveModelModes(undefined, "Kolibri-1")!.modes["Think (High)"].top_p, 0.97);
+  });
+
+  it("keeps an advertised Bienenelfe-Mini-SFT unverified beside a shorter Mini alias", () => {
+    const of = (info: Parameters<typeof explainRemoteModelModes>[0]) => {
+      const match = explainRemoteModelModes(info);
+      return [match.via, match.identityField, match.identity].join(" ");
+    };
+    assert.equal(of({ modelId: "Aleph-Alpha/Bienenelfe-Mini-SFT", modelAliases: ["Bienenelfe-Mini"] }),
+      "unverified id Aleph-Alpha/Bienenelfe-Mini-SFT");
+    assert.equal(of({ modelAlias: "Bienenelfe-Mini-SFT", modelAliases: ["Bienenelfe-Mini"] }), "unverified alias Bienenelfe-Mini-SFT");
+    assert.equal(of({ modelAliases: ["Bienenelfe-Mini", "Bienenelfe-Mini-SFT"] }), "unverified aliases Bienenelfe-Mini-SFT");
+    // An unrelated id does not veto the alias.
+    assert.equal(of({ modelId: "local-model", modelAliases: ["Bienenelfe-Mini"] }), "name aliases Bienenelfe-Mini");
   });
 });

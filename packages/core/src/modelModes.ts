@@ -797,6 +797,13 @@ const KOLIBRI1_MODES = effortModes("Kolibri-1", ["high", "medium", "low"], "high
   sampling({ top_p: 0.97, top_k: 128 }), { enable_thinking: true });
 KOLIBRI1_MODES.preserveReasoning = true;
 KOLIBRI1_MODES.modes["No Think"] = { ...sampling({ top_p: 0.97, top_k: 128 }), chat_template_kwargs: { reasoning_effort: "none" } };
+// Bienenelfe 1.1 and Mini share one template and generation_config: 1.0/.99/128,
+// same efforts. The official 1.1 GGUF still says `kolibri1` / "Kolibri 1.1";
+// Mini's says `bienenelfe1` / "Bienenelfe-Mini".
+const BIENENELFE11_MODES = effortModes("Bienenelfe 1.1 / Mini", ["high", "medium", "low"], "high",
+  sampling({ top_p: 0.99, top_k: 128 }), { enable_thinking: true });
+BIENENELFE11_MODES.preserveReasoning = true;
+BIENENELFE11_MODES.modes["No Think"] = { ...sampling({ top_p: 0.99, top_k: 128 }), chat_template_kwargs: { reasoning_effort: "none" } };
 const RIPPLE65_MODES = thinkOnly("Ripple 65B Preview", { top_p: 0.95 });
 const LIMITE_MODES = instructOnly("Limite 1B Violetto", { temperature: 0.6, top_p: 0.95 });
 const XING40_MODES = hybrid("Xing4.0 29B-A4B", { top_p: 0.95, repetition_penalty: 1.05 });
@@ -812,7 +819,7 @@ interface NamedCheckpoint {
   metadataName?: RegExp;
 }
 
-/** Checkpoints matched by {@link classifyCheckpoint}: base name plus publishing suffixes only. */
+/** Checkpoints matched by {@link classifyCheckpointByFile} / {@link classifyCheckpointByMetadata}: base name plus publishing suffixes only. */
 const NAMED_CHECKPOINTS: ReadonlyArray<NamedCheckpoint> = [
   { name: /qwen[-_ ]?4[-_ ]35b[-_ ]a3b/, profile: QWEN4_MODES },
   { name: /ergo/, profile: ERGO_MODES },
@@ -910,6 +917,8 @@ const NAMED_CHECKPOINTS: ReadonlyArray<NamedCheckpoint> = [
   { name: /nanbeige[-_ ]?4[._]2[-_ ]3b/, profile: NANBEIGE42_MODES },
   { name: /k2[-_ ]horizon[-_ ](?:7b|32b|mova[-_ ]36b[-_ ]a4b)/, profile: K2_HORIZON_MODES },
   { name: /beam[-_ ]1[._]0[-_ ]501b[-_ ]a23b/, profile: BEAM1_MODES },
+  // Before Kolibri-1, which would otherwise claim "Kolibri 1.1" as its variant.
+  { name: /(?:kolibri|bienenelfe)[-_ ]1[._]1|bienenelfe[-_ ]mini/, profile: BIENENELFE11_MODES },
   { name: /(?:kolibri|bienenelfe)[-_ ]1/, profile: KOLIBRI1_MODES },
   { name: /ripple[-_ ]65b[-_ ]preview/, profile: RIPPLE65_MODES },
   { name: /limite[-_ ]1b[-_ ]violetto/, profile: LIMITE_MODES },
@@ -1000,16 +1009,26 @@ function checkpointIdentity(identity: string | undefined, name: RegExp): "base" 
     || (i > 0 && RADIANCE_TRAILING_TOKEN.test(token))) ? "base" : "variant";
 }
 
+type CheckpointMatch = { kind: "base" | "variant"; nameSource: "file" | "metadata" };
+
 /**
  * Where the file name or id names the checkpoint, it decides; GGUF
  * `general.name` only when they do not (official GGUFs carry names such as
- * `MiniCPM5-15B-A2.5B-job1616654-iter000164` or `Huggingface`).
+ * `MiniCPM5-15B-A2.5B-job1616654-iter000164` or `Huggingface`). The caller
+ * tries the file name against every checkpoint before any metadata, so a
+ * fine-tune file (`Kolibri-1-abliterated`) that kept its base `general.name`
+ * ("Kolibri 1.1") is not claimed by a neighbouring checkpoint's metadata.
  */
-function classifyCheckpoint(caps: ModelCapabilities | undefined, modelId: string | undefined,
-  { name, metadataName }: NamedCheckpoint): { kind: "base" | "variant"; nameSource: "file" | "metadata" } | undefined {
+function classifyCheckpointByFile(caps: ModelCapabilities | undefined, modelId: string | undefined,
+  { name }: NamedCheckpoint): CheckpointMatch | undefined {
   const byFile = [caps?.path, modelId].map(identity => checkpointIdentity(identity, name));
   if (byFile.includes("variant")) return { kind: "variant", nameSource: "file" };
   if (byFile.includes("base")) return { kind: "base", nameSource: "file" };
+  return undefined;
+}
+
+function classifyCheckpointByMetadata(caps: ModelCapabilities | undefined, _modelId: string | undefined,
+  { name, metadataName }: NamedCheckpoint): CheckpointMatch | undefined {
   if (metadataName && caps?.name && metadataName.test(caps.name.trim().toLowerCase())) {
     return { kind: "base", nameSource: "metadata" };
   }
@@ -1175,7 +1194,6 @@ const SURVEY_ARCHITECTURE_PROFILES: Readonly<Record<string, ModelModeSet>> = {
   "minimax-m2": MINIMAX_M2_MODES,
   "minimax-m3": MINIMAX_M3_MODES,
   "exaone-moe": K_EXAONE_MODES,
-  kolibri1: KOLIBRI1_MODES,
   zaya1: ZAYA1_MODES,
   "k2-horizon": K2_HORIZON_MODES,
   beam: BEAM1_MODES,
@@ -1194,10 +1212,12 @@ export function explainModelModes(caps?: ModelCapabilities, modelId?: string): P
   // Strictly named checkpoints. A named variant stops here: neither the base
   // recipe nor the architecture fallback is verified for it (Qwen4 shares
   // qwen4exp with Flash-Next, whose Medium mode the Qwen4 template rejects).
-  for (const checkpoint of NAMED_CHECKPOINTS) {
-    const match = classifyCheckpoint(caps, modelId, checkpoint);
-    if (match?.kind === "variant") return { via: "unverified", variantOf: checkpoint.profile.familyLabel };
-    if (match) return { profile: checkpoint.profile, via: "name", nameSource: match.nameSource };
+  for (const classify of [classifyCheckpointByFile, classifyCheckpointByMetadata]) {
+    for (const checkpoint of NAMED_CHECKPOINTS) {
+      const match = classify(caps, modelId, checkpoint);
+      if (match?.kind === "variant") return { via: "unverified", variantOf: checkpoint.profile.familyLabel };
+      if (match) return { profile: checkpoint.profile, via: "name", nameSource: match.nameSource };
+    }
   }
   const named = namedProfile(h);
   if (named) {
@@ -1280,7 +1300,7 @@ export function explainLocalModelModes(
 }
 
 /** GGUF architecture names that the name matchers also accept as a family identity. */
-/** The survey profile for an advertised bare architecture tag (`minimax-m3`, `kolibri1`). */
+/** The survey profile for an advertised bare architecture tag (`minimax-m3`, `zaya1`). */
 function bareArchitectureProfile(identity?: string): ModelModeSet | undefined {
   if (!identity) return undefined;
   const tag = haystack(undefined, identity).trim();
@@ -1341,13 +1361,20 @@ export function explainRemoteModelModes(
   const aliases = aliasList.filter(alias => !isBareArchitectureIdentity(alias))
     .map(alias => ({ alias, match: explainModelModes(undefined, alias) }))
     .flatMap(({ alias, match }) => {
-      if (match.via === "unverified") unverified ??= { identityField: "aliases", identity: alias };
+      if (match.via === "unverified") {
+        unverified ??= { identityField: "aliases", identity: alias };
+        if (match.variantOf) variants.push({ identityField: "aliases", identity: alias, variantOf: match.variantOf });
+      }
       return match.profile ? [{ alias, profile: match.profile }] : [];
     });
   // An arbitrary alias list may name different families. Leave sampling free
   // if it contradicts itself instead of choosing whichever alias appeared first.
   if (aliases.length) {
     if (aliases.every(hit => hit.profile.familyLabel === aliases[0].profile.familyLabel)) {
+      // The same veto as for specific fields: `modelId: Bienenelfe-Mini-SFT`
+      // (or another alias naming it) beside the alias `Bienenelfe-Mini`.
+      const veto = variants.find(v => v.variantOf === aliases[0].profile.familyLabel);
+      if (veto) return { via: "unverified", identityField: veto.identityField, identity: veto.identity, variantOf: veto.variantOf };
       return { profile: aliases[0].profile, via: "name", identityField: "aliases", identity: aliases[0].alias };
     }
     return { via: "unverified", identity: info.modelId || info.modelAlias || info.modelName };
