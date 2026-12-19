@@ -1306,5 +1306,96 @@
         "endsWith": "assistant\n<think>\n\n</think>"
       }
     }
+  },
+  {
+    "id": "meta-models/Muse-Glimmer-30B",
+    "revision": "1b461a261934254dc8f8a1cdce71687c72498b50",
+    "expect": {
+      "Think (XHigh)": {
+        "endsWith": "<|start|>assistant",
+        "contains": [
+          "Reasoning strength: xhigh."
+        ]
+      },
+      "Think (High)": {
+        "endsWith": "<|start|>assistant",
+        "contains": [
+          "Reasoning strength: high."
+        ]
+      },
+      "Think (Medium)": {
+        "endsWith": "<|start|>assistant",
+        "contains": [
+          "Reasoning strength: medium."
+        ]
+      },
+      "Think (Low)": {
+        "endsWith": "<|start|>assistant",
+        "contains": [
+          "Reasoning strength: low."
+        ]
+      }
+    }
+  },
+  {
+    "id": "meta-models/Muse-Glimmer-1.5-30B",
+    "revision": "4bc2b4050e6e7ea0d989131dbe55d7eb5b1a72aa",
+    "expect": {
+      "Think (XHigh)": {
+        "endsWith": "<|start|>assistant",
+        "contains": [
+          "Reasoning strength: 512."
+        ]
+      },
+      "Think (High)": {
+        "endsWith": "<|start|>assistant",
+        "contains": [
+          "Reasoning strength: 256."
+        ]
+      },
+      "Think (Medium)": {
+        "endsWith": "<|start|>assistant",
+        "contains": [
+          "Reasoning strength: 32."
+        ]
+      },
+      "Think (Low)": {
+        "endsWith": "<|start|>assistant",
+        "contains": [
+          "Reasoning strength: 8."
+        ]
+      }
+    }
+  },
+  {
+    "id": "meta-models/Muse-Glimmer-1.5-30B-GGUF",
+    "revision": "916bf4e6737f6e99751310a7d4c569f21da516aa",
+    "gguf": "Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf",
+    "expect": {
+      "Think (XHigh)": {
+        "endsWith": "<|start|>assistant",
+        "contains": [
+          "Reasoning strength: 512."
+        ]
+      },
+      "Think (High)": {
+        "endsWith": "<|start|>assistant",
+        "contains": [
+          "Reasoning strength: 256."
+        ]
+      },
+      "Think (Medium)": {
+        "endsWith": "<|start|>assistant",
+        "contains": [
+          "Reasoning strength: 32."
+        ]
+      },
+      "Think (Low)": {
+        "endsWith": "<|start|>assistant",
+        "contains": [
+          "Reasoning strength: 8."
+        ]
+      }
+    }
   }
 ]

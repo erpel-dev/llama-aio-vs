@@ -11,6 +11,7 @@
  * Qwen4-35B-A3B (also qwen4exp): reasoning_effort xhigh | high | low; No Think
  * sends enable_thinking=false with reasoning_effort=off.
  * Muse Glimmer: reasoning_strength (low | medium | high | xhigh); thinking cannot be off.
+ * Muse Glimmer 1.5: reasoning_effort (same levels, default xhigh); thinking cannot be off.
  * Gemma 4: enable_thinking on/off (template injects <|think|>); official top_k is 64.
  * Mistral 5 (NemoChonk): reasoning_effort max | high | low; no off switch.
  */
@@ -257,6 +258,35 @@ const GLIMMER_THINKING_MODES: ModelModeSet = {
     },
     "Think (Low)": {
       chat_template_kwargs: { reasoning_strength: "low" },
+      ...GEMMA4_GLIMMER_SAMPLING,
+    },
+  },
+};
+
+/**
+ * Muse Glimmer 1.5 — same sampler and architecture as 1.0, but its template
+ * reads reasoning_effort and ignores 1.0's reasoning_strength, so the 1.0
+ * profile would leave every mode at the template default (xhigh).
+ * https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B
+ */
+const GLIMMER15_THINKING_MODES: ModelModeSet = {
+  familyLabel: "Glimmer 1.5",
+  defaultMode: "Think (XHigh)",
+  modes: {
+    "Think (XHigh)": {
+      chat_template_kwargs: { reasoning_effort: "xhigh" },
+      ...GEMMA4_GLIMMER_SAMPLING,
+    },
+    "Think (High)": {
+      chat_template_kwargs: { reasoning_effort: "high" },
+      ...GEMMA4_GLIMMER_SAMPLING,
+    },
+    "Think (Medium)": {
+      chat_template_kwargs: { reasoning_effort: "medium" },
+      ...GEMMA4_GLIMMER_SAMPLING,
+    },
+    "Think (Low)": {
+      chat_template_kwargs: { reasoning_effort: "low" },
       ...GEMMA4_GLIMMER_SAMPLING,
     },
   },
@@ -932,6 +962,22 @@ const BONSAI2_MODES = effortModes("Ternary Bonsai 2 27B", ["xhigh", "medium"], "
 BONSAI2_MODES.modes["No Think"] = QWEN_NO_THINK;
 
 /** Only actual model identity, excluding parent directories named for other models. */
+/**
+ * A bare `muse-glimmer` / `museglimmer` names neither Glimmer 1.0 nor 1.5,
+ * which use different controls. Drop it per identity before the identities
+ * are joined, so a served id `muse-glimmer` beside a renamed file cannot turn
+ * the joined text into an unversioned (1.0) Glimmer name.
+ */
+function isBareGlimmerTag(value?: string): boolean {
+  return !!value && /^muse[-_ ]?glimmer$/i.test((value.split(/[/\\]/).pop() ?? "").trim());
+}
+
+/** {@link haystack} for {@link namedProfile}: without bare Glimmer tags. */
+function namedHaystack(caps?: ModelCapabilities, modelId?: string): string {
+  const keep = (value?: string) => isBareGlimmerTag(value) ? undefined : value;
+  return haystack(caps ? { ...caps, name: keep(caps.name), path: keep(caps.path) ?? "" } : undefined, keep(modelId));
+}
+
 function haystack(caps?: ModelCapabilities, modelId?: string): string {
   const basename = (value?: string) => value?.split(/[/\\]/).pop();
   return [caps?.name, basename(caps?.path), basename(modelId)].filter(Boolean).join(" ").toLowerCase()
@@ -1083,6 +1129,9 @@ function namedProfile(h: string): ModelModeSet | undefined {
   if (/\bqwen3[-_ ].*?[-_ ]thinking[-_ ]2507(?:\b|_)/.test(h)) return QWEN3_THINKING_ONLY_MODES;
   if (isQwen4expFamily(h)) return QWEN4EXP_THINKING_MODES;
   if (isQwen38Family(h)) return QWEN38_THINKING_MODES;
+  if (isGlimmer15Family(h)) return GLIMMER15_THINKING_MODES;
+  // Every published 1.5 name says 1.5, so an unversioned Glimmer name is 1.0.
+  // Callers drop the bare architecture tag first ({@link namedHaystack}).
   if (isGlimmerFamily(h)) return GLIMMER_THINKING_MODES;
   if (isGemma4Family(h)) return GEMMA4_THINKING_MODES;
   if (/\bqwen[-_ ]?3[._][56](?=$|[-_.\s/\\])/.test(h)) return QWEN35_THINKING_MODES;
@@ -1132,6 +1181,12 @@ export function isQwen38Family(hay: string): boolean {
 export function isGlimmerFamily(hay: string): boolean {
   const h = hay.toLowerCase();
   return /\bmuse[-_ ]?glimmer\b/.test(h);
+}
+
+/** Muse Glimmer 1.5 (`Muse-Glimmer-1.5-30B`, `Muse Glimmer 1.5 30B`, `museglimmer-1.5`, `museglimmer15`). */
+export function isGlimmer15Family(hay: string): boolean {
+  const h = hay.toLowerCase();
+  return /\bmuse[-_ ]?glimmer[-_ ]?(?:1[._]5|15)(?![\d.]*\d|b\b)/.test(h);
 }
 
 /** Gemma 4 language GGUFs — not Gemma 2/3, not the gemma4-assistant MTP sidecar. */
@@ -1219,10 +1274,10 @@ export function explainModelModes(caps?: ModelCapabilities, modelId?: string): P
       if (match) return { profile: checkpoint.profile, via: "name", nameSource: match.nameSource };
     }
   }
-  const named = namedProfile(h);
+  const named = namedProfile(namedHaystack(caps, modelId));
   if (named) {
     // Same matcher, narrower input: does the file name / id alone match?
-    const byFile = namedProfile(haystack(caps?.path ? { path: caps.path } as ModelCapabilities : undefined, modelId));
+    const byFile = namedProfile(namedHaystack(caps?.path ? { path: caps.path } as ModelCapabilities : undefined, modelId));
     return { profile: named, via: "name", nameSource: byFile === named ? "file" : "metadata" };
   }
   // An explicitly named, unverified variant must not inherit a misleading
@@ -1242,7 +1297,9 @@ export function explainModelModes(caps?: ModelCapabilities, modelId?: string): P
   if (/^qwen3(?:moe)?$/.test(arch)) return byArch(QWEN3_THINKING_MODES);
   // Spark X2.5 and X2.6 share spark2_5; architecture alone cannot select
   // their different controls (some published GGUF names are just "Dense F32").
-  if (isGlimmerFamily(arch)) return byArch(GLIMMER_THINKING_MODES);
+  // `muse-glimmer` is shared by Glimmer 1.0 (reasoning_strength) and 1.5
+  // (reasoning_effort); neither the tokenizer nor other metadata tells them
+  // apart (third-party 1.5 GGUFs say `llama4` like 1.0), so only a name can.
   if (isGemma4Family(arch)) return byArch(GEMMA4_THINKING_MODES);
   return { via: "generic" };
 }
@@ -1276,6 +1333,9 @@ function profileVariantExcluded(hay: string): boolean {
     || /(?:^|[-_.\s])dflash\d*(?:$|[-_.\s])/.test(h)
     || /(?:^|[-_.\s])dspark\d*(?:$|[-_.\s])/.test(h)
     || /(?:^|[-_.\s])draft(?:$|[-_.\s])/.test(h)
+    // Meta's standalone DFlash drafters for Glimmer 1.0 and 1.5
+    // (`Muse-Glimmer-1.5-30B-INT4-assistant`, `Muse-Glimmer-30B-assistant`).
+    || /\bmuse[-_ ]?glimmer[^\s]*?[-_]assistant(?=$|[-_.\s])/.test(h)
     || /(?:^|[-_.\s])base(?:$|[-_.\s])/.test(h);
 }
 

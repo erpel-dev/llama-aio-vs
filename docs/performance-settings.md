@@ -82,6 +82,7 @@ dialog says the number is what the binary reports and still offers to start.
 
 | Model | GGUF identity | First build | Support |
 | --- | --- | ---: | --- |
+| Mistral 5 (NemoChonk) | `nemochonk` | b13445 | [#35028](https://github.com/ggml-org/llama.cpp/pull/35028) |
 | Aleph Alpha Bienenelfe (e.g. Bienenelfe-Mini) | `bienenelfe1` | b13172 | [#34301](https://github.com/ggml-org/llama.cpp/pull/34301) |
 | Qwen4-35B-A3B | `tokenizer.ggml.pre` = `qwen4` | b12969 | [#33626](https://github.com/ggml-org/llama.cpp/pull/33626) |
 | Amazon Ergo | `ergo` | b12938 | [#33485](https://github.com/ggml-org/llama.cpp/pull/33485) |
@@ -93,11 +94,19 @@ dialog says the number is what the binary reports and still offers to start.
 | Kyutai Hibiki | `moshi` | b12619 | [#32491](https://github.com/ggml-org/llama.cpp/pull/32491) |
 | Inkling 2 Mini | `inkling2_loop` | b12600 | [#32694](https://github.com/ggml-org/llama.cpp/pull/32694) |
 | Domyn Edge 4B | `domynedge`, pre-tokenizers `domyn-edge`, `f2llmv2` | b12568 | [#32559](https://github.com/ggml-org/llama.cpp/pull/32559) |
+| Muse Glimmer 1.5 (Meta's GGUF) / Inkling 2 | `tokenizer.ggml.pre` = `inkling2` | b12406 | [#32217](https://github.com/ggml-org/llama.cpp/pull/32217) |
 | Aleph Alpha Kolibri-1 / Bienenelfe 1.1 | `kolibri1` | b11709 | [#30673](https://github.com/ggml-org/llama.cpp/pull/30673) |
+| Muse Glimmer | `muse-glimmer` | b10353 | [#26841](https://github.com/ggml-org/llama.cpp/pull/26841) |
 
 llama.cpp renamed `kolibri1` to `bienenelfe1` in #34301 and still loads both.
 Bienenelfe-Mini's official GGUF says `bienenelfe1`, so it needs b13172. The
 official Bienenelfe 1.1 GGUF still says `kolibri1` and loads from b11709.
+
+Muse Glimmer 1.5 keeps 1.0's `muse-glimmer` architecture. Meta's own 1.5 GGUF
+switched its pre-tokenizer to `inkling2`, so it needs b12406; third-party 1.5
+GGUFs keep `llama4` and load from b10353 like 1.0. Images and video with the
+1.5 `mmproj` need b13489 (#35153). Projector files are not checked before
+launch, but an unknown projector type after launch offers the same update.
 
 Each build is the first release tag that contains the support commit. To add a
 model, find that commit's tag with `git ls-remote --tags origin` and the new
