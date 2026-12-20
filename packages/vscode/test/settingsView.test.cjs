@@ -472,6 +472,65 @@ describe("PLE attachment controls", () => {
   });
 });
 
+describe("DFlash draft download", () => {
+  it("recalculates the same search with unsaved GPU settings and ignores stale searches", async () => {
+    const ui = setup({ speculativeMode: "dflash", gpuOffload: 99, contextLength: 4096 });
+    await ui.send({ type: "ready" });
+    const file = { path: "dflash-Test-27B-Q4_0.gguf", size: 6 * GiB, url: "fixture" };
+    ui.provider.hf = () => ({
+      listLocalModels: () => [],
+      searchGgufModels: async () => [{ id: "fixture/Test-27B-GGUF" }],
+      listGgufFiles: async () => [file],
+      probeDraft: async () => ({ ...caps, path: file.path, architecture: "dflash", blockCount: 5, fileSizeBytes: file.size }),
+    });
+    await ui.send({ type: "findDflash", model: caps.path, requestId: 7 });
+    assert.equal(ui.posted.find(m => m.type === "dflashChoices").choices.length, 1);
+    const estimate = async (draftRequestId, splitMode) => {
+      await ui.send({ type: "estimate", draftRequestId, seq: 1, payload: { splitMode, tensorSplit: "" } });
+      return ui.posted.filter(m => m.type === "memoryEstimate").at(-1).drafts;
+    };
+    assert.equal(await estimate(6, "none"), undefined);
+    const single = await estimate(7, "none");
+    assert.equal(single.recommended, -1);
+    assert.match(single.rows[0].detail, /both GPUs/);
+    assert.equal((await estimate(7, "layer")).recommended, 0);
+    assert.equal(ui.getState().loadSettings.splitMode, "none");
+  });
+
+  it("keeps the sidebar's pending edits when the draft request is rejected", async () => {
+    const ui = setup({ speculativeMode: "off" });
+    const payload = { contextLength: 4096, speculativeMode: "dflash" };
+    // No search was run in this panel, so the index cannot be resolved.
+    await ui.send({ type: "useDflash", model: caps.path, requestId: 7, index: 0, payload });
+    assert.equal(ui.getState().loadSettings.contextLength, 4096);
+    assert.equal(ui.getState().loadSettings.speculativeMode, "dflash");
+    assert.deepEqual(ui.posted.filter(m => m.type === "dflashDone"),
+      [{ type: "dflashDone", requestId: 7, note: "Find drafts again to refresh the list." }]);
+  });
+
+  it("explains how to use a draft downloaded with its model, and refuses a malformed draft choice", async t => {
+    const ui = setup();
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dflash-combined-"));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const draftDest = path.join(dir, "dflash-Test-27B-Q4_0.gguf");
+    fs.writeFileSync(draftDest, "GGUF");
+    ui.provider.hf = () => ({ localDestFor: () => draftDest });
+    const hfModule = require(path.join(__dirname, "..", "out-harness", "huggingFace.js"));
+    const download = t.mock.method(hfModule, "downloadGgufSelection", async () => "/m/Test-27B-Q4_0.gguf");
+    const selected = [];
+    ui.provider.modelActions = { ...ui.provider.modelActions, selectModel: async (...args) => { selected.push(args); } };
+    const { window } = require("vscode");
+    const info = t.mock.method(window, "showInformationMessage", async () => undefined);
+    const error = t.mock.method(window, "showErrorMessage", async () => undefined);
+    await ui.provider.runLibraryDownload("fixture/Test-27B-GGUF", "Test-27B-Q4_0.gguf", { path: "dflash-Test-27B-Q4_0.gguf", size: 4 });
+    assert.deepEqual(selected, [["/m/Test-27B-Q4_0.gguf", true]]);
+    assert.match(info.mock.calls[0].arguments[0], /Downloaded DFlash draft dflash-Test-27B-Q4_0\.gguf.*Find matching drafts/);
+    await ui.provider.runLibraryDownload("fixture/Test-27B-GGUF", "Test-27B-Q4_0.gguf", { path: 5, size: "x" });
+    assert.equal(download.mock.callCount(), 1);
+    assert.match(error.mock.calls[0].arguments[0], /draft choice was invalid/);
+  });
+});
+
 describe("SettingsViewProvider memory path", () => {
   for (const fail of [false, true]) {
     it(`finishes a library rescan and restores the refresh control (failure=${fail})`, async () => {

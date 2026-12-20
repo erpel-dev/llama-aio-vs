@@ -13,6 +13,7 @@ import {
   listedGgufOwner,
   listGgufFilesForReuse,
   parseNextLink,
+  isFirstGgufPart,
   remoteShardPaths,
   splitGgufGroupKey,
 } from "../src/huggingFace";
@@ -153,6 +154,16 @@ describe("split GGUF picker collapse", () => {
       "UD-Q4_K_XL/Qwen3.8-Flash-Next-UD-Q4_K_XL-00004-of-00004.gguf",
     ]);
     assert.deepEqual(remoteShardPaths("mmproj-F16.gguf"), ["mmproj-F16.gguf"]);
+  });
+
+  it("recognises the first part of a local GGUF with either path separator", () => {
+    // DFlash discovery skips later shards. Windows paths used to fail every time.
+    assert.equal(isFirstGgufPart("C:\\models\\dflash\\Qwen3.6-27B-DFlash-Q8_0.gguf"), true);
+    assert.equal(isFirstGgufPart("C:\\models\\Qwen3.6-27B-DFlash-00001-of-00002.gguf"), true);
+    assert.equal(isFirstGgufPart("C:\\models\\Qwen3.6-27B-DFlash-00002-of-00002.gguf"), false);
+    assert.equal(isFirstGgufPart("/m/Qwen3.6-27B-DFlash-00001-of-00011.gguf"), true);
+    assert.equal(isFirstGgufPart("/m/Qwen3.6-27B-DFlash-00011-of-00011.gguf"), false);
+    assert.equal(isFirstGgufPart("/m/Qwen3.6-27B-DFlash.gguf"), true);
   });
 });
 

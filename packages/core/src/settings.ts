@@ -12,9 +12,11 @@ import {
 import { isLoopbackHost, isWildcardHost, urlHostname } from "./serverHttp";
 import { Event } from "./events";
 import { checkLoraAdapter } from "./loraAdapter";
+import { dflashTargets, validateDflashDraft } from "./dflash";
 import { clampLoadSettingsToModel, isLoraAdapterGguf, isPleOnlyGguf, isQwen4expArchitecture, readEffectiveModelCapabilities, readModelCapabilities, totalModelBytes } from "./ggufMetadata";
 import { detectGpusAsync, preferredMainGpu, type GpuMemoryInfo } from "./gpuInfo";
 import { normalizeTensorSplit, parseTensorSplit, remapLegacyGpuOrder } from "./gpuSplit";
+import { GLIMMER_PROFILE_ONLY, glimmerDraft, glimmerProfile, isGlimmerInt4, supportsGlimmerVision } from "./glimmerProfile";
 import { LlamaInstaller } from "./llamaInstaller";
 import { resolveMmprojPath, resolveMtpDraftPath, findSiblingMtpDraft, isMtpSidecarFile } from "./modelLibrary";
 import { recommendLoadSettings } from "./recommendSettings";
@@ -26,6 +28,7 @@ import {
 import {
   ChatTemplateChoice,
   DEFAULT_CHAT_TEMPLATE,
+  DEFAULT_LOAD_SETTINGS,
   ExtensionState,
   isDefaultChatTemplate,
   LlamaLoadSettings,
@@ -33,6 +36,8 @@ import {
   normalizeLoadSettings,
   normalizeRequestSettings,
   RequestSettings,
+  recommendedMaxDraftTokens,
+  speculativeUsesNgram,
   speculativeUsesMtp,
 } from "./types";
 
@@ -105,11 +110,22 @@ export class SettingsStore {
       (caps.pleShare === undefined || !Number.isFinite(caps.pleShare));
     // Blobs saved before the llama.cpp build guard lack the tokenizer / key fields.
     const buildGuardMissing = caps.guardKeys === undefined;
-    if (!moeNeedsShare && !qwen4NeedsPle && !buildGuardMissing) {
+    // Blobs saved before measured vocabularies and Glimmer weight shares
+    // under-bill DFlash draft logits and skip the Glimmer compute terms.
+    const vocabMissing = caps.vocabSize === undefined;
+    const glimmerSharesMissing = caps.architecture === "muse-glimmer" &&
+      (caps.embeddingShares === undefined || caps.layerWeightShares === undefined);
+    if (!moeNeedsShare && !qwen4NeedsPle && !buildGuardMissing && !vocabMissing && !glimmerSharesMissing) {
       return false;
     }
     try {
       const fresh = readModelCapabilities(path);
+      // Some GGUFs never yield these fields. Do not rewrite them on every start.
+      const gained = (vocabMissing && fresh.vocabSize !== undefined) ||
+        (glimmerSharesMissing && (fresh.embeddingShares !== undefined || fresh.layerWeightShares !== undefined));
+      if (!moeNeedsShare && !qwen4NeedsPle && !buildGuardMissing && !gained) {
+        return false;
+      }
       await this.setState({
         modelCapabilities: fresh,
         modelMaxContext: fresh.maxContextLength,
@@ -178,6 +194,27 @@ export class SettingsStore {
     return this.getState();
   }
 
+  /** A download can finish after a model switch, or a new draft choice in another window. */
+  async attachMatchingDflash(file: string, before: ExtensionState): Promise<boolean> {
+    const model = before.modelCapabilities;
+    if (!model || model.path !== before.selectedModelPath) throw new Error("Select the target model first.");
+    validateDflashDraft(model, readModelCapabilities(file));
+    let attached = false;
+    await this.config.updateState(raw => {
+      const current = normalizeLoadSettings(raw.loadSettings);
+      if (raw.selectedModelPath !== model.path ||
+          current.draftModelPath !== before.loadSettings.draftModelPath ||
+          current.speculativeMode !== before.loadSettings.speculativeMode) return {};
+      const mode = speculativeUsesNgram(current.speculativeMode) ? "ngram-dflash" : "dflash";
+      attached = true;
+      return { loadSettings: {
+        ...current, draftModelPath: file, speculativeMode: mode,
+        maxDraftTokens: recommendedMaxDraftTokens(mode, current.maxDraftTokens),
+      } };
+    });
+    return attached;
+  }
+
   /**
    * Read GGUF metadata for a model, clamp settings, and persist capabilities.
    * When the selected path changes (or `recommendDefaults` is true), also apply
@@ -186,7 +223,7 @@ export class SettingsStore {
    */
   async applySelectedModel(
     modelPath: string,
-    options?: { recommendDefaults?: boolean; cpuOnly?: boolean; attachMmproj?: boolean }
+    options?: { recommendDefaults?: boolean; cpuOnly?: boolean; attachMmproj?: boolean; downloadedDraft?: boolean }
   ): Promise<ExtensionState> {
     const generation = ++this.selectionGeneration;
     const prev = this.getState();
@@ -215,24 +252,55 @@ export class SettingsStore {
         modelPath,
         loadSettings.draftModelPath,
         attachCompanions,
-        loadSettings.speculativeMode
+        loadSettings.speculativeMode,
+        dflashTargets(caps)
       ),
     };
-    if (recommend) {
+    if (pathChanged && isGlimmerInt4(prev.modelCapabilities) && !loadSettings.draftModelPath &&
+        loadSettings.speculativeMode === "dflash" && prev.loadSettings.draftModelPath) {
+      // The next model cannot use Glimmer's drafter or its ROCm device binding.
+      loadSettings.speculativeMode = "off";
+      loadSettings.draftDevice = "";
+      // Nor its benchmark-only values (no draft gate, no prompt cache, CPU vision).
+      const restore: Partial<LlamaLoadSettings> = {};
+      for (const key of Object.keys(GLIMMER_PROFILE_ONLY) as (keyof typeof GLIMMER_PROFILE_ONLY)[]) {
+        if (loadSettings[key] === GLIMMER_PROFILE_ONLY[key]) Object.assign(restore, { [key]: DEFAULT_LOAD_SETTINGS[key] });
+      }
+      loadSettings = { ...loadSettings, ...restore };
+    }
+    const newCompanion = options?.downloadedDraft && !prev.loadSettings.draftModelPath && isGlimmerInt4(caps);
+    if (recommend || newCompanion) {
       const installer = new LlamaInstaller(this);
-      const active = options?.cpuOnly === true ? "cpu" : await installer.resolveActiveUiBackendAsync();
-      const cpuOnly = options?.cpuOnly ?? active === "cpu";
-      const llamaBinary = cpuOnly
-        ? undefined
-        : active === "path"
-          ? findLlamaServerOnPath()
-          : getLlamaServerBinary(installer.getActiveInstallDir(active));
-      const gpus = cpuOnly ? [] : await detectGpusAsync(false, llamaBinary);
-      const gpu = gpus.reduce<(typeof gpus)[number] | undefined>((best, next) =>
-        !best || next.totalBytes > best.totalBytes ? next : best, undefined
-      );
-      const effectiveCaps = loadSettings.plePath ? readEffectiveModelCapabilities(modelPath, loadSettings.plePath) : caps;
-      loadSettings = recommendLoadSettings(loadSettings, effectiveCaps, { cpuOnly, gpu, gpus });
+      const configured = installer.getBackend();
+      let profile: LlamaLoadSettings | undefined;
+      if (!options?.cpuOnly && process.platform === "linux" && isGlimmerInt4(caps) &&
+          (configured === "auto" || configured === "rocm") && installer.hasBackendInstalled("rocm")) {
+        const binary = getLlamaServerBinary(installer.getActiveInstallDir("rocm"));
+        if (supportsGlimmerVision(binary)) {
+          const draft = glimmerDraft(caps, loadSettings.draftModelPath);
+          if (draft) profile = glimmerProfile(caps, draft, loadSettings, await detectGpusAsync(false, binary));
+        } else if (configured === "rocm" && attachCompanions && /^mmproj-Muse-Glimmer-1\.5-/i.test(path.basename(loadSettings.mmprojPath))) {
+          // A stock pre-vision ROCm build cannot even start with this projector.
+          loadSettings.mmprojPath = "";
+        }
+      }
+      if (profile) {
+        loadSettings = profile;
+      } else if (recommend) {
+        const active = options?.cpuOnly === true ? "cpu" : await installer.resolveActiveUiBackendAsync(configured, false);
+        const cpuOnly = options?.cpuOnly ?? active === "cpu";
+        const llamaBinary = cpuOnly
+          ? undefined
+          : active === "path"
+            ? findLlamaServerOnPath()
+            : getLlamaServerBinary(installer.getActiveInstallDir(active));
+        const gpus = cpuOnly ? [] : await detectGpusAsync(false, llamaBinary);
+        const gpu = gpus.reduce<(typeof gpus)[number] | undefined>((best, next) =>
+          !best || next.totalBytes > best.totalBytes ? next : best, undefined
+        );
+        const effectiveCaps = loadSettings.plePath ? readEffectiveModelCapabilities(modelPath, loadSettings.plePath) : caps;
+        loadSettings = recommendLoadSettings(loadSettings, effectiveCaps, { cpuOnly, gpu, gpus });
+      }
     }
     loadSettings = clampLoadSettingsToModel(loadSettings, caps);
     if (pathChanged) {

@@ -126,6 +126,17 @@ function quoteCommandArg(value: string): string {
 }
 
 /**
+ * llama.cpp counts the output layer in `-ngl`, so `-ngl <blockCount>` leaves
+ * block 0 on the CPU. The UI treats a value at or above the block count as
+ * "All"; pass one more so every block and the output layer are offloaded.
+ */
+export function gpuLayersArg(gpuOffload: number, blockCount?: number): number {
+  return blockCount && blockCount > 0 && gpuOffload >= blockCount
+    ? Math.max(gpuOffload, blockCount + 1)
+    : gpuOffload;
+}
+
+/**
  * Build llama-server CLI args from load settings + model path.
  * Settings are normalized here as well as in the store, so no caller can put a
  * NaN/undefined/out-of-range value on the command line.
@@ -163,7 +174,7 @@ export function buildServerArgs(
     "--ctx-size",
     String(settings.contextLength),
     "-ngl",
-    String(settings.gpuOffload),
+    String(gpuLayersArg(settings.gpuOffload, options?.caps?.blockCount)),
     "-t",
     String(settings.cpuThreads),
     "-b",

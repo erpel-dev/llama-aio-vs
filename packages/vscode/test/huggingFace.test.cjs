@@ -46,19 +46,19 @@ require.cache.vscode = require.cache.vscode || {
 
 const core = require("@llama-aio/core");
 const out = path.join(__dirname, "..", "out-harness");
-const { downloadGgufSelection, downloadStarterModel } = require(path.join(out, "huggingFace.js"));
+const { repoDflashDrafts, discoverDflashDrafts, fetchDflashDraft, estimateDraftChoices, downloadGgufSelection, downloadStarterModel } = require(path.join(out, "huggingFace.js"));
 const { SettingsViewProvider } = require(path.join(out, "settingsView.js"));
 
 const sha = (s) => createHash("sha256").update(s).digest("hex");
 
 /** Header-only GGUF v3 naming a llama model; all bytes are ASCII, so it travels as a string. */
-function miniGgufText() {
+function miniGgufText(arch = "llama") {
   const u32 = (n) => { const b = Buffer.alloc(4); b.writeUInt32LE(n); return b; };
   const u64 = (n) => { const b = Buffer.alloc(8); b.writeBigUInt64LE(BigInt(n)); return b; };
   const str = (v) => Buffer.concat([u64(Buffer.byteLength(v)), Buffer.from(v)]);
   return Buffer.concat([
     u32(0x46554747), u32(3), u64(0), u64(1),
-    str("general.architecture"), u32(8), str("llama"),
+    str("general.architecture"), u32(8), str(arch),
     Buffer.alloc(64),
   ]).toString("latin1");
 }
@@ -345,5 +345,124 @@ describe("Starter model", () => {
     const got = await downloadStarterModel(hf, store);
     assert.equal(fs.readFileSync(got, "utf8"), files[filePath]);
     assert.deepEqual(selected, [got]);
+  });
+});
+
+describe("DFlash discovery and memory", () => {
+  const target = "Muse-Glimmer-1.5-30B";
+  const repo = "fixture/" + target + "-GGUF";
+  const draft = "dflash-" + target + "-Q4_K_M.gguf";
+  const main = target + "-UD-IQ3_XXS.gguf";
+  const GiB = 1024 ** 3;
+  const model = { name: target, path: main, architecture: "muse-glimmer", embeddingLength: 6656,
+    blockCount: 52, fileSizeBytes: 10 * GiB, attentionHeadCount: 52, attentionHeadCountKv: 8, maxContextLength: 131072 };
+  const caps = { ...model, path: draft, architecture: "dflash", blockCount: 5, fileSizeBytes: GiB };
+  it("matches Meta's parenthesized quant and only offers complete drafts for that checkpoint", () => {
+    const name = "Muse Glimmer 1.5 30B INT4 (Q4_K)";
+    const meta = target + "-INT4-Q4_K.gguf";
+    assert.equal(core.dflashTarget({ ...model, name, path: meta }), target);
+    const paths = [meta, "dflash-" + meta, "DFlash/" + target + "-Q8_0.gguf",
+      "dflash-Muse-Glimmer-1.0-30B-Q4.gguf", "dflash-" + target + "-Q8_0-00001-of-00002.gguf"];
+    const choices = repoDflashDrafts(paths.map((path, i) => ({ path, size: 100 + i, url: "" })));
+    assert.deepEqual(choices(core.dflashModelName(meta)).map(f => f.path), paths.slice(1, 3));
+    assert.deepEqual(choices("Muse-Glimmer-1.5-3B"), []);
+    core.validateDflashDraft({ ...model, name }, { ...caps, path: "dflash-" + meta });
+  });
+
+  it("queues only the chosen DFlash shards alongside the normal companions and keeps drafting opt-in", async () => {
+    const first = draft.replace(".gguf", "-00001-of-00002.gguf");
+    const second = first.replace("00001", "00002");
+    const projector = "mmproj-f16.gguf";
+    files = { [main]: "model", [first]: "part1", [second]: "part2", [projector]: "projector",
+      ["dflash-" + target + "-Q8_0.gguf"]: "other" };
+    const hf = hfFor(repo, listingFor(repo, Object.keys(files)));
+    await assert.rejects(downloadGgufSelection(hf, store, repo, main, { path: first, size: 99 }), /draft changed/);
+    await assert.rejects(downloadGgufSelection(hf, store, repo, main, { path: projector, size: 9 }), /draft changed/);
+    assert.deepEqual(requests, []);
+    const dest = await downloadGgufSelection(hf, store, repo, main, { path: first, size: 10 });
+    assert.equal(dest, hf.localDestFor(repo, main));
+    assert.deepEqual(requests.map(r => r.path).sort(), [main, projector, first, second].sort());
+    assert.equal(loadSettings.speculativeMode, undefined);
+  });
+
+  it("supports downloading just the model or just the draft from a mixed repo", async () => {
+    files = { [main]: "model", [draft]: "draft" };
+    const hf = hfFor(repo, listingFor(repo, Object.keys(files)));
+    assert.equal(await downloadGgufSelection(hf, store, repo, main), hf.localDestFor(repo, main));
+    assert.deepEqual(requests.map(r => r.path), [main]);
+    assert.equal(await downloadGgufSelection(hf, store, repo, draft), undefined);
+    assert.deepEqual(requests.map(r => r.path), [main, draft]);
+    assert.deepEqual(loadSettings, {});
+  });
+
+  it("only downloads the matching draft, preserves the target and reuses the local file", async () => {
+    files = { [draft]: miniGgufText("dflash"), [main]: miniGgufText(), "mmproj-f16.gguf": "projector",
+      "dflash-Muse-Glimmer-1.0-30B-Q4.gguf": "old", "dflash-Muse-Glimmer-1.5-3B-Q4.gguf": "small",
+      "dflash-Muse-Glimmer-1.5-30B-Q8_0-00001-of-00002.gguf": "incomplete" };
+    const listing = listingFor(repo, Object.keys(files));
+    assert.deepEqual(core.languageGgufFiles(listing).map(f => f.path), [main]);
+    const hf = { ...hfFor(repo, listing), listLocalModels: () => [], searchGgufModels: async () => [{ id: repo }],
+      getModelLicense: async () => ({ needsConfirm: false }), probeDraft: async () => caps };
+    const { choices } = await discoverDflashDrafts(hf, store, model);
+    assert.deepEqual(choices.map(c => c.path), [draft]);
+    const real = new core.SettingsStore(new core.ConfigFile());
+    const before = await real.setState({ selectedModelPath: main, modelCapabilities: model,
+      loadSettings: { ...core.DEFAULT_LOAD_SETTINGS, speculativeMode: "ngram-dflash" } });
+    const file = await fetchDflashDraft(hf, store, model, choices[0]);
+    assert.deepEqual(requests.map(r => r.path), [draft]);
+    assert.equal(await real.attachMatchingDflash(file, before), true);
+    assert.equal(real.getState().loadSettings.draftModelPath, file);
+    assert.equal(real.getState().loadSettings.speculativeMode, "ngram-dflash");
+    assert.equal(real.getState().selectedModelPath, main);
+    await real.setState({ selectedModelPath: "other.gguf" });
+    assert.equal(await real.attachMatchingDflash(file, before), false);
+    hf.listLocalModels = () => [file];
+    const local = await discoverDflashDrafts(hf, store, model);
+    assert.deepEqual(local.choices.map(c => c.path), [file]);
+    assert.equal(local.choices[0].repo, undefined);
+  });
+
+  it("rejects conflicting metadata even with a matching filename", () => {
+    for (const mismatch of [{ architecture: "llama" }, { embeddingLength: 1024 },
+      { baseModelName: "Qwen3.8 27B" }, { dflashTargetLayers: [2, 52] }]) {
+      assert.throws(() => core.validateDflashDraft(model, { ...caps, ...mismatch }));
+    }
+  });
+
+  it("suggests the other card for the draft before splitting the main model", () => {
+    const choices = [{ repo, path: draft, size: 8 * GiB, caps: { ...caps, fileSizeBytes: 8 * GiB } }];
+    const settings = { ...core.DEFAULT_LOAD_SETTINGS, splitMode: "none", mainGpu: 1, gpuOffload: 52,
+      contextLength: 4096, draftGpuOffload: 99, tensorSplit: "10,90" };
+    const cards = ["RX 9060 XT", "RX 9070 XT"].map((name, index) => ({
+      index, name, totalBytes: 18 * GiB, llamaDeviceId: "Vulkan" + index,
+    }));
+    const run = (draftDevice, supported = true) => estimateDraftChoices(choices, model,
+      { ...settings, draftDevice }, cards, false, supported);
+    const auto = run("");
+    assert.equal(auto.recommended, -1);
+    assert.deepEqual(auto.rows[0].alternative, { device: "Vulkan0", label: "RX 9060 XT" });
+    assert.match(auto.rows[0].detail, /main model stays on RX 9070 XT/);
+    assert.doesNotMatch(auto.rows[0].detail, /layer splitting/);
+    assert.equal(run("Vulkan0").recommended, 0);
+    assert.equal(run("Vulkan1").rows[0].alternative, undefined);
+    assert.equal(run("", false).rows[0].alternative, undefined);
+  });
+
+  it("includes KV, replaces the selected draft, and refuses unknown or spilling placements", () => {
+    const choices = [20, 1, 2].map(n => ({ repo, path: draft, size: n * GiB, caps: { ...caps, fileSizeBytes: n * GiB } }));
+    choices.push({ repo, path: draft, size: 123 });
+    const settings = { ...core.DEFAULT_LOAD_SETTINGS, splitMode: "none", mainGpu: 0, gpuOffload: 99, contextLength: 4096, draftGpuOffload: 99, draftModelPath: "old.gguf" };
+    const gpu = (index, size) => ({ index, name: "test", totalBytes: size * GiB, llamaDeviceId: "Vulkan" + index });
+    const gpus = [gpu(0, 24), gpu(1, 4)];
+    const run = (patch, cards = gpus) => estimateDraftChoices(choices, model, { ...settings, ...patch }, cards, false);
+    const result = run({ draftDevice: "Vulkan1" });
+    assert.equal(result.recommended, 1);
+    assert.ok(result.rows[1].bytes > GiB);
+    assert.equal(result.rows[0].level, "spill");
+    assert.equal(result.rows[3].level, "unknown");
+    assert.equal(run({}, []).recommended, -1);
+    assert.equal(run({ draftDevice: "Vulkan1" }, [gpu(0, 24), gpu(1, 1)]).recommended, -1);
+    assert.equal(run({ draftDevice: "none" }).rows[1].bytes, 0);
+    assert.ok(run({ contextLength: 32768 }).rows[1].bytes > result.rows[1].bytes);
   });
 });

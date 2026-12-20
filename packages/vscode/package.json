@@ -2,7 +2,7 @@
   "name": "llama-aio-vs",
   "displayName": "Llama AIO",
   "description": "All-in-one local llama.cpp for VS Code: install, HF models, LM Studio-style settings, shared server, Copilot Chat provider.",
-  "version": "0.3.21",
+  "version": "0.3.22",
   "publisher": "erpel-dev",
   "license": "MIT",
   "icon": "media/icon.png",
@@ -53,7 +53,7 @@
           "type": "string",
           "default": "",
           "scope": "machine",
-          "markdownDescription": "Base URL of a llama.cpp server running a fill-in-the-middle (FIM) model. Use loopback HTTP or HTTPS. For a protected server, run **Llama AIO: Set Autocomplete API Key…**."
+          "markdownDescription": "Base URL of a llama.cpp server running a fill-in-the-middle (FIM) model. Use loopback HTTP or HTTPS. For a protected server, run **Llama AIO: Set Autocomplete API Key\u2026**."
         },
         "llamaAio.inlineAutocomplete.disabledLanguages": {
           "type": "array",
@@ -82,7 +82,7 @@
     "commands": [
       {
         "command": "llamaAio.setInlineAutocompleteApiKey",
-        "title": "Llama AIO: Set Autocomplete API Key…"
+        "title": "Llama AIO: Set Autocomplete API Key\u2026"
       },
       {
         "command": "llamaAio.inlineAutocomplete.toggle",
@@ -90,11 +90,11 @@
       },
       {
         "command": "llamaAio.inlineAutocomplete.snooze",
-        "title": "Llama AIO: Snooze Autocomplete…"
+        "title": "Llama AIO: Snooze Autocomplete\u2026"
       },
       {
         "command": "llamaAio.inlineAutocomplete.menu",
-        "title": "Llama AIO: Autocomplete Options…"
+        "title": "Llama AIO: Autocomplete Options\u2026"
       },
       {
         "command": "llamaAio.openSettings",
@@ -115,11 +115,11 @@
       },
       {
         "command": "llamaAio.installLlamaCppByTag",
-        "title": "Llama AIO: Install llama.cpp by Release Tag…"
+        "title": "Llama AIO: Install llama.cpp by Release Tag\u2026"
       },
       {
         "command": "llamaAio.installLlamaCppFromArchive",
-        "title": "Llama AIO: Install llama.cpp from Archive…"
+        "title": "Llama AIO: Install llama.cpp from Archive\u2026"
       },
       {
         "command": "llamaAio.browseModels",
@@ -131,7 +131,7 @@
       },
       {
         "command": "llamaAio.openModelFile",
-        "title": "Llama AIO: Open GGUF File…"
+        "title": "Llama AIO: Open GGUF File\u2026"
       },
       {
         "command": "llamaAio.selectLocalModel",
@@ -139,11 +139,11 @@
       },
       {
         "command": "llamaAio.removeSelectedModel",
-        "title": "Llama AIO: Delete Selected Model…"
+        "title": "Llama AIO: Delete Selected Model\u2026"
       },
       {
         "command": "llamaAio.hideModel",
-        "title": "Llama AIO: Hide Model from Library…"
+        "title": "Llama AIO: Hide Model from Library\u2026"
       },
       {
         "command": "llamaAio.cleanPartialDownloads",
@@ -151,27 +151,27 @@
       },
       {
         "command": "llamaAio.selectDraftModel",
-        "title": "Llama AIO: Choose DFlash Draft GGUF…"
+        "title": "Llama AIO: Choose DFlash Draft GGUF\u2026"
       },
       {
         "command": "llamaAio.selectMmproj",
-        "title": "Llama AIO: Choose Vision Projector (mmproj)…"
+        "title": "Llama AIO: Choose Vision Projector (mmproj)\u2026"
       },
       {
         "command": "llamaAio.selectPle",
-        "title": "Llama AIO: Choose PLE Table…"
+        "title": "Llama AIO: Choose PLE Table\u2026"
       },
       {
         "command": "llamaAio.extraServerPorts",
-        "title": "Llama AIO: Look for Servers on More Ports…"
+        "title": "Llama AIO: Look for Servers on More Ports\u2026"
       },
       {
         "command": "llamaAio.selectLora",
-        "title": "Llama AIO: Add LoRA Adapter…"
+        "title": "Llama AIO: Add LoRA Adapter\u2026"
       },
       {
         "command": "llamaAio.selectChatTemplate",
-        "title": "Llama AIO: Choose Jinja Chat Template…"
+        "title": "Llama AIO: Choose Jinja Chat Template\u2026"
       },
       {
         "command": "llamaAio.startServer",
@@ -207,7 +207,7 @@
       },
       {
         "command": "llamaAio.connectRemote",
-        "title": "Llama AIO: Connect to a Server…"
+        "title": "Llama AIO: Connect to a Server\u2026"
       },
       {
         "command": "llamaAio.switchToLocal",
@@ -215,7 +215,7 @@
       },
       {
         "command": "llamaAio.setApiKey",
-        "title": "Llama AIO: Set Remote API Key…"
+        "title": "Llama AIO: Set Remote API Key\u2026"
       },
       {
         "command": "llamaAio.forgetApiKey",

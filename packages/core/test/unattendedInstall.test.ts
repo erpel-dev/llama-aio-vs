@@ -5,12 +5,15 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { describe, it } from "node:test";
 import * as processIdentity from "../src/processIdentity";
+import * as rocm from "../src/rocmRuntime";
 import {
+  InstallCancelledError,
   InstallDeferredError,
   LlamaInstaller,
   peekCachedLatestReleaseTag,
   peekVerifiedLatestReleaseTag,
   rememberLatestReleaseTag,
+  resolveLatestReleaseTag,
 } from "../src/llamaInstaller";
 import { logStartedAt, ProcessManager } from "../src/processManager";
 import type { SettingsStore } from "../src/settings";
@@ -53,6 +56,86 @@ function fixture(t: { after(fn: () => void): void }) {
   return { installer: new LlamaInstaller(store), live, archive, installRoot };
 }
 
+describe("latest build per backend", { skip: process.platform !== "linux" || process.arch !== "x64" }, () => {
+  const nightly = (tag: string, ...targets: string[]) => ({
+    tag_name: tag,
+    assets: targets.map(target => ({
+      name: `llama-${tag}-bin-${target}`,
+      browser_download_url: `https://github.com/ggml-org/llama.cpp/releases/download/${tag}/${target}`,
+    })),
+  });
+  const newest = nightly("b13518", "win-rocm-10.0-x64.zip", "ubuntu-vulkan-x64.tar.gz");
+  const compatible = nightly("b13468", "ubuntu-rocm-10.0-x64.tar.gz");
+
+  it("offers and installs the newest Linux ROCm archive while Vulkan tracks the newest tag", async (t) => {
+    const { installer, archive } = fixture(t);
+    await installer.setBackend("rocm");
+    t.mock.method(rocm, "rocmSupport", () => ({ available: true }));
+    t.mock.method(processIdentity, "findLlamaServerPidsUsingDir", () => []);
+    const urls: string[] = [];
+    t.mock.method(globalThis, "fetch", async (url: string) => {
+      urls.push(url);
+      if (url.includes("/releases?")) {
+        return Response.json([newest, nightly("b13467", "ubuntu-rocm-10.0-x64.tar.gz"), compatible]);
+      }
+      if (url.endsWith("/tags/b13518")) return Response.json(newest);
+      if (url.endsWith("/tags/b13468")) return Response.json(compatible);
+      return new Response(fs.readFileSync(archive));
+    });
+    assert.equal((await installer.getUpdateCheck(true)).latestTag, "b13468");
+    assert.equal(installer.peekUpdateCheck().latestTag, "b13468");
+    await installer.installOrUpgrade(undefined, "rocm", { deferIfServerRunning: true });
+    assert.ok(urls.includes(compatible.assets[0].browser_download_url));
+    assert.equal(installer.readBackendVersion().tag, "b13468");
+    assert.equal(installer.peekUpdateCheck().updateAvailable, false);
+    assert.equal(peekVerifiedLatestReleaseTag("rocm"), "b13468");
+    await installer.setBackend("vulkan");
+    assert.equal((await installer.getUpdateCheck(false)).latestTag, "b13518");
+    await installer.setBackend("rocm");
+    assert.equal(installer.peekUpdateCheck().latestTag, "b13468");
+
+    // Explicit requests must never substitute another tag.
+    await assert.rejects(installer.installByTag("b13518"), /No rocm archive.*b13518/);
+    assert.equal(installer.readBackendVersion().tag, "b13468");
+  });
+
+  it("looks beyond the first page, and cancellation stops the search", async (t) => {
+    const requests = t.mock.method(globalThis, "fetch", async (url: string) => {
+      if (!url.includes("page=2")) return Response.json(Array(30).fill(newest));
+      return Response.json([compatible]);
+    });
+    assert.equal(await resolveLatestReleaseTag(undefined, "rocm"), "b13468");
+    assert.equal(requests.mock.callCount(), 2);
+    const cancelled = new AbortController();
+    requests.mock.mockImplementationOnce(async () => {
+      cancelled.abort();
+      return Response.json(Array(30).fill(newest));
+    });
+    await assert.rejects(resolveLatestReleaseTag(cancelled.signal, "rocm"), InstallCancelledError);
+    assert.equal(requests.mock.callCount(), 3);
+  });
+
+  it("never downgrades and never treats a missing archive as an available update", async (t) => {
+    const { installer } = fixture(t);
+    await installer.setBackend("rocm");
+    t.mock.method(installer, "readBackendVersion", () => ({ tag: "b13500" }));
+    const requests = t.mock.method(globalThis, "fetch", async () => Response.json([newest, compatible]));
+    assert.equal(await installer.installOrUpgrade(undefined, "rocm", { force: true }), "b13500");
+    assert.equal(requests.mock.callCount(), 1);
+    requests.mock.mockImplementation(async () => Response.json([newest]));
+    const check = await installer.getUpdateCheck(true);
+    assert.equal(check.updateAvailable, false);
+    assert.equal(check.checkFailed, true);
+    assert.deepEqual(installer.peekUpdateCheck(), check);
+    assert.deepEqual(await installer.getUpdateCheck(false), check);
+    assert.equal(requests.mock.callCount(), 2);
+    assert.equal(check.noMatchingBuild, "No rocm build for linux/x64 in the last 150 nightlies.");
+    // Install right after the check reuses its answer instead of paging again.
+    await assert.rejects(installer.installOrUpgrade(), /No rocm archive for linux\/x64/);
+    assert.equal(requests.mock.callCount(), 2);
+  });
+});
+
 describe("unattended llama.cpp install", { skip: process.platform === "win32" }, () => {
   it("leaves the install untouched when a llama-server runs from it", async (t) => {
     const { installer, live, archive, installRoot } = fixture(t);
@@ -91,20 +174,20 @@ describe("release cache after an install", { skip: process.platform === "win32" 
     const { installer, live, archive } = fixture(t);
     t.mock.method(processIdentity, "findLlamaServerPidsUsingDir", () => []);
     t.mock.method(processIdentity, "stopLlamaServersUsingDir", async () => []);
-    rememberLatestReleaseTag("b200", true);
+    rememberLatestReleaseTag("b200", true, "cpu");
     await installer.installFromArchive(archive, { uiBackend: "cpu" });
     assert.match(fs.readFileSync(path.join(live, "llama-server"), "utf8"), /new/);
-    assert.equal(peekVerifiedLatestReleaseTag(), "b200", "a later diagnosis knows b200 is the newest release");
+    assert.equal(peekVerifiedLatestReleaseTag("cpu"), "b200", "a later diagnosis knows b200 is the newest release");
   });
 
   it("records a tag newer than the lookup as unverified", async (t) => {
     const { installer, archive } = fixture(t);
     t.mock.method(processIdentity, "findLlamaServerPidsUsingDir", () => []);
     t.mock.method(processIdentity, "stopLlamaServersUsingDir", async () => []);
-    rememberLatestReleaseTag("b150", true);
+    rememberLatestReleaseTag("b150", true, "cpu");
     await installer.installFromArchive(archive, { uiBackend: "cpu" });
-    assert.equal(peekCachedLatestReleaseTag(), "b200");
-    assert.equal(peekVerifiedLatestReleaseTag(), undefined);
+    assert.equal(peekCachedLatestReleaseTag("cpu"), "b200");
+    assert.equal(peekVerifiedLatestReleaseTag("cpu"), undefined);
   });
 });
 

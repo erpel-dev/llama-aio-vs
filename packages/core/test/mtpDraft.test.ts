@@ -144,6 +144,22 @@ describe("findSiblingMtpDraft / resolveMtpDraftPath", () => {
     }
   });
 
+  it("judges a DFlash draft by the target name discovery validated against", () => {
+    const other = fs.mkdtempSync(path.join(os.tmpdir(), "llama-aio-dflash-name-"));
+    try {
+      // A locally renamed file whose general.name is Qwen3.6 27B.
+      const model = path.join(other, "my-coder-27b.gguf");
+      const draft = path.join(other, "Qwen3.6-27B-DFlash-Q8_0.gguf");
+      fs.writeFileSync(model, Buffer.alloc(64));
+      fs.writeFileSync(draft, Buffer.alloc(2 * 1024 * 1024));
+      assert.equal(resolveMtpDraftPath(model, draft, true, "dflash", "Qwen3.6-27B"), draft);
+      assert.equal(resolveMtpDraftPath(model, draft, true, "dflash", "Qwen3.6-35B"), "");
+      assert.equal(resolveMtpDraftPath(model, draft, true, "dflash"), "", "file-name fallback");
+    } finally {
+      fs.rmSync(other, { recursive: true, force: true });
+    }
+  });
+
   it("does not attach Unsloth Flash-Next mtp-* as --model-draft", () => {
     const flash = fs.mkdtempSync(path.join(os.tmpdir(), "llama-aio-flash-mtp-"));
     try {

@@ -227,6 +227,15 @@ describe("layerAwareWeightShares", () => {
     assert.ok(Math.abs(shares[1]! - 11 / 48) < 0.001);
   });
 
+  it("weighs blocks by their measured bytes", () => {
+    // Blocks 1–4 offloaded: 1–3 on the first card, 4 on the second. Block 4
+    // is twice as large; block 0 stays on the CPU and does not count.
+    const even = layerAwareWeightShares(5, 4, [0.75, 0.25], "layer", 0, {});
+    const sized = layerAwareWeightShares(5, 4, [0.75, 0.25], "layer", 0, { layerWeights: [9, 1, 1, 1, 2] });
+    assert.deepEqual(even, [0.75, 0.25]);
+    assert.deepEqual(sized, [0.6, 0.4]);
+  });
+
   it("loads the later GPU with full experts after --n-cpu-moe on the first layers", () => {
     const shares = layerAwareWeightShares(48, 48, [0.45, 0.55], "layer", 0, {
       isMoe: true,

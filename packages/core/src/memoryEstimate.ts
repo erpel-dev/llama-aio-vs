@@ -45,6 +45,7 @@ export interface MemoryBarChart {
 
 export interface MemoryEstimate {
   fileSizeBytes: number;
+  /** Offloadable layers, including the output layer when accounted for separately. */
   layersTotal: number;
   layersOnGpu: number;
   gpuWeightsBytes: number;
@@ -368,6 +369,8 @@ export interface ComputeOverheadOptions {
    * where the hidden-size term alone predicted ~0.7 GiB.
    */
   moeActiveFfnWidth?: number;
+  /** Dense FFN width for Glimmer's single-device Vulkan Flash Attention workspace. */
+  glimmerFfnWidth?: number;
 }
 
 const BACKEND_OVERHEAD: Record<
@@ -499,11 +502,35 @@ export function computeOverheadBytes(
   const batch = clampOverheadBatch(evalBatchSize);
   const ctx = clampOverheadContext(options?.contextLength);
   const faOff = (options?.flashAttention || "auto") === "off";
+  const vulkanDevices = options?.vulkanDeviceCount ?? 1;
+  const compactHeap =
+    options?.compactVulkanHeap !== undefined
+      ? options.compactVulkanHeap
+      : !!options?.discountRecurrentGraph;
+  const reserved =
+    backend === "vulkan"
+      ? vulkanDeviceReservedBytes(vulkanDevices, compactHeap)
+      : tax.deviceReservedBytes;
+  const driver = backend === "vulkan" ? vulkanDriverBytes(vulkanDevices) : tax.driverBytes;
+  const batchBuf = batch * 8 * 1024;
+  const glimmerFfn = safePositive(options?.glimmerFfnWidth ?? 0, 0);
+  if (backend === "vulkan" && vulkanDevices === 1 && !faOff && glimmerFfn > 0) {
+    // Glimmer 1.5 30B, RX 9070 XT, 131072 ctx / -ub 2048: the generic
+    // hidden-width graph + activations alone billed 3744 MiB. The server
+    // used ~13.5–13.7 GiB including ~11.3 GiB weights and ~1 GiB KV.
+    // Model the shared f16 attention mask and a pair each of f32 hidden
+    // and FFN buffers. The mask spans the full context even with 3:1 SWA.
+    const context = safePositive(options?.contextLength ?? 0, ctx);
+    const tokens = Math.min(ubatch, batch, context);
+    const mask = tokens * context * 2;
+    const streams = tokens * (embed + glimmerFfn) * 2 * 4;
+    return Math.round(driver + reserved + batchBuf + mask + streams);
+  }
+
   const graphElem = faOff ? Math.max(tax.graphElemBytes, 36) : tax.graphElemBytes;
   // Several f32 residual / FFN streams (old *24 was ~4× too small).
   const moeWidth = Math.max(0, options?.moeActiveFfnWidth || 0);
   const activations = ubatch * (embed * 96 + moeWidth * 44);
-  const batchBuf = batch * 8 * 1024;
   // Linear-recurrent hybrids (Qwen3.5 RCO, qwen4exp with ssm.*) keep a
   // fixed SSM state off the full-attn layers, so only the full-attention
   // share bills the graph term. Plain full/SWA interleaves (Flash-Next
@@ -528,17 +555,37 @@ export function computeOverheadBytes(
         ? 1.75 * GiB
         : 2 * GiB;
   const graph = Math.min(graphRaw, graphCap);
-  const vulkanDevices = options?.vulkanDeviceCount ?? 1;
-  const compactHeap =
-    options?.compactVulkanHeap !== undefined
-      ? options.compactVulkanHeap
-      : !!options?.discountRecurrentGraph;
-  const reserved =
-    backend === "vulkan"
-      ? vulkanDeviceReservedBytes(vulkanDevices, compactHeap)
-      : tax.deviceReservedBytes;
-  const driver = backend === "vulkan" ? vulkanDriverBytes(vulkanDevices) : tax.driverBytes;
   return Math.round(driver + reserved + activations + batchBuf + graph);
+}
+
+/**
+ * Muse Glimmer compute buffers on CUDA / ROCm, per device, from
+ * llama-fit-params on ROCm b13468 (Glimmer 1.5 30B, RX 9070 XT + RX 9060 XT).
+ * The ~202k vocabulary makes the worst-case logits (ubatch × vocab × f32)
+ * dominate the device that holds the output layer: 1682 MiB of its 1682 MiB
+ * at -ub 2048 with a 40/60 layer split, 420 of 420 MiB at -ub 512. A device
+ * with only blocks holds the attention mask twice plus the hidden and FFN
+ * streams (1240 MiB). One device holds all three (2314 MiB at 131072 ctx,
+ * 1930 MiB at 32768). The generic hidden-width formula billed 3.3 GiB to
+ * the main card and 0.7 GiB to the other.
+ */
+export function glimmerCudaComputeBytes(options: {
+  embeddingLength: number;
+  ffnLength: number;
+  vocabSize: number;
+  physicalBatchSize: number;
+  evalBatchSize: number;
+  contextLength: number;
+  layerSplit: boolean;
+}): { output: number; other: number } {
+  const context = safePositive(options.contextLength, 4096);
+  const tokens = Math.min(clampOverheadUbatch(options.physicalBatchSize), clampOverheadBatch(options.evalBatchSize), context);
+  const logits = tokens * safePositive(options.vocabSize, 0) * 4;
+  const mask = tokens * context * 2;
+  const streams = tokens * (clampOverheadEmbed(options.embeddingLength) + safePositive(options.ffnLength, 0)) * 4;
+  return options.layerSplit
+    ? { output: Math.round(logits + streams / 2), other: Math.round(2 * mask + streams) }
+    : { output: Math.round(logits + mask + streams), other: 0 };
 }
 
 /**
@@ -914,6 +961,9 @@ interface DraftFootprint {
   cpuKvBytes: number;
   gpuKvWarmBytes: number;
   cpuKvWarmBytes: number;
+  /** DFlash draft context compute buffer (logits, target features, activations). */
+  gpuComputeBytes: number;
+  cpuComputeBytes: number;
 }
 
 /**
@@ -958,6 +1008,29 @@ function draftKvCaps(
 }
 
 /**
+ * A DFlash draft is its own llama.cpp context: the graph reserve for one
+ * ubatch holds logits over the target vocabulary, the tapped target features
+ * and the draft's activations. Measured with Muse Glimmer 1.5 30B + its
+ * Q4_K_M DFlash draft on ROCm b13468 (131072 ctx, -ub 2048, vocabulary
+ * ~202k): ~2.2 GiB beyond the draft weights on the draft device, which the
+ * estimate used to leave out entirely.
+ */
+export function dflashDraftComputeBytes(
+  draftCaps: ModelCapabilities,
+  targetCaps: ModelCapabilities | undefined,
+  settings: Pick<LlamaLoadSettings, "draftBatchSize" | "physicalBatchSize">,
+  contextLength: number
+): number {
+  const ubatch = settings.draftBatchSize > 0 ? settings.draftBatchSize : settings.physicalBatchSize;
+  const tokens = Math.min(clampOverheadUbatch(ubatch), Math.max(1, contextLength || ubatch));
+  const vocab = safePositive(targetCaps?.vocabSize ?? 0, 0);
+  const targetEmbed = safePositive(targetCaps?.embeddingLength ?? draftCaps.embeddingLength ?? 0, 0);
+  const tapped = draftCaps.dflashTargetLayers?.length || 0;
+  const draftWidth = safePositive(draftCaps.embeddingLength ?? 0, 0) + safePositive(draftCaps.ffnLength ?? 0, 0);
+  return Math.round(tokens * 4 * (vocab + tapped * targetEmbed + draftWidth));
+}
+
+/**
  * Draft weights + KV. DFlash forces f16/f16 draft KV; sidecar MTP uses the
  * main cache dtypes. KV sits with the draft weights (GPU when any draft layers
  * are offloaded).
@@ -967,7 +1040,8 @@ function estimateDraftFootprint(
   settings: LlamaLoadSettings,
   contextLength: number,
   warmCtx: number,
-  cpuOnly: boolean
+  cpuOnly: boolean,
+  targetCaps?: ModelCapabilities
 ): DraftFootprint {
   const fileSize = draftCaps.fileSizeBytes || 0;
   const nLayers = Math.max(1, draftCaps.blockCount || 1);
@@ -986,6 +1060,9 @@ function estimateDraftFootprint(
   const kvBytes = estimateKvBytes(kvCaps, contextLength, kvK, kvV) * kvSlotMultiplier(settings);
   const kvBytesWarm = estimateKvBytes(kvCaps, warmCtx, kvK, kvV) * kvSlotMultiplier(settings);
   const kvOnGpu = onGpu > 0;
+  const computeBytes = speculativeUsesDflash(settings.speculativeMode) && !usesSidecarMtp(settings)
+    ? dflashDraftComputeBytes(draftCaps, targetCaps, settings, contextLength)
+    : 0;
   return {
     fileSizeBytes: fileSize,
     layersTotal: nLayers,
@@ -998,6 +1075,8 @@ function estimateDraftFootprint(
     cpuKvBytes: kvOnGpu ? 0 : kvBytes,
     gpuKvWarmBytes: kvOnGpu ? kvBytesWarm : 0,
     cpuKvWarmBytes: kvOnGpu ? 0 : kvBytesWarm,
+    gpuComputeBytes: kvOnGpu ? computeBytes : 0,
+    cpuComputeBytes: kvOnGpu ? 0 : computeBytes,
   };
 }
 
@@ -1105,8 +1184,17 @@ export function estimateMemory(
   const cpuOnly = !!options?.cpuOnly;
   const fileSize = caps.fileSizeBytes;
   const nLayers = caps.blockCount;
-  const onGpu = cpuOnly ? 0 : layersOnGpu(settings, nLayers);
-  const frac = onGpu / nLayers;
+  // llama.cpp counts the output projection first in -ngl. With -ngl 51
+  // Glimmer loads 50 blocks plus output. A setting at or above the block
+  // count means "All": buildServerArgs then passes blockCount + 1.
+  const embeddings = caps.embeddingShares;
+  const offloadLayers = nLayers + (embeddings ? 1 : 0);
+  const onGpu = cpuOnly
+    ? 0
+    : settings.gpuOffload >= nLayers ? offloadLayers : layersOnGpu(settings, offloadLayers);
+  const gpuBlocks = embeddings ? Math.max(0, onGpu - 1) : onGpu;
+  const firstGpuLayer = nLayers - gpuBlocks;
+  const frac = gpuBlocks / nLayers;
   const moeExpertShare = resolveMoeExpertShare(caps);
   const denseFfnShare = resolveDenseFfnShare(caps);
   const pleShare = resolvePleShare(caps);
@@ -1120,6 +1208,10 @@ export function estimateMemory(
   // MoE experts are most of the file; --n-cpu-moe keeps those of the first N layers on CPU.
   // PLE n-gram tables are host lookups (llama.cpp LAYER_INPUT) — never on GPU.
   let gpuWeights = fileSize * frac;
+  if (embeddings && onGpu > 0) {
+    const { input, output } = embeddings;
+    gpuWeights = fileSize * (output + (1 - input - output) * frac);
+  }
   if (!cpuOnly && onGpu > 0 && pleBytes > 0) {
     gpuWeights = caps.pleOverridePath
       ? Math.max(0, (fileSize - pleBytes) * frac)
@@ -1131,7 +1223,9 @@ export function estimateMemory(
   }
   // Dense FFN is the bulk of a dense layer; --n-cpu-ffn keeps those of the first N layers on CPU.
   if (!cpuOnly && !caps.isMoe && settings.nCpuFfn > 0 && onGpu > 0 && denseFfnShare > 0) {
-    const ffnCpuLayers = Math.min(settings.nCpuFfn, onGpu);
+    const ffnCpuLayers = embeddings
+      ? Math.max(0, Math.min(nLayers, settings.nCpuFfn) - firstGpuLayer)
+      : Math.min(settings.nCpuFfn, onGpu);
     gpuWeights = Math.max(0, gpuWeights - fileSize * (ffnCpuLayers / nLayers) * denseFfnShare);
   }
   let cpuWeights = Math.max(0, fileSize - gpuWeights - (pleFromDisk ? pleBytes : 0));
@@ -1186,13 +1280,9 @@ export function estimateMemory(
   const kvBytes = kvBytesRaw * slotMul + recurrentStateBytes;
   const kvBytesWarm = kvBytesWarmRaw * slotMul + recurrentStateBytes;
   const fullAttnLayers = countFullAttentionLayers(caps);
-  const kvOnGpu = !cpuOnly && settings.offloadKvCacheToGpu && onGpu > 0;
-  // llama.cpp keeps each layer's KV on the device that owns the layer. With
-  // `-ngl N` the *last* N layers are offloaded, so under partial offload only
-  // their KV lands in VRAM — the rest stays in system RAM even with KV offload
-  // on. Billing all of it to the GPU faked spills for every partially-
-  // offloaded model.
-  const firstGpuLayer = Math.max(0, nLayers - onGpu);
+  const kvOnGpu = !cpuOnly && settings.offloadKvCacheToGpu && gpuBlocks > 0;
+  // KV follows the last gpuBlocks transformer blocks onto the GPU.
+  // The output projection has no KV of its own.
   const gpuLayerKvSum = (perLayer: number[]): number => {
     let sum = 0;
     for (let i = firstGpuLayer; i < perLayer.length; i++) {
@@ -1242,11 +1332,12 @@ export function estimateMemory(
       discountRecurrentGraph: rcoHeap || swaGraphFraction !== undefined,
       compactVulkanHeap: compactHeap,
       moeActiveFfnWidth: caps.isMoe ? (caps.expertUsedCount || 0) * (caps.expertFfnLength || 0) : 0,
+      glimmerFfnWidth: caps.architecture === "muse-glimmer" ? caps.ffnLength : undefined,
       vulkanDeviceCount,
     }
   );
-  const gpuOverheadBytes = onGpu > 0 ? overheadBytes : 0;
-  const peerOverheadEach =
+  let gpuOverheadBytes = onGpu > 0 ? overheadBytes : 0;
+  let peerOverheadEach =
     splitAcrossGpus && computeBackend !== "cpu"
       ? peerGpuOverheadBytes(
           caps.embeddingLength || 0,
@@ -1278,14 +1369,15 @@ export function estimateMemory(
     moeExpertShare: caps.isMoe ? perLayerMoeExpertShare(caps) : moeExpertShare,
     nCpuFfn: settings.nCpuFfn,
     denseFfnShare,
+    layerWeights: caps.layerWeightShares?.length === nLayers ? caps.layerWeightShares : undefined,
   };
   // CPU-held weights on a layer split: the fastest PCIe link goes first (--device).
   const deviceOrder = gpus.length >= 2 ? effectiveOffloadDeviceOrder(gpus, settings) : undefined;
-  const weightShares =
+  const blockWeightShares =
     gpus.length >= 2
       ? layerAwareWeightShares(
           nLayers,
-          onGpu,
+          gpuBlocks,
           shares,
           settings.splitMode,
           mainGpuIndex,
@@ -1295,7 +1387,7 @@ export function estimateMemory(
       : shares;
   const layerAssign =
     gpus.length >= 2 && settings.splitMode !== "row" && settings.splitMode !== "tensor"
-      ? assignLayerDevices(nLayers, onGpu, shares, settings.splitMode, mainGpuIndex, deviceOrder)
+      ? assignLayerDevices(nLayers, gpuBlocks, shares, settings.splitMode, mainGpuIndex, deviceOrder)
       : undefined;
   const kvPerLayerFull = layerAssign
     ? estimateKvBytesPerLayer(
@@ -1305,7 +1397,40 @@ export function estimateMemory(
         settings.cacheTypeV
       ).map((bytes, i) => bytes + (recurrentStatePerLayer[i] || 0))
     : undefined;
-  const peerCount = gpus.filter((_, i) => i !== mainGpuIndex && (shares[i] || 0) > 0).length;
+  // llama.cpp gives the output layer to the device that would hold layer
+  // n_layer: on a layer split, the last device in order that gets layers.
+  const layerSplit = gpus.length >= 2 && settings.splitMode !== "none" &&
+    settings.splitMode !== "row" && settings.splitMode !== "tensor";
+  const outputDevice = layerSplit
+    ? [...(deviceOrder ?? gpus.map((_, i) => i))].reverse().find((d) => (shares[d] || 0) > 0) ?? mainGpuIndex
+    : mainGpuIndex;
+  // Separately measured output weights go there, not across the split.
+  const outputGpuBytes = embeddings && onGpu > 0 ? Math.min(gpuWeights, fileSize * embeddings.output) : 0;
+  const weightShares = layerSplit && outputGpuBytes > 0 && gpuWeights > 0
+    ? blockWeightShares.map((w, i) =>
+        ((gpuWeights - outputGpuBytes) * (w || 0) + (i === outputDevice ? outputGpuBytes : 0)) / gpuWeights)
+    : blockWeightShares;
+  const glimmerCompute =
+    caps.architecture === "muse-glimmer" && computeBackend === "cuda" && onGpu > 0 &&
+    (caps.vocabSize || 0) > 0 && (settings.flashAttention || "auto") !== "off" &&
+    (!splitAcrossGpus || layerSplit)
+      ? glimmerCudaComputeBytes({
+          embeddingLength: caps.embeddingLength || 0,
+          ffnLength: caps.ffnLength || 0,
+          vocabSize: caps.vocabSize || 0,
+          physicalBatchSize: settings.physicalBatchSize,
+          evalBatchSize: settings.evalBatchSize,
+          contextLength: settings.contextLength,
+          layerSplit: splitAcrossGpus,
+        })
+      : undefined;
+  // The device whose bar carries the main compute buffer.
+  const overheadDevice = glimmerCompute && splitAcrossGpus ? outputDevice : mainGpuIndex;
+  if (glimmerCompute) {
+    gpuOverheadBytes = BACKEND_OVERHEAD.cuda.driverBytes + glimmerCompute.output;
+    peerOverheadEach = splitAcrossGpus ? BACKEND_OVERHEAD.cuda.peerBytes + glimmerCompute.other : 0;
+  }
+  const peerCount = gpus.filter((_, i) => i !== overheadDevice && (shares[i] || 0) > 0).length;
   const totalPeerBytes = peerOverheadEach * peerCount;
   // The cache duplicates host experts; it never replaces their CPU allocation.
   // Budget only devices with eligible host experts (not every weight-bearing GPU).
@@ -1339,7 +1464,7 @@ export function estimateMemory(
 
   const draftCaps = resolveDraftCapabilities(settings, options?.draftCaps);
   const draft = draftCaps
-    ? estimateDraftFootprint(draftCaps, settings, settings.contextLength, warmCtx, cpuOnly || settings.draftDevice === "none")
+    ? estimateDraftFootprint(draftCaps, settings, settings.contextLength, warmCtx, cpuOnly || settings.draftDevice === "none", caps)
     : undefined;
   const sidecarMtp = usesSidecarMtp(settings);
   const mtp = sidecarMtp
@@ -1355,21 +1480,23 @@ export function estimateMemory(
 
   // Speculative extra (DFlash XOR MTP) — teal bar segment.
   const specGpuBundle =
-    (draft ? draft.gpuWeightsBytes + draft.gpuKvBytes : 0) +
+    (draft ? draft.gpuWeightsBytes + draft.gpuKvBytes + draft.gpuComputeBytes : 0) +
     (mtp ? mtp.gpuWeightsBytes + mtp.gpuKvBytes : 0);
   const specCpuBundle =
-    (draft ? draft.cpuWeightsBytes + draft.cpuKvBytes : 0) +
+    (draft ? draft.cpuWeightsBytes + draft.cpuKvBytes + draft.cpuComputeBytes : 0) +
     (mtp ? mtp.cpuWeightsBytes + mtp.cpuKvBytes : 0);
   const specGpuWarmBundle =
-    (draft ? draft.gpuWeightsBytes + draft.gpuKvWarmBytes : 0) +
+    (draft ? draft.gpuWeightsBytes + draft.gpuKvWarmBytes + draft.gpuComputeBytes : 0) +
     (mtp ? mtp.gpuWeightsBytes + mtp.gpuKvWarmBytes : 0);
   const specCpuWarmBundle =
-    (draft ? draft.cpuWeightsBytes + draft.cpuKvWarmBytes : 0) +
+    (draft ? draft.cpuWeightsBytes + draft.cpuKvWarmBytes + draft.cpuComputeBytes : 0) +
     (mtp ? mtp.cpuWeightsBytes + mtp.cpuKvWarmBytes : 0);
   const specLabel = draft
     ? sidecarMtp
       ? "MTP draft (weights + KV)"
-      : "DFlash draft (weights + KV)"
+      : draft.gpuComputeBytes + draft.cpuComputeBytes > 0
+        ? "DFlash draft (weights, KV, compute)"
+        : "DFlash draft (weights + KV)"
     : mtp
       ? `MTP KV (${mtp.layers} next-n)`
       : "Speculative";
@@ -1411,7 +1538,10 @@ export function estimateMemory(
     );
   }
 
-  if (!cpuOnly && onGpu > 0 && onGpu < nLayers) {
+  if (embeddings && onGpu > 0) {
+    const blocks = firstGpuLayer > 0 ? ` and ${firstGpuLayer} of ${nLayers} transformer blocks` : "";
+    warnings.push(`System RAM holds the input embedding${blocks} (~${formatBytes(cpuWeights)} total host weights).`);
+  } else if (!cpuOnly && onGpu > 0 && onGpu < nLayers) {
     warnings.push(
       `Partial GPU offload: ${nLayers - onGpu}/${nLayers} layers (~${formatBytes(cpuWeights)}) stay in system RAM (slower).`
     );
@@ -1426,8 +1556,8 @@ export function estimateMemory(
     );
   } else if (kvSplit) {
     warnings.push(
-      `KV cache follows the layers: ~${formatBytes(gpuKvBytes)} in VRAM for the ${onGpu} offloaded layers, ` +
-        `~${formatBytes(cpuKvBytes)} in system RAM for the ${nLayers - onGpu} CPU layers (at full context).`
+      `KV cache follows the layers: ~${formatBytes(gpuKvBytes)} in VRAM for the ${gpuBlocks} offloaded layers, ` +
+        `~${formatBytes(cpuKvBytes)} in system RAM for the ${firstGpuLayer} CPU layers (at full context).`
     );
   }
   if (!cpuOnly && caps.isMoe && settings.nCpuMoe > 0) {
@@ -1498,14 +1628,14 @@ export function estimateMemory(
   // Keep a fixed 1.5 GiB free on every card (not 8% of a large GPU).
   const perGpuParts = gpus.map((_, i) => {
     const share = shares[i] || 0;
-    const isMain = i === mainGpuIndex;
+    const isMain = i === overheadDevice;
     const weights = gpuWeights * (weightShares[i] || 0);
     const kv = kvOnDevice(i);
     const overhead = share <= 0 ? 0 : isMain ? gpuOverheadBytes : peerOverheadEach;
     // Auto follows the target split; an explicit draft device narrows its
     // device list to one GPU. Embedded MTP state stays with the target.
     const draftShare = draftDeviceIndex >= 0 ? (i === draftDeviceIndex ? 1 : 0) : (weightShares[i] || 0);
-    const spec = (draft ? draft.gpuWeightsBytes + draft.gpuKvBytes : 0) * draftShare
+    const spec = (draft ? draft.gpuWeightsBytes + draft.gpuKvBytes + draft.gpuComputeBytes : 0) * draftShare
       + (mtp ? mtp.gpuWeightsBytes + mtp.gpuKvBytes : 0) * (weightShares[i] || 0);
     // `--mmproj` is a separate model and is genuinely not tensor-split.
     const vision = i === visionGpuIndex ? gpuVisionBytes : 0;
@@ -1665,7 +1795,7 @@ export function estimateMemory(
     lines.push(`Est. total system RAM at full context: ~${formatBytes(totalCpuBytes)}`);
   } else {
     lines.push(
-      `Weights on GPU: ~${formatBytes(gpuWeights)} (${onGpu}/${nLayers} layers)` +
+      `Weights on GPU: ~${formatBytes(gpuWeights)} (${onGpu}/${offloadLayers} layers)` +
         (cpuWeights > MiB ? ` · RAM: ~${formatBytes(cpuWeights)}` : "") +
         (caps.isMoe && moeExpertShare > 0
           ? ` · MoE experts ~${Math.round(moeExpertShare * 100)}% of file`
@@ -1692,7 +1822,10 @@ export function estimateMemory(
         `DFlash draft: ~${formatBytes(draft.gpuWeightsBytes)} GPU / ~${formatBytes(draft.cpuWeightsBytes)} RAM weights` +
           ` (${draft.layersOnGpu}/${draft.layersTotal} layers)` +
           ` · draft KV ~${formatBytes(draft.kvBytes)} f16` +
-          (draft.gpuKvBytes > 0 ? " (GPU)" : " (CPU RAM)")
+          (draft.gpuKvBytes > 0 ? " (GPU)" : " (CPU RAM)") +
+          (draft.gpuComputeBytes + draft.cpuComputeBytes > 0
+            ? ` · compute ~${formatBytes(draft.gpuComputeBytes + draft.cpuComputeBytes)}`
+            : "")
       );
     }
     if (mtp) {
@@ -1740,7 +1873,7 @@ export function estimateMemory(
         `System RAM ~${formatBytes(totalCpuBytes)}` +
         (systemRamTotalBytes ? ` of ${formatBytes(systemRamTotalBytes)}` : "") +
         ` · KV ~${formatBytes(kvBytes)} at full context` +
-        (draft ? ` · DFlash +${formatBytes(draft.fileSizeBytes + draft.kvBytes)}` : "") +
+        (draft ? ` · DFlash +${formatBytes(draft.fileSizeBytes + draft.kvBytes + draft.gpuComputeBytes + draft.cpuComputeBytes)}` : "") +
         (mtp ? ` · MTP +${formatBytes(mtp.weightsBytes + mtp.kvBytes)}` : "") +
         (mmprojBytes > 0 ? ` · vision +${formatBytes(mmprojBytes)}` : "")
       );
@@ -1754,7 +1887,7 @@ export function estimateMemory(
     const kvBit =
       ` · KV ~${formatBytes(kvBytes)}` +
       (kvSplit ? ` (~${formatBytes(gpuKvBytes)} on GPU)` : kvOnGpu ? " on GPU" : " in RAM") +
-      ` · ${onGpu}/${nLayers} layers`;
+      ` · ${onGpu}/${offloadLayers} layers`;
     if (gpus.length >= 2 && perGpuParts.length >= 2) {
       const order = gpuDisplayOrder(gpus.length, mainGpuIndex).slice(0, 2);
       const parts = order.map((i) => {
@@ -1831,7 +1964,7 @@ export function estimateMemory(
 
   return {
     fileSizeBytes: fileSize,
-    layersTotal: nLayers,
+    layersTotal: offloadLayers,
     layersOnGpu: onGpu,
     gpuWeightsBytes: gpuWeights,
     cpuWeightsBytes: cpuWeights,
@@ -1904,6 +2037,7 @@ export function memoryEstimateInputs(
     expertCount: c.expertCount || 0,
     ffnLength: c.ffnLength || 0,
     denseFfnShare: c.denseFfnShare ?? null,
+    embeddingShares: c.embeddingShares,
     pleShare: c.pleShare ?? null,
     architecture: c.architecture || "",
     nextnPredictLayers: c.nextnPredictLayers || 0,

@@ -6,7 +6,7 @@ import * as fs from "fs";
 import * as https from "https";
 import * as path from "path";
 import { downloadHttpFile, resolveRedirect, sendsTokenTo } from "./httpDownload";
-import { heuristicPleShare, isQwen4expArchitecture, pleBytesFromGgufPrefix, shardFileNames } from "./ggufMetadata";
+import { draftFromPrefix, heuristicPleShare, isQwen4expArchitecture, pleBytesFromGgufPrefix, shardFileNames } from "./ggufMetadata";
 import {
   licenseFromModelDetail,
   licenseFromTags,
@@ -75,11 +75,11 @@ export function languageGgufFiles(files: HfFileHit[]): HfFileHit[] {
   return collapseSplitGgufFiles(language);
 }
 
-/** Vision projectors and sidecar MTP drafters — offered when a repo has no language GGUF. */
+/** Projectors and drafts offered when a repo has no language GGUF. */
 export function companionGgufFiles(files: HfFileHit[]): HfFileHit[] {
   const companions = files.filter((f) => {
     const role = fileRole(f, files);
-    return role === "mmproj" || role === "mtp-sidecar";
+    return role === "mmproj" || role === "mtp-sidecar" || role === "dflash";
   });
   return collapseSplitGgufFiles(companions);
 }
@@ -101,9 +101,12 @@ export async function attachDownloadedCompanion(
   dest: string,
   remotePath: string,
   files: HfFileHit[]
-): Promise<"mmproj" | "mtp-sidecar"> {
+): Promise<"mmproj" | "mtp-sidecar" | "dflash"> {
   const hit = files.find((f) => f.path === remotePath) || { path: remotePath, size: 0, url: "" };
   const role = fileRole(hit, files);
+  // A generic library download has no target binding. Only the matching
+  // draft picker may enable DFlash for the model that requested it.
+  if (role === "dflash") return role;
   if (role === "mtp-sidecar") {
     const cur = store.getState().loadSettings;
     const mode = speculativeUsesNgram(cur.speculativeMode) ? "ngram-mtp" : "mtp";
@@ -228,6 +231,12 @@ export function ggufHitsFromTree(
 }
 
 /** Remote paths for every shard of a split GGUF, or just `filePath`. */
+/** True for an unsplit GGUF or part 1 of a split one. Local paths may use either separator. */
+export function isFirstGgufPart(filePath: string): boolean {
+  const base = listingBaseName(filePath);
+  return !shardFileNames(base) || /-0*1-of-\d{5}\.gguf$/i.test(base);
+}
+
 export function remoteShardPaths(filePath: string): string[] {
   const base = listingBaseName(filePath);
   const names = shardFileNames(base);
@@ -254,6 +263,7 @@ export function describeLanguageGgufFile(file: HfFileHit, all: HfFileHit[]): str
   if (role === "mtp-sidecar") {
     bits.push("MTP draft");
   }
+  if (role === "dflash") bits.push("DFlash draft");
   return bits.join(" · ");
 }
 
@@ -555,6 +565,11 @@ export class HuggingFaceClient {
     const query = options?.recursive ? "?recursive=true" : "";
     const url = huggingfaceUrl(`/api/models/${modelId}/tree/main${suffix}${query}`);
     return requestJsonPages(url, this.token());
+  }
+
+  async probeDraft(file: HfFileHit) {
+    const prefix = await requestPrefix(file.url, 64 * 1024, this.token());
+    return draftFromPrefix(prefix, file.path, file.size);
   }
 
   /** Repo-level GGUF architecture from the Hub's `gguf` summary, if it has one. */

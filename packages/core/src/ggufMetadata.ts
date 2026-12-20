@@ -75,6 +75,18 @@ export interface ModelCapabilities {
    * Undefined when the scan failed (caller should use a heuristic).
    */
   denseFfnShare?: number;
+  /** Separate input and output matrices as fractions of tensor bytes, when measured. */
+  embeddingShares?: { input: number; output: number };
+  /** Transformer block indices tapped by a DFlash drafter. */
+  dflashTargetLayers?: number[];
+  /** Vocabulary size from the token embedding (or output) tensor shape. Sizes logits buffers. */
+  vocabSize?: number;
+  /**
+   * Each transformer block's share of tensor bytes, when measured. Dynamic
+   * quants give later blocks more bits, so a layer split by block count
+   * misplaces weights (Glimmer UD-IQ3_XXS: ~0.8 GiB on a 40/60 split).
+   */
+  layerWeightShares?: number[];
   /**
    * Fraction of tensor bytes that are per-layer embedding / PLE n-gram tables
    * (`per_layer_token_embd`). llama.cpp keeps these as host lookups (not GPU
@@ -476,7 +488,7 @@ interface GgufHeaderScan {
   tensors: Array<{ name: string; offset: number; dimensions: number[]; type: number }>;
 }
 
-function readGgufHeader(r: GgufReader): GgufHeaderScan {
+function readGgufHeader(r: GgufReader, metadataOnly = false): GgufHeaderScan {
   let pos = 0;
   const magic = r.readU32(pos);
   if (magic.value !== GGUF_MAGIC) {
@@ -500,6 +512,7 @@ function readGgufHeader(r: GgufReader): GgufHeaderScan {
     pos = key.next;
     const type = r.readU32(pos);
     pos = type.next;
+    if (metadataOnly && key.value.startsWith("tokenizer.")) break;
     // Tokenizer arrays are megabytes; only the short pre-tokenizer name is needed.
     if (key.value.startsWith("tokenizer.") && key.value !== "tokenizer.ggml.pre") {
       pos = skipValue(r, pos, type.value);
@@ -510,6 +523,7 @@ function readGgufHeader(r: GgufReader): GgufHeaderScan {
     meta[key.value] = val.value;
   }
 
+  if (metadataOnly) return { meta, dataStart: 0, tensors: [] };
   const nTensor = checkedCount(tensorCount.value, MAX_TENSORS, "tensor");
   const tensors: GgufHeaderScan["tensors"] = [];
   for (let i = 0; i < nTensor; i++) {
@@ -695,6 +709,50 @@ function tensorByteTotals(
     return undefined;
   }
   return { total, matched };
+}
+
+/** Tensor byte size of every tensor in one GGUF part, from consecutive offsets. */
+function tensorSizes(
+  tensors: Array<{ name: string; offset: number }>,
+  dataStart: number,
+  fileSize: number
+): Array<{ name: string; size: number }> {
+  const sorted = [...tensors].sort((a, b) => a.offset - b.offset);
+  return sorted.map((t, i) => {
+    const next = i + 1 < sorted.length ? sorted[i + 1].offset : Math.max(t.offset, fileSize - dataStart);
+    return { name: t.name, size: Math.max(0, next - t.offset) };
+  });
+}
+
+/**
+ * Per-block share of all tensor bytes across every shard, or undefined when a
+ * shard cannot be read or a block has no tensors.
+ */
+function measureLayerWeightShares(
+  filePath: string,
+  blockCount: number,
+  selected: { tensors: Array<{ name: string; offset: number }>; dataStart: number }
+): number[] | undefined {
+  if (!(blockCount > 0)) return undefined;
+  const names = shardFileNames(path.basename(filePath));
+  const dir = path.dirname(filePath);
+  const blocks = Array.from({ length: blockCount }, () => 0);
+  let total = 0;
+  try {
+    for (const name of names || [path.basename(filePath)]) {
+      const p = names ? path.join(dir, name) : filePath;
+      const scan = p === filePath ? selected : readGgufHeaderFromFile(p);
+      for (const { name: tensor, size } of tensorSizes(scan.tensors, scan.dataStart, fs.statSync(p).size)) {
+        total += size;
+        const m = /^blk\.(\d+)\./.exec(tensor);
+        if (m && Number(m[1]) < blockCount) blocks[Number(m[1])] += size;
+      }
+    }
+  } catch {
+    return undefined;
+  }
+  if (total <= 0 || blocks.some((b) => b <= 0)) return undefined;
+  return blocks.map((b) => b / total);
 }
 
 /** Header-scan one GGUF and return tensor-byte totals, using that file's size. */
@@ -894,7 +952,16 @@ export function readModelCapabilities(filePath: string): ModelCapabilities {
 }
 
 function readModelCapabilitiesUncached(filePath: string): ModelCapabilities {
-  const header = readGgufHeaderFromFile(filePath);
+  return capabilitiesFromHeader(filePath, readGgufHeaderFromFile(filePath));
+}
+
+/** Read draft geometry without downloading the tokenizer or tensor data. */
+export function draftFromPrefix(prefix: Buffer, filePath: string, size: number): ModelCapabilities {
+  const header = readGgufHeader(new GgufReader(prefixSource(prefix, prefix.length)), true);
+  return capabilitiesFromHeader(filePath, header, size);
+}
+
+function capabilitiesFromHeader(filePath: string, header: GgufHeaderScan, remoteSize?: number): ModelCapabilities {
   const meta = header.meta;
   const dataStart = header.dataStart;
   const tensors = header.tensors;
@@ -948,6 +1015,9 @@ function readModelCapabilitiesUncached(filePath: string): ModelCapabilities {
 
   const maxContextLength = Math.max(512, pickArchNumber("context_length") || 8192);
   const blockCount = Math.max(1, pickArchNumber("block_count") || 32);
+  if (remoteSize !== undefined && (!pickArchNumber("block_count") || blockCount > 1024)) {
+    throw new Error("Missing or invalid draft layer count");
+  }
   const embeddingLength = pickArchNumber("embedding_length");
   const attentionHeadCount = pickArchNumber("attention.head_count", "head_count");
   const attentionHeadCountKvPerLayer = pickArchNumberArray("attention.head_count_kv", "head_count_kv");
@@ -1014,6 +1084,24 @@ function readModelCapabilitiesUncached(filePath: string): ModelCapabilities {
   const ssmGroupCount = pickArchNumber("ssm.group_count");
   const fileType = meta["general.file_type"];
 
+  if (remoteSize !== undefined) {
+    if (!attentionHeadCount || !embeddingLength) {
+      throw new Error("Missing draft geometry");
+    }
+    // The prefix stops at the tokenizer. Without the tapped layers the draft
+    // cannot be checked against its target, so it must not earn a recommendation.
+    const dflashTargetLayers = pickArchNumberArray("target_layers");
+    if (arch === "dflash" && !dflashTargetLayers?.length) {
+      throw new Error("Missing DFlash target layers");
+    }
+    return {
+      path: filePath, name, architecture: arch, fileSizeBytes: remoteSize, maxContextLength, blockCount,
+      embeddingLength, attentionHeadCount, attentionHeadCountKv, attentionHeadCountKvPerLayer,
+      keyLength, valueLength, keyLengthSwa, valueLengthSwa, slidingWindow, slidingWindowPattern,
+      fullAttentionInterval, isMoe: false, dflashTargetLayers,
+      ...modelLineage(meta, arch),
+    };
+  }
   const { bytes: fileSizeBytes, shardCount, shardsFound } = totalModelBytes(filePath);
 
   const isMoe = (expertCount || 0) > 0;
@@ -1032,6 +1120,23 @@ function readModelCapabilitiesUncached(filePath: string): ModelCapabilities {
     ? measureClassShareForModel(filePath, isDenseFfnTensor, selectedTensors, { min: 0.05, max: 0.95 }) ??
       heuristicDenseFfnShare(ffnLength, embeddingLength)
     : undefined;
+
+  // Glimmer's large vocabulary makes each matrix much larger than one block.
+  // Only separate them when both are present (no tied output assumption).
+  let embeddingShares: ModelCapabilities["embeddingShares"];
+  if (arch === "muse-glimmer" && shardsFound === shardCount) {
+    const share = (name: string) =>
+      measureClassShareForModel(filePath, t => t === name, selectedTensors, { min: 0, max: 1 });
+    const input = share("token_embd.weight");
+    const output = share("output.weight");
+    if (input && output && input + output < 1) embeddingShares = { input, output };
+  }
+  const layerWeightShares = embeddingShares
+    ? measureLayerWeightShares(filePath, blockCount, selectedTensors)
+    : undefined;
+  const vocabTensor = tensors.find((t) => t.name === "token_embd.weight") ||
+    tensors.find((t) => t.name === "output.weight");
+  const vocabSize = vocabTensor?.dimensions?.[1] || pickArchNumber("vocab_size") || undefined;
 
   const measuredPleShare = measureClassShareForModel(filePath, isPleTensorName, selectedTensors, { min: 0.01, max: 0.95 });
   const pleShare = measuredPleShare ??
@@ -1065,6 +1170,10 @@ function readModelCapabilitiesUncached(filePath: string): ModelCapabilities {
     moeExpertShare,
     ffnLength,
     denseFfnShare,
+    embeddingShares,
+    layerWeightShares,
+    vocabSize,
+    dflashTargetLayers: arch === "dflash" ? pickArchNumberArray("target_layers") : undefined,
     pleShare,
     tokenizerPre: typeof meta["tokenizer.ggml.pre"] === "string" ? (meta["tokenizer.ggml.pre"] as string) : undefined,
     guardKeys: Object.keys(meta).filter((key) => LLAMA_BUILD_GUARD_KEYS.has(key)),

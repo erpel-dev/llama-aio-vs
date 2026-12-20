@@ -345,7 +345,23 @@ export function renderLibraryList() {
       } else if (!companionOnly) {
         html += '<span class="lib-fit unknown">Fit unknown</span>';
       }
-      html += '</span><button type="button" class="secondary small" data-act="hf-download" data-model="' + escAttr(lib.hfFiles.modelId) + '" data-file="' + escAttr(file.path) + '">Download</button></div>';
+      const download = (path: string, label: string, draft?: { path: string; size: number }) =>
+        '<button type="button" class="secondary small" data-act="hf-download" data-model="' + escAttr(lib.hfFiles.modelId) +
+        '" data-file="' + escAttr(path) + '"' + (draft ? ' data-draft="' + escAttr(draft.path) + '" data-size="' + draft.size + '"' : '') +
+        '>' + label + '</button>';
+      html += '</span>' + download(file.path, 'Download') + '</div>';
+      if (file.drafts?.length) {
+        const first = file.drafts[0];
+        html += '<details class="lib-dflash"><summary>Optional DFlash draft · ' +
+          (file.drafts.length > 1 ? file.drafts.length + ' choices from ' : '') + fmtBytes(first.size) + '</summary>' +
+          '<div class="hint">Both choices download only. To use a draft, choose DFlash under Speculative decoding. The benchmarked Glimmer 1.5 setup turns it on by itself.</div>';
+        for (const draft of file.drafts) {
+          html += '<div class="lib-detail">' + escText(draft.path) + ' · ' + fmtBytes(draft.size) + '</div>' +
+            '<div class="lib-actions">' + download(file.path, 'Model + draft', draft) +
+            download(draft.path, 'Draft only') + '</div>';
+        }
+        html += '</details>';
+      }
     });
     html += '<button type="button" class="secondary lib-wide" data-act="hf-back">Back to search</button>';
   } else if (lib.hfMode === 'search') {
@@ -566,13 +582,15 @@ export function onLibraryClick(e) {
       const id = btn.getAttribute('data-repo') || '';
       requestLibraryFiles(id);
     } else if (act === 'hf-download') {
+      const draft = btn.getAttribute('data-draft');
       resetLibraryNavigation();
       if ($('libraryFilter')) $('libraryFilter').value = '';
       renderLibraryList();
       vscode.postMessage({
         type: 'downloadLibraryHf',
         modelId: btn.getAttribute('data-model') || '',
-        filePath: btn.getAttribute('data-file') || ''
+        filePath: btn.getAttribute('data-file') || '',
+        ...(draft ? { includeDraft: { path: draft, size: Number(btn.getAttribute('data-size')) } } : {})
       });
     }         else if (act === 'dl-pause') vscode.postMessage({ type: 'pauseDownload', id: btn.getAttribute('data-job') || '' });
     else if (act === 'dl-resume') vscode.postMessage({ type: 'resumeDownload', id: btn.getAttribute('data-job') || '' });

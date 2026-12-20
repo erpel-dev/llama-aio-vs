@@ -3,6 +3,7 @@ import * as os from "os";
 import * as path from "path";
 import type { ConfigAccessor } from "./config";
 import { getModelsDir } from "./paths";
+import { dflashModelName, isDflashFileName, matchesDflashName } from "./dflash";
 import { speculativeUsesDflash, speculativeUsesMtp } from "./types";
 import { isLoraAdapterGguf, isPleOnlyGguf, shardFileNames } from "./ggufMetadata";
 
@@ -247,7 +248,7 @@ export function extractQuantToken(name: string): string | undefined {
 
 export type GgufListedFile = { path: string; size: number };
 
-export type GgufFileRole = "language" | "mmproj" | "imatrix" | "mtp-sidecar" | "mtp-baked" | "ple" | "lora";
+export type GgufFileRole = "language" | "mmproj" | "imatrix" | "mtp-sidecar" | "mtp-baked" | "ple" | "lora" | "dflash";
 
 function isNearCopySize(a: number, b: number): boolean {
   const lo = Math.min(a, b);
@@ -291,6 +292,7 @@ export function classifyGgufFile(file: GgufListedFile, siblings: GgufListedFile[
   }
   if (fs.existsSync(file.path) && isPleOnlyGguf(file.path)) return "ple";
   if (fs.existsSync(file.path) && isLoraAdapterGguf(file.path)) return "lora";
+  if (isDflashFileName(file.path)) return "dflash";
   if (isConfidentMtpSidecarPath(file.path)) {
     return "mtp-sidecar";
   }
@@ -552,7 +554,9 @@ export function resolveMtpDraftPath(
   modelPath: string,
   current: string | undefined,
   pathChanged: boolean,
-  speculativeMode?: string
+  speculativeMode?: string,
+  /** `dflashTargets(caps)`, so a draft validated against the metadata name is kept. */
+  dflashTargetName?: string | readonly string[]
 ): string {
   const existing = (current || "").trim();
   const sibling = findSiblingMtpDraft(modelPath);
@@ -571,6 +575,9 @@ export function resolveMtpDraftPath(
     return sibling;
   }
   if (speculativeUsesDflash(speculativeMode) && usableDraftPath(modelPath, existing) && !isMtpSidecarFile({ path: existing })) {
+    const target = dflashTargetName ?? dflashModelName(modelPath);
+    const identified = (typeof target === "string" ? [target] : target).some(t => /\d/.test(t));
+    if (identified && isDflashFileName(existing) && !matchesDflashName(target, existing)) return "";
     return existing;
   }
   return "";
@@ -1610,7 +1617,12 @@ export function hfSourceForPartial(
   if (!partialPath.toLowerCase().endsWith(".partial")) {
     return undefined;
   }
-  const rel = path.relative(path.resolve(modelsDir), path.resolve(partialPath));
+  return hfSourceForModel(modelsDir, partialPath.slice(0, -".partial".length));
+}
+
+/** Recover the original Hub repository, including for files in quant subfolders. */
+export function hfSourceForModel(modelsDir: string, modelPath: string): { modelId: string; filePath: string } | undefined {
+  const rel = path.relative(path.resolve(modelsDir), path.resolve(modelPath));
   if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) {
     return undefined;
   }
@@ -1622,7 +1634,7 @@ export function hfSourceForPartial(
   if (repo.length !== 2 || !repo[0] || !repo[1]) {
     return undefined;
   }
-  const filePath = parts.slice(1).join("/").replace(/\.partial$/i, "");
+  const filePath = parts.slice(1).join("/");
   if (!/\.gguf$/i.test(filePath)) {
     return undefined;
   }

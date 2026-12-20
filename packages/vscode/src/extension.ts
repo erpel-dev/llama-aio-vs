@@ -423,7 +423,7 @@ export function activate(context: vscode.ExtensionContext): void {
         await runLaunch(kind, opts);
       }, {
         installed: installer.getInstalledInfoCached(0),
-        latestTag: peekVerifiedLatestReleaseTag(),
+        latestTag: peekVerifiedLatestReleaseTag(installer.resolveActiveUiBackend()),
         launchStartedAt,
         pathBackend: installer.resolveActiveUiBackend() === "path",
         // Not awaited by the toast: the failed launch releases its claim first.
@@ -993,12 +993,12 @@ export function activate(context: vscode.ExtensionContext): void {
       cancelLlamaInstall,
       retryLlamaInstall,
       switchBackend,
-      selectModel: async (filePath: string) => {
+      selectModel: async (filePath: string, downloadedDraft?: boolean) => {
         const selected = filePath.trim();
         if (!selected) {
           return;
         }
-        await store.applySelectedModel(selected);
+        await store.applySelectedModel(selected, { downloadedDraft, attachMmproj: downloadedDraft });
         await settingsView.pushState();
         chatProvider?.notifyChanged();
       },

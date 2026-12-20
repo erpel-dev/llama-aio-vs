@@ -1,3 +1,4 @@
+import { isGlimmerInt4 } from "./glimmerProfile";
 import { createHash } from "crypto";
 import * as fs from "fs";
 import * as path from "path";
@@ -146,6 +147,7 @@ function throwIfCancelled(signal?: AbortSignal): void {
 
 export interface GithubAsset {
   name: string;
+  state?: string;
   browser_download_url: string;
   /**
    * API asset endpoint. GET with `Accept: application/octet-stream` — github.com
@@ -172,7 +174,21 @@ interface BackendVersionInfo {
 const GITHUB_UA = "llama-aio-vs";
 const GITHUB_API_LATEST = "https://api.github.com/repos/ggml-org/llama.cpp/releases/latest";
 /** Includes prereleases (llama.cpp nightlies are `b####` and marked prerelease). */
-const GITHUB_API_RELEASES = "https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=30";
+const RELEASE_PAGE_SIZE = 30;
+const GITHUB_API_RELEASES = `https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=${RELEASE_PAGE_SIZE}`;
+// A backend can disappear for many nightlies. Bound the work on an anonymous API quota.
+const MAX_RELEASE_PAGES = 5;
+class NoMatchingReleaseError extends Error {
+  constructor(backend: UiBackend) {
+    super(
+      `No ${backend} archive for ${process.platform}/${process.arch} in recent llama.cpp nightlies. ` +
+      "Choose a specific release tag or install from an archive."
+    );
+  }
+}
+function noMatchingBuildText(backend: UiBackend): string {
+  return `No ${backend} build for ${process.platform}/${process.arch} in the last ${RELEASE_PAGE_SIZE * MAX_RELEASE_PAGES} nightlies.`;
+}
 const githubApiTagUrl = (tag: string) =>
   `https://api.github.com/repos/ggml-org/llama.cpp/releases/tags/${encodeURIComponent(tag)}`;
 const BUILD_TAG_RE = /^b\d+$/i;
@@ -603,9 +619,10 @@ export function parseNightlyTagFile(text: string): string | undefined {
   return m ? `b${m[1].slice(1)}` : undefined;
 }
 
-/** Newest `b####` nightly that actually has binary archives. Skips `vX.Y.Z` stables. */
+/** Newest nightly with a binary archive, optionally for this host and backend. */
 export function pickNewestBuildTag(
-  releases: Array<{ tag_name?: string; assets?: Array<{ name: string }> }>
+  releases: Array<{ tag_name?: string; assets?: Array<{ name: string; state?: string }> }>,
+  backend?: UiBackend
 ): string | undefined {
   let bestN = -1;
   let best: string | undefined;
@@ -614,8 +631,11 @@ export function pickNewestBuildTag(
     if (!BUILD_TAG_RE.test(raw)) {
       continue;
     }
-    if (release.assets) {
-      const hasBinary = release.assets.some((a) => /^llama-b\d+-bin-/i.test(a.name));
+    if (backend || release.assets) {
+      const hasBinary = release.assets?.some((a) =>
+        /^llama-b\d+-bin-/i.test(a.name) && (!a.state || a.state === "uploaded") &&
+        (!backend || scoreAsset(a.name, process.platform, process.arch, backend) >= 0)
+      );
       if (!hasBinary) {
         continue;
       }
@@ -714,20 +734,34 @@ export function directAssetUrl(tag: string, assetName: string): string {
  * Newest llama.cpp nightly (`b####`). GitHub's `/releases/latest` is now the
  * stable `vX.Y.Z` tag, which has no binary archives — only `nightly-tag.txt`.
  */
-export async function resolveLatestReleaseTag(signal?: AbortSignal): Promise<string> {
+export async function resolveLatestReleaseTag(signal?: AbortSignal, backend?: UiBackend): Promise<string> {
   throwIfCancelled(signal);
+  let releases: GithubRelease[] | undefined;
   try {
-    const releases = await httpGetJson<GithubRelease[]>(GITHUB_API_RELEASES, {}, signal);
-    const tag = pickNewestBuildTag(releases);
-    if (tag) {
-      return tag;
-    }
+    releases = await httpGetJson<GithubRelease[]>(GITHUB_API_RELEASES, {}, signal);
   } catch (err) {
     throwIfCancelled(signal);
-    if (err instanceof InstallCancelledError) {
+    // ROCm requires the actual asset list (the toolkit version varies).
+    // A stable pointer or scraped tag alone cannot identify its archive.
+    if (err instanceof InstallCancelledError || backend === "rocm") {
       throw err;
     }
     // Rate limit or API outage — try the stable pointer, then the HTML list.
+  }
+
+  if (releases) {
+    // The global newest tag can ship e.g. Windows ROCm but no Linux ROCm.
+    // Once we have an asset list, never replace a missing match with a bare tag.
+    for (let page = 1; ; page++) {
+      throwIfCancelled(signal);
+      const tag = pickNewestBuildTag(releases, backend);
+      if (tag) return tag;
+      if (!backend) break;
+      if (releases.length < RELEASE_PAGE_SIZE || page >= MAX_RELEASE_PAGES) {
+        throw new NoMatchingReleaseError(backend);
+      }
+      releases = await httpGetJson<GithubRelease[]>(`${GITHUB_API_RELEASES}&page=${page + 1}`, {}, signal);
+    }
   }
 
   try {
@@ -769,8 +803,13 @@ export async function resolveLatestReleaseTag(signal?: AbortSignal): Promise<str
 }
 
 const LATEST_TAG_CACHE_MS = 45 * 60 * 1000;
-/** `verified`: from a release lookup; false when seeded by installing that tag. */
-let latestTagCache: { tag: string; fetchedAt: number; verified: boolean } | undefined;
+/** Missing tag = no archive found. Cache that too, to avoid paging on every sidebar refresh. */
+const latestTagCache = new Map<UiBackend | undefined, { tag?: string; fetchedAt: number; verified: boolean }>();
+
+function freshReleaseCheck(backend?: UiBackend) {
+  const cached = latestTagCache.get(backend);
+  return cached && Date.now() - cached.fetchedAt <= LATEST_TAG_CACHE_MS ? cached : undefined;
+}
 
 /**
  * Compare release tags (`b10173`). Positive if `a` is newer than `b`.
@@ -806,13 +845,13 @@ function tryNormalizeReleaseTag(input: string): string | undefined {
  * before telling someone no newer release exists: installing an older tag
  * seeds the cache with that tag.
  */
-export function peekVerifiedLatestReleaseTag(): string | undefined {
-  return latestTagCache?.verified ? peekCachedLatestReleaseTag() : undefined;
+export function peekVerifiedLatestReleaseTag(backend?: UiBackend): string | undefined {
+  return latestTagCache.get(backend)?.verified ? peekCachedLatestReleaseTag(backend) : undefined;
 }
 
 /** Record a latest-release tag: `verified` when a release lookup returned it. */
-export function rememberLatestReleaseTag(tag: string, verified: boolean): void {
-  latestTagCache = { tag, fetchedAt: Date.now(), verified };
+export function rememberLatestReleaseTag(tag: string, verified: boolean, backend?: UiBackend): void {
+  latestTagCache.set(backend, { tag, fetchedAt: Date.now(), verified });
 }
 
 /**
@@ -820,44 +859,43 @@ export function rememberLatestReleaseTag(tag: string, verified: boolean): void {
  * verified latest tag keeps its verification and lookup time; a newer tag (or
  * an empty cache) is recorded as only known to exist, not to be the newest.
  */
-export function noteInstalledReleaseTag(tag: string): void {
-  const cached = peekCachedLatestReleaseTag();
+export function noteInstalledReleaseTag(tag: string, backend?: UiBackend): void {
+  const cached = peekCachedLatestReleaseTag(backend);
   const cmp = cached ? compareReleaseTags(tag, cached) : undefined;
-  if (!cached || (cmp !== undefined && cmp > 0) || (cmp === 0 && !latestTagCache?.verified)) {
-    rememberLatestReleaseTag(tag, false);
+  if (!cached || (cmp !== undefined && cmp > 0) || (cmp === 0 && !latestTagCache.get(backend)?.verified)) {
+    rememberLatestReleaseTag(tag, false, backend);
   }
 }
 
-export function peekCachedLatestReleaseTag(): string | undefined {
-  if (!latestTagCache) {
-    return undefined;
-  }
-  if (Date.now() - latestTagCache.fetchedAt > LATEST_TAG_CACHE_MS) {
-    return undefined;
-  }
-  return latestTagCache.tag;
+export function peekCachedLatestReleaseTag(backend?: UiBackend): string | undefined {
+  return freshReleaseCheck(backend)?.tag;
 }
 
 /** Cached latest-tag lookup. */
-export async function getLatestReleaseTagCached(force = false, signal?: AbortSignal): Promise<string> {
+export async function getLatestReleaseTagCached(force = false, signal?: AbortSignal, backend?: UiBackend): Promise<string> {
   throwIfCancelled(signal);
   if (!force) {
-    const cached = peekCachedLatestReleaseTag();
-    if (cached) {
-      return cached;
-    }
+    const cached = freshReleaseCheck(backend);
+    if (cached?.tag) return cached.tag;
+    if (cached && backend) throw new NoMatchingReleaseError(backend);
   }
   try {
-    const tag = await resolveLatestReleaseTag(signal);
-    rememberLatestReleaseTag(tag, true);
+    const tag = await resolveLatestReleaseTag(signal, backend);
+    rememberLatestReleaseTag(tag, true, backend);
     return tag;
   } catch (err) {
+    throwIfCancelled(signal);
+    if (err instanceof NoMatchingReleaseError) {
+      latestTagCache.set(backend, { fetchedAt: Date.now(), verified: false });
+      throw err;
+    }
     if (err instanceof InstallCancelledError) {
       throw err;
     }
     // Keep a previously resolved tag so Upgrade still works if GitHub blips.
-    if (latestTagCache?.tag) {
-      return latestTagCache.tag;
+    const cached = latestTagCache.get(backend);
+    if (cached?.verified && cached.tag) {
+      return cached.tag;
     }
     throw err;
   }
@@ -872,6 +910,8 @@ export interface UpdateCheckInfo {
   checkFailed: boolean;
   /** Still waiting on first network check. */
   pending: boolean;
+  /** Set with checkFailed when GitHub answered but no recent nightly has an archive for this backend and host. */
+  noMatchingBuild?: string;
 }
 
 export type LlamaBackend =
@@ -1289,6 +1329,7 @@ export function pickAsset(
   let best: GithubAsset | undefined;
   let bestScore = -1;
   for (const asset of assets) {
+    if (asset.state && asset.state !== "uploaded") continue;
     const score = scoreAsset(asset.name, platform, arch, backend);
     if (score > bestScore) {
       best = asset;
@@ -1438,10 +1479,16 @@ export class LlamaInstaller {
   }
 
   /** Map config / auto to a concrete UI backend folder name. */
-  resolveActiveUiBackend(configured = this.getBackend()): UiBackend {
+  resolveActiveUiBackend(configured = this.getBackend(), useSelection = true): UiBackend {
     this.migrateLegacyInstallIfNeeded();
     if (configured === "path" || isManagedBackend(configured)) {
       return configured;
+    }
+    // Keep Auto on the backend whose device IDs the selected profile uses.
+    if (useSelection && process.platform === "linux" && this.hasBackendInstalled("rocm")) {
+      const state = this.store.getState?.();
+      if (isGlimmerInt4(state?.modelCapabilities) && state.loadSettings.draftDevice?.startsWith("ROCm") &&
+          state.loadSettings.draftModelPath) return "rocm";
     }
     // auto / other: prefer an already-installed backend, else hardware preference.
     const prefer: UiBackend[] =
@@ -1474,11 +1521,11 @@ export class LlamaInstaller {
   }
 
   /** Auto backend selection for UI operations, including a cold CUDA cache. */
-  async resolveActiveUiBackendAsync(configured = this.getBackend()): Promise<UiBackend> {
+  async resolveActiveUiBackendAsync(configured = this.getBackend(), useSelection = true): Promise<UiBackend> {
     if (configured !== "path" && !isManagedBackend(configured) && process.platform !== "darwin") {
       await detectCudaHardwareAsync();
     }
-    return this.resolveActiveUiBackend(configured);
+    return this.resolveActiveUiBackend(configured, useSelection);
   }
 
   /** llama-server processes running from the active backend's binaries (any port, any window). */
@@ -1780,7 +1827,8 @@ export class LlamaInstaller {
    * Pass force=true to refresh the network check.
    */
   async getUpdateCheck(force = false): Promise<UpdateCheckInfo> {
-    if (this.resolveActiveUiBackend() === "path") {
+    const backend = this.resolveActiveUiBackend();
+    if (backend === "path") {
       return {
         installedTag: findLlamaServerOnPath() ? "PATH" : undefined,
         updateAvailable: false,
@@ -1788,20 +1836,9 @@ export class LlamaInstaller {
         pending: false,
       };
     }
-    const installedTag = this.readBackendVersion().tag;
-    const cached = force ? undefined : peekCachedLatestReleaseTag();
-    if (cached) {
-      return {
-        latestTag: cached,
-        installedTag,
-        updateAvailable: !installedTag || (compareReleaseTags(cached, installedTag) ?? 0) > 0,
-        checkFailed: false,
-        pending: false,
-      };
-    }
-
+    const installedTag = this.readBackendVersion(backend).tag;
     try {
-      const latestTag = await getLatestReleaseTagCached(force);
+      const latestTag = await getLatestReleaseTagCached(force, undefined, backend);
       return {
         latestTag,
         installedTag,
@@ -1809,12 +1846,13 @@ export class LlamaInstaller {
         checkFailed: false,
         pending: false,
       };
-    } catch {
+    } catch (err) {
       return {
         installedTag,
         updateAvailable: false,
         checkFailed: true,
         pending: false,
+        ...(err instanceof NoMatchingReleaseError ? { noMatchingBuild: noMatchingBuildText(backend) } : {}),
       };
     }
   }
@@ -1825,7 +1863,8 @@ export class LlamaInstaller {
    */
   peekUpdateCheck(): UpdateCheckInfo {
     try {
-      if (this.resolveActiveUiBackend() === "path") {
+      const backend = this.resolveActiveUiBackend();
+      if (backend === "path") {
         return {
           installedTag: findLlamaServerOnPath() ? "PATH" : undefined,
           updateAvailable: false,
@@ -1833,14 +1872,17 @@ export class LlamaInstaller {
           pending: false,
         };
       }
-      const installedTag = this.readBackendVersion().tag;
-      const cached = peekCachedLatestReleaseTag();
+      const installedTag = this.readBackendVersion(backend).tag;
+      const check = freshReleaseCheck(backend);
+      const cached = check?.tag;
       if (!cached) {
         return {
           installedTag,
           updateAvailable: false,
-          checkFailed: false,
-          pending: true,
+          checkFailed: !!check,
+          pending: !check,
+          // A fresh entry without a tag records a search that found no archive.
+          ...(check ? { noMatchingBuild: noMatchingBuildText(backend) } : {}),
         };
       }
       const cmp = installedTag ? compareReleaseTags(cached, installedTag) : undefined;
@@ -1866,7 +1908,8 @@ export class LlamaInstaller {
     options?: { force?: boolean; signal?: AbortSignal; deferIfServerRunning?: boolean }
   ): Promise<string> {
     const backendSetting = backendOverride || this.getBackend();
-    if (backendSetting === "path" || (!backendOverride && this.resolveActiveUiBackend() === "path")) {
+    const uiBackend = this.resolveActiveUiBackend(backendSetting);
+    if (uiBackend === "path") {
       throw new Error(
         "The System (PATH) backend uses a llama-server already on your PATH. " +
           "Switch to Vulkan, ROCm, CUDA, SYCL, or CPU to download an official llama.cpp build."
@@ -1876,13 +1919,22 @@ export class LlamaInstaller {
     throwIfCancelled(options?.signal);
     emitInstall(progress, {
       phase: "resolve",
-      message: "Resolving latest llama.cpp release tag…",
+      message: `Finding the newest ${uiBackend} build for ${process.platform}/${process.arch}…`,
     });
     let tag: string;
     try {
-      tag = await getLatestReleaseTagCached(true, options?.signal);
+      // The VS Code command checks immediately before installing. Reuse that
+      // lookup instead of requesting the same pages again under GitHub's quota.
+      // A search that just found no archive is reused too: paging again would
+      // spend up to five more anonymous API requests on the same answer.
+      const recent = freshReleaseCheck(uiBackend);
+      const reuse = !options?.force && !!recent && Date.now() - recent.fetchedAt < 30_000;
+      if (reuse && !recent.tag) throw new NoMatchingReleaseError(uiBackend);
+      tag = reuse && recent.verified && recent.tag
+        ? recent.tag
+        : await getLatestReleaseTagCached(true, options?.signal, uiBackend);
     } catch (e) {
-      if (e instanceof InstallCancelledError) {
+      if (e instanceof InstallCancelledError || e instanceof NoMatchingReleaseError) {
         throw e;
       }
       const msg = e instanceof Error ? e.message : String(e);
@@ -1893,21 +1945,22 @@ export class LlamaInstaller {
     }
     emitInstall(progress, {
       phase: "resolve",
-      message: `Latest release: ${tag}`,
+      message: `Newest ${uiBackend} build for ${process.platform}/${process.arch} is ${tag}`,
       releaseTag: tag,
     });
 
-    const uiBackend = isManagedBackend(backendSetting)
-      ? backendSetting
-      : this.resolveActiveUiBackend(backendSetting);
-    const current = this.readBackendVersion(uiBackend).tag;
-    const cmp = current ? compareReleaseTags(tag, current) : undefined;
-    if (!options?.force && current && cmp !== undefined && cmp <= 0) {
-      emitInstall(progress, { phase: "resolve", message: `Already on ${current}`, releaseTag: current });
-      return current;
-    }
-
-    return this.installByTag(tag, progress, backendOverride, { signal: options?.signal, deferIfServerRunning: options?.deferIfServerRunning });
+    // Another window may have upgraded while we waited. Only an explicit tag
+    // install can downgrade, even if a backend has disappeared upstream.
+    return withInstallLock(async () => {
+      throwIfCancelled(options?.signal);
+      const current = this.readBackendVersion(uiBackend).tag;
+      const cmp = current ? compareReleaseTags(tag, current) : undefined;
+      if (current && cmp !== undefined && (cmp < 0 || (cmp === 0 && !options?.force))) {
+        emitInstall(progress, { phase: "resolve", message: `Already on ${current}`, releaseTag: current });
+        return current;
+      }
+      return this.installByTagUnlocked(tag, progress, uiBackend, options?.signal, options?.deferIfServerRunning);
+    }, { progress });
   }
 
   /**
@@ -2352,7 +2405,7 @@ export class LlamaInstaller {
     );
     // Keep update UI in sync when we just installed this tag.
     if (tag && tag !== "local") {
-      noteInstalledReleaseTag(tag);
+      noteInstalledReleaseTag(tag, uiBackend);
     }
 
     emitInstall(progress, {

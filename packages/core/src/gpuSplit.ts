@@ -534,6 +534,8 @@ export interface LayerWeightMassOptions {
   denseFfnShare?: number;
   /** llama.cpp device order when it differs from the GPU list (offloadDeviceOrder). */
   deviceOrder?: readonly number[];
+  /** Measured per-block byte shares; blocks then weigh what they hold instead of 1 each. */
+  layerWeights?: readonly number[];
 }
 
 /** Relative GPU-resident mass of one layer (0 if the layer is on CPU). */
@@ -585,7 +587,7 @@ export function layerAwareWeightShares(
   let tot = 0;
   for (let i = 0; i < assign.length; i++) {
     const d = assign[i]!;
-    const m = layerGpuWeightMass(i, d, options);
+    const m = layerGpuWeightMass(i, d, options) * (options.layerWeights?.[i] ?? 1);
     if (d >= 0 && d < nDev && m > 0) {
       mass[d] = (mass[d] || 0) + m;
       tot += m;

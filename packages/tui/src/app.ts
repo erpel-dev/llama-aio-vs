@@ -2200,7 +2200,7 @@ export async function runApp(services: AppServices): Promise<void> {
       if (hfCompanionOnly) {
         const role = await attachDownloadedCompanion(services.store, dest, filePath, hfAllFiles);
         setStatusMessage(
-          role === "mtp-sidecar"
+          role === "dflash" ? `Downloaded DFlash draft ${path.basename(dest)}.` : role === "mtp-sidecar"
             ? `MTP drafter ready: ${path.basename(dest)}.`
             : `Vision projector ready: ${path.basename(dest)}.`
         );

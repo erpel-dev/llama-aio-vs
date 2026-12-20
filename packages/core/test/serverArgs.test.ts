@@ -24,6 +24,21 @@ describe("runtime memory and device controls", () => {
       assert.equal(argValue(buildServerArgs(MODEL, "localhost", 8742, settings), "--cache-ram"), undefined);
     }
   });
+  for (const backend of ["ROCm", "Vulkan"]) {
+    it(`keeps all 52 main layers on ${backend}1 and DFlash on ${backend}0`, () => {
+      const cards = gpus.map((g, i) => ({ ...g, llamaDeviceId: backend + i }));
+      const settings = loadSettings({ mainGpu: 1, gpuOffload: 52, splitMode: "none", tensorSplit: "10,90",
+        draftDevice: backend + "0", draftGpuOffload: 99, speculativeMode: "dflash", draftModelPath: "/models/draft.gguf" });
+      const args = buildServerArgs(MODEL, "localhost", 8742, settings,
+        { features, gpus: cards, caps: denseCaps({ blockCount: 52, architecture: "muse-glimmer" }) });
+      assert.equal(argValue(args, "--device"), backend + "1");
+      assert.equal(argValue(args, "--split-mode"), "none");
+      assert.equal(argValue(args, "--tensor-split"), undefined);
+      assert.equal(argValue(args, "-ngl"), "53");
+      assert.equal(argValue(args, "--spec-draft-device"), backend + "0");
+      assert.equal(argValue(args, "--spec-draft-ngl"), "99");
+    });
+  }
   it("places projector and separate draft independently and rejects unavailable devices", () => {
     const settings = loadSettings({ mmprojPath: "/models/mmproj.gguf", mmprojDevice: "Vulkan1",
       draftDevice: "Vulkan0", speculativeMode: "dflash", draftModelPath: "/models/draft.gguf" });
@@ -65,6 +80,18 @@ describe("buildServerArgs", () => {
     assert.equal(argValue(args, "--port"), "8742");
     assert.equal(argValue(args, "--ctx-size"), String(DEFAULT_LOAD_SETTINGS.contextLength));
     assert.equal(argValue(args, "-np"), "1");
+  });
+
+  it("offloads every block and the output layer when GPU layers are set to All", () => {
+    const ngl = (gpuOffload: number) =>
+      argValue(buildServerArgs(MODEL, "127.0.0.1", 8742, loadSettings({ gpuOffload }), { caps: denseCaps({ blockCount: 52 }) }), "-ngl");
+    // llama.cpp counts the output layer, so -ngl 52 would leave block 0 on the CPU.
+    assert.equal(ngl(52), "53");
+    assert.equal(ngl(60), "60");
+    assert.equal(ngl(99), "99");
+    assert.equal(ngl(51), "51");
+    assert.equal(ngl(0), "0");
+    assert.equal(argValue(build({ gpuOffload: 52 }), "-ngl"), "52", "unknown block count: unchanged");
   });
 
   it("never emits a non-finite or empty value", () => {

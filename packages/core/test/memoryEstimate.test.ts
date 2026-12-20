@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 import {
   computeOverheadBytes,
   deviceWouldSpill,
+  dflashDraftComputeBytes,
   displayReserveBytes,
   VRAM_HEADROOM_BYTES,
   estimateKvBytes,
@@ -1565,5 +1566,26 @@ describe("display card reserve", () => {
     assert.equal(a.totalGpuBytes, b.totalGpuBytes, "the reserve changes the fit, not the estimate");
     assert.ok(!a.willSpill || b.willSpill);
     assert.ok(b.willSpill, "display card left with < 1.5 GiB must count as spilling");
+  });
+});
+
+describe("dflashDraftComputeBytes", () => {
+  const draft = { blockCount: 5, embeddingLength: 6656, ffnLength: 19968, dflashTargetLayers: [2, 14, 26, 38, 50] } as ModelCapabilities;
+  const target = { vocabSize: 201856, embeddingLength: 6656 } as ModelCapabilities;
+  const MiB = 2 ** 20;
+
+  it("bills logits, tapped target features and draft activations per ubatch token", () => {
+    // 2048 × 4 × (201856 + 5 × 6656 + 26624) ≈ 2.0 GiB (measured ~2.2 GiB beyond weights).
+    const bytes = dflashDraftComputeBytes(draft, target, { draftBatchSize: 0, physicalBatchSize: 2048 }, 131072);
+    assert.ok(Math.abs(bytes / MiB - 2048 * 4 * (201856 + 5 * 6656 + 26624) / MiB) < 1);
+  });
+
+  it("follows a draft-specific ubatch and never exceeds the context", () => {
+    const at = (draftBatchSize: number, physicalBatchSize: number, ctx = 131072) =>
+      dflashDraftComputeBytes(draft, target, { draftBatchSize, physicalBatchSize }, ctx);
+    assert.equal(at(512, 2048), at(0, 512));
+    assert.equal(at(0, 2048, 1024), at(0, 1024));
+    assert.ok(dflashDraftComputeBytes(draft, undefined, { draftBatchSize: 0, physicalBatchSize: 2048 }, 131072) < at(0, 2048),
+      "unknown vocabulary leaves out only the logits");
   });
 });

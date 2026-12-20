@@ -6,6 +6,7 @@
 export * from "./chatClient";
 export * from "./chatStream";
 export * from "./downloadManager";
+export * from "./dflash";
 export * from "./httpDownload";
 export * from "./config";
 export * from "./contextBreakdown";

@@ -299,7 +299,7 @@ function recommendSpeculative(current: LlamaLoadSettings, caps: ModelCapabilitie
       speculativeMode: mode,
       maxDraftTokens: recommendedMaxDraftTokens(mode, current.maxDraftTokens),
       minDraftTokens: current.minDraftTokens,
-      draftProbability: current.draftProbability > 0 ? current.draftProbability : 0.75,
+      draftProbability: current.draftProbability,
       ...keepDraft,
     };
   }

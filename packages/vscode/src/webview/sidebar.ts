@@ -62,7 +62,8 @@ let serverStarting = false;
 let lastEndpoint = '';
 let lastPid;
 let saveLoadTimer = null;
-let updateCheck = { latestTag: undefined, installedTag: undefined, updateAvailable: false, checkFailed: false, pending: true };
+let updateCheck: { latestTag?: string; installedTag?: string; updateAvailable: boolean; checkFailed: boolean; pending: boolean; noMatchingBuild?: string } =
+  { latestTag: undefined, installedTag: undefined, updateAvailable: false, checkFailed: false, pending: true };
 let llamaInstall = null;
 /** Settings the running server has not picked up yet ({ label, from, to }). */
 let pendingChanges = [];
@@ -1448,8 +1449,9 @@ function updateBackendControls() {
   }
 
   if (updateCheck.checkFailed) {
-    hint.textContent = (installedTag ? (installedTag + ' · ') : '') + 'Could not check for updates.';
-    installBtn.textContent = 'Check for updates';
+    hint.textContent = (installedTag ? (installedTag + ' · ') : '') +
+      (updateCheck.noMatchingBuild || 'Could not check for updates.');
+    installBtn.textContent = updateCheck.noMatchingBuild ? 'Check again' : 'Check for updates';
     installBtn.disabled = false;
     installBtn.classList.remove('hidden');
     installBtn.dataset.action = 'check';
@@ -2139,7 +2141,7 @@ function requestEstimate() {
   estimateTimer = setTimeout(() => {
     estimateTimer = null;
     estimateSeq += 1;
-    vscode.postMessage({ type: 'estimate', seq: estimateSeq, payload: readLoad(), cpuOnly: cpuOnlyLive() });
+    vscode.postMessage({ type: 'estimate', seq: estimateSeq, draftRequestId: draftChoices.length ? draftRequestId : undefined, payload: readLoad(), cpuOnly: cpuOnlyLive() });
   }, 90);
 }
 function refreshMemoryLive() { requestEstimate(); }
@@ -2941,6 +2943,10 @@ function applySpecUi(bakedMtp, sidecarMtp) {
     if (row) row.classList.toggle('hidden', !showDraftKnobs);
   }
   const showDraftPicker = isDflash || (isMtp && sidecarMtp && !bakedMtp);
+  $('dflashDiscovery').classList.toggle('hidden', !isDflash || remoteMode);
+  if (draftSearchModel !== lastPayload?.state?.selectedModelPath || !isDflash || remoteMode) {
+    resetDraftSearch();
+  }
   const ngramGroup = $('specNgramGroup');
   if (ngramGroup) ngramGroup.classList.toggle('hidden', !isNgram);
   const neuralGroup = $('specNeuralGroup');
@@ -3001,7 +3007,7 @@ function applySpecUi(bakedMtp, sidecarMtp) {
   if (kindHint) {
     kindHint.textContent = isMtp
       ? 'Gemma 4 MTP is a sibling mtp-*.gguf (architecture gemma4-assistant), passed as --model-draft with --spec-type draft-mtp. llama.cpp ≥ 2026-06-07.'
-      : 'DFlash needs a separate draft GGUF (architecture = dflash) for your target — not the main model. Download one first, then choose it here.';
+      : 'Find DFlash and DFlash-2 drafts in your library and on Hugging Face, or choose a GGUF manually.';
   }
   const nglHint = $('draftNglHint');
   if (nglHint) {
@@ -3077,7 +3083,9 @@ function syncPerformanceFeatureUi() {
     : f.probed ? 'Inactive on this llama.cpp build. Update llama.cpp to use it.'
       : 'Inactive until support is verified. Install or select a runnable llama.cpp build.';
   const hasProjector = !!($('mmprojAttach')?.dataset.path || '').trim();
-  const separateDraft = !!(p.state?.loadSettings?.draftModelPath) && ['mtp', 'ngram-mtp', 'dflash', 'ngram-dflash'].includes($('speculativeMode').value);
+  const spec = $('speculativeMode').value;
+  const separateDraft = ['dflash', 'ngram-dflash'].includes(spec) ||
+    (!!p.state?.loadSettings?.draftModelPath && ['mtp', 'ngram-mtp'].includes(spec));
   for (const [id, feature, applicable, text] of [
     ['cacheRamMiB', 'cacheRam', true, 'Blank = server default · 0 = off · -1 = unlimited. Cache grows on demand.'],
     ['mmprojDevice', 'mmprojDevice', hasProjector && !cpuOnlyLive() && $('mmprojOffloadToGpu').checked, 'Applies to the projector only; RAM mode overrides this selection.'],
@@ -3546,10 +3554,8 @@ function applyState(payload) {
   refreshAdvancedMarks();
   updatePrimaryAction();
   renderHeader();
-  if (splitDirty) {
-    scheduleSaveLoad();
-    requestEstimate();
-  }
+  if (splitDirty) scheduleSaveLoad();
+  if (splitDirty || draftChoices.length) requestEstimate();
   if (!scrollRestored) {
     scrollRestored = true;
     if (savedUi.scrollY > 0) window.scrollTo(0, savedUi.scrollY);
@@ -3701,6 +3707,99 @@ function recommendedNgramSizes(variant, n, m) {
   if (variant === 'mod') return simpleDefault ? { n: 24, m: 64 } : { n: n, m: m };
   return modDefault ? { n: 12, m: 48 } : { n: n, m: m };
 }
+type DraftChoices = Extract<ToWebviewMessage, { type: 'dflashChoices' }>['choices'];
+let draftSearchModel = '';
+let draftRequestId = 0;
+let draftChoices: DraftChoices = [];
+type DraftFits = Extract<ToWebviewMessage, { type: 'memoryEstimate' }>['drafts'];
+let draftFits: DraftFits;
+let draftPicked = false;
+function draftStatus(note: string, busy = false) {
+  $('dflashStatus').textContent = note;
+  for (const id of ['findDflashBtn', 'useDflashBtn', 'moveDraftBtn', 'dflashChoices']) $(id).disabled = busy;
+}
+function resetDraftSearch() {
+  draftRequestId++;
+  draftChoices = [];
+  draftPicked = false;
+  draftFits = undefined;
+  $('dflashFit').textContent = '';
+  $('moveDraftBtn').classList.add('hidden');
+  draftSearchModel = '';
+  $('dflashChoices').classList.add('hidden');
+  $('useDflashBtn').classList.add('hidden');
+  $('dflashSource').textContent = '';
+  draftStatus('');
+}
+function findDflash() {
+  resetDraftSearch();
+  draftSearchModel = lastPayload?.state?.selectedModelPath || '';
+  if (!draftSearchModel || remoteMode) return draftStatus('Select a local model first.');
+  draftStatus('Searching your library and Hugging Face…', true);
+  vscode.postMessage({ type: 'findDflash', model: draftSearchModel, requestId: draftRequestId });
+}
+/** The quant token of a GGUF name (Q4_K_M, UD-IQ3_XXS, BF16), or '' when none is present. */
+function draftQuantLabel(name: string): string {
+  const stem = name.replace(/(?:-\d{5}-of-\d{5})?\.gguf$/i, '');
+  const hits = stem.match(/(?:^|[-_.])((?:UD-)?I?Q\d+(?:_[A-Z0-9]+)*|TQ\d+(?:_\d+)?|BF16|F16|F32|MXFP4|NVFP4)(?=$|[-_.])/gi);
+  return hits ? hits[hits.length - 1].replace(/^[-_.]/, '') : '';
+}
+function renderDraftFits(fits: DraftFits) {
+  draftFits = fits;
+  const sel = $('dflashChoices');
+  const previous = sel.value;
+  sel.textContent = '';
+  draftChoices.forEach((choice, i) => {
+    const option = document.createElement('option');
+    option.value = String(i);
+    const quant = draftQuantLabel(choice.name);
+    const row = fits?.rows[i];
+    const vram = row?.bytes === undefined ? 'VRAM ?' : '~' + fmtBytes(row.bytes) + ' VRAM';
+    const fit = fits?.recommended === i ? 'Recommended' : row?.level === 'good' ? 'Fits' :
+      row?.level === 'spill' ? 'Over budget' : row?.level === 'tight' ? 'Tight' : '';
+    option.textContent = [quant, vram, fit, choice.source.split('/')[0]].filter(Boolean).join(' · ');
+    option.title = choice.name;
+    sel.appendChild(option);
+  });
+  sel.value = draftPicked ? previous : String(Math.max(0, fits?.recommended ?? 0));
+  selectedDflash();
+}
+function selectedDflash() {
+  const choice = draftChoices[Number($('dflashChoices').value)];
+  if (!choice) return;
+  $('dflashSource').textContent = choice.source + ' · ' + choice.name + ' · ' + fmtBytes(choice.size) + ' on disk';
+  const fit = draftFits?.rows[Number($('dflashChoices').value)];
+  $('moveDraftBtn').classList.toggle('hidden', !fit?.alternative);
+  if (fit?.alternative) $('moveDraftBtn').textContent = 'Run draft on ' + fit.alternative.label;
+  $('dflashFit').textContent = fit ? (draftFits?.recommended === -1 && !fit.alternative ? 'No confirmed fit with reserve. ' : '') +
+    'Main model + draft · ' + fit.detail : 'Estimating VRAM…';
+  $('useDflashBtn').textContent = choice.local ? 'Use draft' : 'Download & use';
+  return choice;
+}
+$('moveDraftBtn').addEventListener('click', () => {
+  const alt = draftFits?.rows[Number($('dflashChoices').value)]?.alternative;
+  const device = $('draftDevice');
+  if (!alt || device.disabled || device.value || readLoad().splitMode !== 'none') return;
+  device.value = alt.device;
+  if (device.value !== alt.device) return;
+  $('moveDraftBtn').classList.add('hidden');
+  scheduleSaveLoad();
+  refreshMemoryLive();
+});
+$('findDflashBtn').addEventListener('click', findDflash);
+$('dflashChoices').addEventListener('change', () => { draftPicked = true; selectedDflash(); });
+$('useDflashBtn').addEventListener('click', () => {
+  const choice = selectedDflash();
+  if (!choice) return;
+  draftPicked = true;
+  if (saveLoadTimer) {
+    clearTimeout(saveLoadTimer);
+    saveLoadTimer = null;
+  }
+  draftStatus(choice.local ? 'Checking draft…' : 'Downloading draft… See Downloads for progress.', true);
+  vscode.postMessage({ type: 'useDflash', requestId: draftRequestId, model: draftSearchModel,
+    index: Number($('dflashChoices').value), payload: loadChanges() });
+});
 const speculativeModeEl = $('speculativeMode');
 if (speculativeModeEl) {
   speculativeModeEl.addEventListener('change', () => {
@@ -3713,6 +3812,7 @@ if (speculativeModeEl) {
       ));
     }
     applySpecUi(!!(memInputs && memInputs.nextnPredictLayers > 0), sidecarMtpAvailable());
+    if (['dflash', 'ngram-dflash'].includes(speculativeModeEl.value) && !draftSearchModel) findDflash();
   });
 }
 const ngramVariantEl = $('ngramVariant');
@@ -4419,6 +4519,7 @@ window.addEventListener('message', (event: MessageEvent<ToWebviewMessage>) => {
     // Drop replies to superseded requests (typing or dragging fires many).
     if (typeof msg.seq === 'number' && msg.seq >= renderedSeq && msg.seq === estimateSeq) {
       renderedSeq = msg.seq;
+      if (msg.drafts && msg.draftRequestId === draftRequestId) renderDraftFits(msg.drafts);
       renderMemoryView(msg.view || null);
     }
   }
@@ -4458,6 +4559,17 @@ window.addEventListener('message', (event: MessageEvent<ToWebviewMessage>) => {
       });
     }
   }
+  if (msg.type === 'dflashChoices' && msg.model === draftSearchModel && msg.requestId === draftRequestId) {
+    draftChoices = msg.choices;
+    const sel = $('dflashChoices');
+    renderDraftFits(undefined);
+    if (draftChoices.length) requestEstimate();
+    sel.classList.toggle('hidden', !draftChoices.length);
+    $('useDflashBtn').classList.toggle('hidden', !draftChoices.length);
+    selectedDflash();
+    draftStatus(msg.note);
+  }
+  if (msg.type === 'dflashDone' && msg.requestId === draftRequestId) draftStatus(msg.note);
   if (msg.type === 'draftModelSelected') {
     setDraftModelHint(msg.path || '');
     if (isMtpDraftName(msg.path)) {

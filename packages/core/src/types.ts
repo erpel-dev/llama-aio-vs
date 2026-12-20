@@ -607,8 +607,7 @@ export const DEFAULT_LOAD_SETTINGS: LlamaLoadSettings = {
   // MTP default. DFlash is bumped to 15 on mode switch / recommend.
   maxDraftTokens: 2,
   minDraftTokens: 0,
-  // llama.cpp's CLI default is 0.00, which never stops on low-confidence drafts
-  // and collapses acceptance. 0.75 is the practical gate (also for DFlash).
+  // General confidence gate. Glimmer DFlash was fastest with the gate disabled.
   draftProbability: 0.75,
   draftSampling: "auto",
   draftBatchSize: 0,

@@ -30,7 +30,7 @@ export type ToHostMessage =
   | { type: "saveRequest"; payload: SettingsPatch }
   | { type: "resetAdvancedLoad" }
   | { type: "resetRequestDefaults" }
-  | { type: "estimate"; seq: number; payload: SettingsPatch; cpuOnly?: boolean }
+  | { type: "estimate"; draftRequestId?: number; seq: number; payload: SettingsPatch; cpuOnly?: boolean }
   | { type: "applyLoadPatch"; payload: SettingsPatch; fitContext?: boolean; cpuOnly?: boolean }
   | { type: "discardChanges" }
   | { type: "discardAttachments"; payload?: ViewModel }
@@ -38,6 +38,8 @@ export type ToHostMessage =
   | { type: "downloadStarter" }
   | { type: "openModelFile" }
   | { type: "pickDraftModel" }
+  | { type: "findDflash"; model: string; requestId: number }
+  | { type: "useDflash"; model: string; requestId: number; index: number; payload: SettingsPatch }
   | { type: "clearDraftModel" }
   | { type: "pickMmproj" }
   | { type: "clearMmproj" }
@@ -97,7 +99,7 @@ export type ToHostMessage =
   // Hugging Face search and downloads
   | { type: "searchLibraryHf"; query: string; requestId: number }
   | { type: "listLibraryHfFiles"; modelId: string; requestId: number }
-  | { type: "downloadLibraryHf"; modelId: string; filePath: string }
+  | { type: "downloadLibraryHf"; modelId: string; filePath: string; includeDraft?: { path: string; size: number } }
   | { type: "pauseDownload"; id: string }
   | { type: "resumeDownload"; id: string }
   | { type: "cancelDownload"; id: string }
@@ -125,7 +127,8 @@ export type ToWebviewMessage =
       type: "perfPatch";
       payload: { perf: ViewModel; perfLines: string[]; hasLastContext: boolean; hasLastResponse: boolean };
     }
-  | { type: "memoryEstimate"; seq: number; view: ViewModel }
+  | { type: "memoryEstimate"; seq: number; view: ViewModel; draftRequestId?: number;
+      drafts?: { rows: { bytes?: number; level: string; detail: string; alternative?: { device: string; label: string } }[]; recommended: number } }
   | {
       type: "llamaInstall";
       payload: {
@@ -146,6 +149,8 @@ export type ToWebviewMessage =
     }
   | { type: "updateCheck"; payload: ViewModel }
   | { type: "draftModelSelected"; path: string }
+  | { type: "dflashChoices"; requestId: number; model: string; choices: { name: string; source: string; size: number; local: boolean }[]; note: string }
+  | { type: "dflashDone"; requestId: number; note: string }
   | { type: "mmprojSelected"; path: string }
   | { type: "openConnect" }
   | { type: "advancedPanel"; open: boolean }
@@ -203,7 +208,7 @@ export type ToWebviewMessage =
       companionHint: string;
       capacityLabel?: string;
       usesRam?: boolean;
-      files: Array<{ path: string; label: string; detail: string; fit?: "fits" | "tight" | "wont-fit"; needLabel?: string; pleNote?: string }>;
+      files: Array<{ path: string; label: string; detail: string; drafts?: { path: string; size: number }[]; fit?: "fits" | "tight" | "wont-fit"; needLabel?: string; pleNote?: string }>;
     };
 
 export type ToWebviewType = ToWebviewMessage["type"];

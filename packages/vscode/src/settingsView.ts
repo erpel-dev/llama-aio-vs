@@ -1,6 +1,6 @@
 import { randomBytes } from "crypto";
 import * as fs from "fs";
-import { estimateRemoteFit, formatBytes, lazyModeReadsFromDisk, type HostPleEstimate } from "@llama-aio/core";
+import { dflashModelName, estimateRemoteFit, formatBytes, lazyModeReadsFromDisk, type HostPleEstimate } from "@llama-aio/core";
 import { joinServerUrl, openChatStream, parseChatStream, serverJson, WebUiGateway } from "@llama-aio/core";
 import { explainLocalModelModes, explainRemoteModelModes, resolveServerModelModes, serverReasoningLevels, type ModelCapabilities } from "@llama-aio/core";
 import { readLocalApiKey } from "@llama-aio/core";
@@ -80,7 +80,7 @@ import {
   resolveLicenseUrl,
   type DownloadJobSnapshot,
 } from "@llama-aio/core";
-import { downloadGgufSelection, HuggingFaceClient, STARTER_MODEL } from "./huggingFace";
+import { repoDflashDrafts, estimateDraftChoices, discoverDflashDrafts, fetchDflashDraft, type DflashChoice, downloadGgufSelection, HuggingFaceClient, STARTER_MODEL } from "./huggingFace";
 
 /** Secret Storage keyed by server origin, with a sync cache for request headers. */
 /** globalState: the Get started checklist finished (first reply or dismissed). */
@@ -126,7 +126,7 @@ export type ModelActions = {
   cancelLlamaInstall: () => void;
   retryLlamaInstall: () => Promise<void>;
   switchBackend: (backend: UiBackend) => Promise<void>;
-  selectModel: (filePath: string) => Promise<void>;
+  selectModel: (filePath: string, downloadedDraft?: boolean) => Promise<void>;
 };
 
 /**
@@ -191,7 +191,7 @@ export class SettingsViewProvider implements vscode.WebviewViewProvider {
   public static readonly viewType = "llamaAio.settingsView";
 
   private view?: vscode.WebviewView;
-  private updateCheckInFlight = false;
+  private readonly updateChecksInFlight = new Set<string>();
   /** GPUs from the last full state push; live estimates reuse them instead of re-probing. */
   private lastGpus: GpuMemoryInfo[] = [];
   private serverFeatures: LlamaServerFeatures = { ...NO_SERVER_FEATURES };
@@ -200,6 +200,7 @@ export class SettingsViewProvider implements vscode.WebviewViewProvider {
   /** What the last posted fit badges were computed from (see postLibraryFits). */
   private libraryFitsPosted: { signature: string; at: number } | undefined;
   private hfClient?: HuggingFaceClient;
+  private readonly draftSearches = new WeakMap<vscode.Webview, { model: string; requestId: number; choices: DflashChoice[] }>();
   private downloadsBound = false;
   private latestJobs: DownloadJobSnapshot[] = [];
   private postedJobState = "";
@@ -429,7 +430,12 @@ export class SettingsViewProvider implements vscode.WebviewViewProvider {
               cpuOnly,
               withFixes: true,
             });
-            this.post({ type: "memoryEstimate", seq: msg.seq, view: view ?? null });
+            const search = from && this.draftSearches.get(from);
+            const model = this.store.getState().modelCapabilities;
+            const drafts = search && model && search.model === model.path && search.requestId === msg.draftRequestId
+              ? estimateDraftChoices(search.choices, model, supportedPerformanceSettings(draft, this.serverFeatures), gpus, cpuOnly, this.serverFeatures?.draftDevice)
+              : undefined;
+            this.post({ type: "memoryEstimate", seq: msg.seq, view: view ?? null, drafts, draftRequestId: msg.draftRequestId }, from);
             break;
           }
           case "applyLoadPatch": {
@@ -536,6 +542,10 @@ export class SettingsViewProvider implements vscode.WebviewViewProvider {
           case "openModelFile":
             await this.modelActions.openGgufFile();
             await this.pushState();
+            break;
+          case "findDflash":
+          case "useDflash":
+            if (from) await this.handleDflash(msg, from);
             break;
           case "pickDraftModel":
             // Prefer the command so QuickPick/file dialog get focus (webview clicks
@@ -772,7 +782,8 @@ export class SettingsViewProvider implements vscode.WebviewViewProvider {
           case "downloadLibraryHf":
             void this.runLibraryDownload(
               typeof msg.modelId === "string" ? msg.modelId : "",
-              typeof msg.filePath === "string" ? msg.filePath : ""
+              typeof msg.filePath === "string" ? msg.filePath : "",
+              msg.includeDraft
             );
             break;
           case "pauseDownload":
@@ -1517,17 +1528,19 @@ export class SettingsViewProvider implements vscode.WebviewViewProvider {
       );
     }
 
-    // Resolve latest tag in the background when cache is cold (no GitHub API).
+    // A backend switch can start a different lookup before the first one finishes.
     // Patch the hint immediately — a full pushState re-probes the binary and
     // would leave "Checking for updates…" on screen for a long time.
-    if (updateCheck.pending && !this.updateCheckInFlight) {
-      this.updateCheckInFlight = true;
+    if (updateCheck.pending && !this.updateChecksInFlight.has(selectedUiBackend)) {
+      this.updateChecksInFlight.add(selectedUiBackend);
       void this.installer
         .getUpdateCheck(false)
-        .then((check) => this.postUpdateCheck(check))
+        .then((check) => {
+          if (this.installer.resolveActiveUiBackend() === selectedUiBackend) this.postUpdateCheck(check);
+        })
         .catch(() => undefined)
         .finally(() => {
-          this.updateCheckInFlight = false;
+          this.updateChecksInFlight.delete(selectedUiBackend);
         });
     }
   }
@@ -1895,6 +1908,62 @@ export class SettingsViewProvider implements vscode.WebviewViewProvider {
     await vscode.window.showTextDocument(doc, { preview: false, viewColumn: vscode.ViewColumn.Active });
   }
 
+  private async handleDflash(msg: Extract<ToHostMessage, { type: "findDflash" | "useDflash" }>, from: vscode.Webview): Promise<void> {
+    const { model, requestId } = msg;
+    const done = (note: string) => this.post({ type: "dflashDone", requestId, note }, from);
+    // The webview cancelled its debounced save and marked these edits as sent.
+    // Store them before any check below can return, or they are lost.
+    if (msg.type === "useDflash" && msg.payload && typeof msg.payload === "object" && Object.keys(msg.payload).length) {
+      try {
+        await this.store.updateLoadSettings(msg.payload);
+      } catch (e) {
+        return done(e instanceof Error ? e.message : String(e));
+      }
+      this.syncSpeculativeMode();
+    }
+    const state = this.store.getState();
+    const caps = state.modelCapabilities;
+    if (this.store.isRemote() || !model || model !== state.selectedModelPath || caps?.path !== model) {
+      return done("Select a local model first.");
+    }
+    try {
+      if (msg.type === "findDflash") {
+        const search = { model, requestId, choices: [] as DflashChoice[] };
+        this.draftSearches.set(from, search);
+        const { choices, note } = await discoverDflashDrafts(this.hf(), this.store, caps);
+        if (this.draftSearches.get(from) !== search) return;
+        search.choices = choices;
+        this.post({
+          type: "dflashChoices", requestId, model, note,
+          choices: choices.map(c => ({
+            name: listingBaseName(c.path), source: c.repo || "Local", size: c.size, local: !c.repo,
+          })),
+        }, from);
+        return;
+      }
+      // Only accept an index into this panel's results. URLs and filesystem
+      // paths come from the host's listing, never from a download message.
+      const search = this.draftSearches.get(from);
+      const choice = search?.choices[msg.index];
+      if (!choice || search?.model !== model || search.requestId !== requestId || !Number.isInteger(msg.index)) {
+        return done("Find drafts again to refresh the list.");
+      }
+      const before = this.store.getState();
+      if (before.selectedModelPath !== model) return done("The selected model changed.");
+      const file = await fetchDflashDraft(this.hf(), this.store, caps, choice);
+      if (!file) return done("");
+      if (this.store.isRemote() || !await this.store.attachMatchingDflash(file, before)) {
+        return done("The model or draft settings changed. The draft is available in the library.");
+      }
+      this.postDraftModelSelected(file);
+      this.syncSpeculativeMode();
+      await this.pushState();
+      done("Draft attached.");
+    } catch (e) {
+      done(e instanceof DownloadAbortError ? "Download cancelled." : e instanceof Error ? e.message : String(e));
+    }
+  }
+
   /** Attach a library DFlash GGUF as the draft for the current model instead of replacing it. */
   private async useDflashDraft(filePath: string): Promise<void> {
     const cur = this.store.getState().loadSettings;
@@ -2178,6 +2247,7 @@ export class SettingsViewProvider implements vscode.WebviewViewProvider {
     try {
       const files = await this.hf().listGgufFiles(modelId);
       const picker = downloadPickerFiles(files);
+      const draftsFor = repoDflashDrafts(files);
       const gpus = this.lastGpus;
       // Total RAM is a capacity ceiling. Free pages alone omit reclaimable
       // memory on some systems, and missing GPU readings cannot predict VRAM fit.
@@ -2199,6 +2269,7 @@ export class SettingsViewProvider implements vscode.WebviewViewProvider {
           path: file.path,
           label: listingBaseName(file.path),
           detail: describeLanguageGgufFile(file, files),
+          drafts: picker.companionOnly ? [] : draftsFor(dflashModelName(file.path)).map(({ path, size }) => ({ path, size })),
           ...(() => {
             if (picker.companionOnly || (usesRam && capacity <= 0)) return {};
             const table = ple?.get(file.path);
@@ -2234,15 +2305,32 @@ export class SettingsViewProvider implements vscode.WebviewViewProvider {
     }
   }
 
-  private async runLibraryDownload(modelId: string, filePath: string): Promise<void> {
+  private async runLibraryDownload(modelId: string, filePath: string, draftArg?: unknown): Promise<void> {
     if (!modelId || !filePath) {
       return;
     }
+    const raw = draftArg as { path?: unknown; size?: unknown } | undefined;
+    const includeDraft = raw && typeof raw === "object" && typeof raw.path === "string" && Number.isFinite(raw.size)
+      ? { path: raw.path, size: Number(raw.size) }
+      : undefined;
+    if (draftArg !== undefined && !includeDraft) {
+      vscode.window.showErrorMessage("Download failed: the DFlash draft choice was invalid. Reopen the repository and choose again.");
+      return;
+    }
     try {
-      const dest = await downloadGgufSelection(this.hf(), this.store, modelId, filePath);
+      const dest = await downloadGgufSelection(this.hf(), this.store, modelId, filePath, includeDraft);
       invalidateModelLibraryCache();
       if (dest) {
-        await this.modelActions.selectModel(dest);
+        if (includeDraft) await this.modelActions.selectModel(dest, true);
+        else await this.modelActions.selectModel(dest);
+        // Only a benchmarked profile attaches the draft by itself. Drafting stays
+        // opt-in everywhere else, so say where the file went and how to use it.
+        const draftDest = includeDraft ? this.hf().localDestFor(modelId, includeDraft.path) : "";
+        if (draftDest && fs.existsSync(draftDest) && this.store.getState().loadSettings.draftModelPath !== draftDest) {
+          void vscode.window.showInformationMessage(
+            `Downloaded DFlash draft ${listingBaseName(draftDest)}. To use it, choose DFlash under Speculative decoding, then Find matching drafts.`
+          );
+        }
       } else {
         await this.pushState();
       }

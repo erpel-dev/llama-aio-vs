@@ -8,6 +8,7 @@ import {
   capsMissDefaultSwaPattern,
   clampLoadSettingsToModel,
   defaultSwaLayout,
+  draftFromPrefix,
   heuristicPleShare,
   invalidateModelCapabilitiesCache,
   isLinearRecurrentHybrid,
@@ -90,6 +91,45 @@ describe("totalModelBytes", () => {
 });
 
 describe("readModelCapabilities", () => {
+  it("measures Glimmer input and output weights across shards only when both exist", (t) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "llama-glimmer-"));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const kv = { "general.architecture": { type: "string", value: "muse-glimmer" } } as const;
+    const first = path.join(dir, "model-00001-of-00002.gguf");
+    const second = path.join(dir, "model-00002-of-00002.gguf");
+    const input = miniGgufWithTensors(kv, [
+      { name: "token_embd.weight", bytes: 600 },
+      { name: "blk.0.ffn_up.weight", bytes: 8600 },
+    ]);
+    fs.writeFileSync(first, input);
+    fs.writeFileSync(second, miniGgufWithTensors(kv, [{ name: "output.weight", bytes: 800 }]));
+    assert.deepEqual(readModelCapabilities(second).embeddingShares, { input: 0.06, output: 0.08 });
+    const tied = path.join(dir, "tied.gguf");
+    fs.writeFileSync(tied, input);
+    assert.equal(readModelCapabilities(tied).embeddingShares, undefined);
+  });
+
+  it("reads Glimmer's vocabulary and per-block weights across shards", (t) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "llama-glimmer-blocks-"));
+    t.after(() => { invalidateModelCapabilitiesCache(); fs.rmSync(dir, { recursive: true, force: true }); });
+    const kv = {
+      "general.architecture": { type: "string", value: "muse-glimmer" },
+      "muse-glimmer.block_count": { type: "u32", value: 2 },
+    } as const;
+    const first = path.join(dir, "g-00001-of-00002.gguf");
+    fs.writeFileSync(first, miniGgufWithTensors(kv, [
+      { name: "token_embd.weight", bytes: 1000, dimensions: [64, 201856] },
+      { name: "blk.0.ffn_up.weight", bytes: 3000 },
+    ]));
+    fs.writeFileSync(path.join(dir, "g-00002-of-00002.gguf"), miniGgufWithTensors(kv, [
+      { name: "blk.1.ffn_up.weight", bytes: 5000 },
+      { name: "output.weight", bytes: 1000 },
+    ]));
+    const caps = readModelCapabilities(first);
+    assert.equal(caps.vocabSize, 201856);
+    assert.deepEqual(caps.layerWeightShares?.map((share) => Math.round(share * 100)), [30, 50]);
+  });
+
   it("skips vocabulary decoding while preserving following metadata and tensor offsets", (t) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "llama-vocab-skip-"));
     t.after(() => { invalidateModelCapabilitiesCache(); fs.rmSync(dir, { recursive: true, force: true }); });
@@ -546,4 +586,34 @@ describe("readModelCapabilities cache", () => {
     assert.notEqual(capsCacheStamp(p1), withSibling);
     assert.equal(capsCacheStamp(path.join(dir, "missing.gguf")), undefined);
   });
+});
+
+it("reads DFlash geometry before a remote tokenizer and uses the complete listing size", () => {
+  const header = miniGguf({
+    "general.architecture": { type: "string", value: "dflash" },
+    "dflash.embedding_length": { type: "u32", value: 6656 },
+    "dflash.block_count": { type: "u32", value: 5 },
+    "dflash.attention.head_count": { type: "u32", value: 52 },
+    "dflash.attention.head_count_kv": { type: "u32", value: 8 },
+    "dflash.target_layers": { type: "u32[]", value: [2, 14, 26, 38, 50] },
+    "tokenizer.ggml.tokens": { type: "string[]", value: ["truncated".repeat(1024)] },
+  });
+  const caps = draftFromPrefix(header.subarray(0, 512), "dflash-test.gguf", 2 ** 31);
+  assert.equal(caps.fileSizeBytes, 2 ** 31);
+  assert.equal(caps.blockCount, 5);
+  assert.equal(caps.attentionHeadCountKv, 8);
+  assert.deepEqual(caps.dflashTargetLayers, [2, 14, 26, 38, 50]);
+  assert.throws(() => draftFromPrefix(header.subarray(0, 32), "dflash-test.gguf", 2 ** 31));
+});
+
+it("refuses a remote DFlash header whose target layers follow the tokenizer", () => {
+  const header = miniGguf({
+    "general.architecture": { type: "string", value: "dflash" },
+    "dflash.embedding_length": { type: "u32", value: 6656 },
+    "dflash.block_count": { type: "u32", value: 5 },
+    "dflash.attention.head_count": { type: "u32", value: 52 },
+    "tokenizer.ggml.pre": { type: "string", value: "default" },
+    "dflash.target_layers": { type: "u32[]", value: [2, 14, 26, 38, 50] },
+  });
+  assert.throws(() => draftFromPrefix(header, "dflash-test.gguf", 2 ** 31), /target layers/);
 });

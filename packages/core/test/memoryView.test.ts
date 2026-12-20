@@ -28,6 +28,147 @@ describe("shortGpuName", () => {
   });
 });
 
+describe("Muse Glimmer 1.5 30B UD-IQ3_XXS", () => {
+  const caps = denseCaps({
+    architecture: "muse-glimmer", fileSizeBytes: 13_124_419_872, blockCount: 52,
+    embeddingLength: 6656, ffnLength: 19968, embeddingShares: { input: 0.0577, output: 0.0577 },
+    attentionHeadCount: 32, attentionHeadCountKv: 2, slidingWindow: 2048,
+    slidingWindowPattern: [true, true, true, false], maxContextLength: 1048576,
+  });
+  const settings = loadSettings({
+    contextLength: 131072, physicalBatchSize: 2048, evalBatchSize: 4096,
+    gpuOffload: 52, splitMode: "none", mainGpu: 1, flashAttention: "auto",
+    cacheTypeK: "q8_0", cacheTypeV: "q8_0",
+  });
+  const gpus = [gpu(15.9, "RX 9060 XT"), gpu(15.9, "RX 9070 XT", 1)];
+
+  // One transformer block: the file minus both embedding matrices, over 52 blocks.
+  const blockBytes = caps.fileSizeBytes! * (1 - 0.0577 * 2) / 52;
+
+  it("fits on the 9070 XT alone with the safety margin intact", () => {
+    // Measured 13.5–13.7 GiB during generation at -ngl 52. The old estimate was 17.4 GiB.
+    const { estimate, view } = computeMemoryView(caps, settings, gpus, { withFixes: true });
+    assert.ok(estimate && view);
+    assert.ok(estimate.totalGpuBytes >= 13.5 * GiB && estimate.totalGpuBytes < 14.2 * GiB);
+    assert.equal(view.level, "good");
+    assert.deepEqual(view.fixes, []);
+    assert.deepEqual(view.idle, ["RX 9060 XT"]);
+    assert.equal(view.devices[0].usedBytes, estimate.totalGpuBytes);
+    assert.ok(view.devices[0].freeBytes! >= VRAM_HEADROOM_BYTES);
+    assert.equal(estimate.gpuWeightsBytes + estimate.cpuWeightsBytes, caps.fileSizeBytes);
+    // "All (52)" now offloads block 0 too. llama-fit-params b13517 at -ngl 52
+    // (output and 51 blocks): 11609 MiB on the GPU, 894 MiB on the host.
+    assert.ok(Math.abs((estimate.gpuWeightsBytes - blockBytes) / 2 ** 20 - 11609) < 50);
+    assert.equal(estimate.layersOnGpu, 53);
+    assert.equal(estimate.cpuKvBytes, 0);
+    assert.ok(view.notes.some(note => note.includes("input embedding (")));
+  });
+
+  it("keeps the input on the host and counts output before repeating blocks", () => {
+    const estimate = (gpuOffload: number, patch: Partial<typeof settings> = {}) =>
+      estimateMemory(caps, { ...settings, ...patch, gpuOffload }, gpus[1])!;
+    const all = estimate(99);
+    assert.equal(all.cpuKvBytes, 0);
+    assert.ok(Math.abs(all.cpuWeightsBytes / 2 ** 20 - 721) < 5);
+    assert.equal(estimate(52).gpuWeightsBytes, all.gpuWeightsBytes, "All (blockCount) is full offload");
+    const partial = estimate(51);
+    assert.ok(partial.cpuKvBytes > 0);
+    assert.ok(Math.abs(all.gpuWeightsBytes - partial.gpuWeightsBytes - 2 * blockBytes) < 1e6, "output and 50 blocks");
+    assert.ok(partial.warnings.some(w => w.includes("input embedding and 2 of 52")));
+    assert.equal(estimate(51, { nCpuFfn: 2 }).gpuWeightsBytes, partial.gpuWeightsBytes, "blocks 0–1 are already on the host");
+    assert.ok(estimate(51, { nCpuFfn: 3 }).gpuWeightsBytes < partial.gpuWeightsBytes);
+    const output = estimate(1);
+    assert.equal(output.gpuKvBytes, 0);
+    assert.equal(output.gpuWeightsBytes, caps.fileSizeBytes! * caps.embeddingShares!.output);
+    assert.equal(estimate(0).totalGpuBytes, 0);
+  });
+
+  it("still budgets for long contexts, larger batches and disabled Flash Attention", () => {
+    const estimate = (patch: Partial<typeof settings>) =>
+      estimateMemory(caps, { ...settings, ...patch }, gpus[1], { gpus })!;
+    assert.ok(estimate({ contextLength: 262144 }).willSpill);
+    assert.ok(estimate({ physicalBatchSize: 4096 }).willSpill);
+    assert.ok(estimate({ flashAttention: "off" }).willSpill);
+    assert.ok(estimate({ physicalBatchSize: 512 }).gpuOverheadBytes < estimate({}).gpuOverheadBytes);
+  });
+
+  it("keeps the existing compute estimates for other architectures, backends and splits", () => {
+    const generic = { ...caps, architecture: "other", embeddingShares: undefined };
+    const cuda = [{ ...gpus[0], llamaDeviceId: "CUDA0" }];
+    for (const [devices, load] of [
+      [cuda, settings],
+      [gpus, { ...settings, splitMode: "layer" }],
+    ] as const) {
+      const overhead = (model: typeof caps) =>
+        estimateMemory(model, load, devices[0], { gpus: devices })!.gpuOverheadBytes;
+      assert.equal(overhead(caps), overhead(generic));
+    }
+  });
+});
+
+describe("Muse Glimmer 1.5 30B on ROCm with a DFlash draft", () => {
+  const MiB = 2 ** 20;
+  const file = 13_124_419_872;
+  const emb = 0.05769593937387935;
+  // ROCm b13468, --tensor-split 40,60 -ngl 53: llama-fit-params put blocks
+  // 0–21 (4201 MiB) on the RX 9060 XT and blocks 22–51 plus the output layer
+  // (7580 MiB) on the RX 9070 XT. The dynamic quant makes later blocks larger.
+  const early = 4201 * MiB / 22 / file;
+  const late = (7580 * MiB - emb * file) / 30 / file;
+  const caps = denseCaps({
+    architecture: "muse-glimmer", fileSizeBytes: file, blockCount: 52, embeddingLength: 6656, ffnLength: 19968,
+    embeddingShares: { input: emb, output: emb }, vocabSize: 201856,
+    layerWeightShares: Array.from({ length: 52 }, (_, i) => (i < 22 ? early : late)),
+    attentionHeadCount: 32, attentionHeadCountKv: 2, slidingWindow: 2048,
+    slidingWindowPattern: [true, true, true, false], maxContextLength: 1048576,
+  });
+  const draftCaps = denseCaps({
+    architecture: "dflash", fileSizeBytes: 1_883_987_232, blockCount: 5, embeddingLength: 6656, ffnLength: 19968,
+    attentionHeadCount: 32, attentionHeadCountKv: 8, keyLength: 128, valueLength: 128, slidingWindow: 2048,
+    slidingWindowPattern: [true, true, true, true, true], dflashTargetLayers: [2, 14, 26, 38, 50],
+  });
+  const gpus = [
+    { ...gpu(15.92, "AMD Radeon RX 9060 XT"), llamaDeviceId: "ROCm0" },
+    { ...gpu(15.92, "AMD Radeon RX 9070 XT", 1), llamaDeviceId: "ROCm1" },
+  ];
+  const settings = loadSettings({
+    contextLength: 131072, gpuOffload: 52, evalBatchSize: 4096, physicalBatchSize: 2048,
+    cacheTypeK: "q8_0", cacheTypeV: "q8_0", tensorSplit: "40,60", splitMode: "layer", mainGpu: 1,
+    speculativeMode: "dflash", draftModelPath: "/m/dflash.gguf", draftGpuOffload: 99, draftDevice: "ROCm1",
+  });
+  const used = (s = settings) => {
+    const { view } = computeMemoryView(caps, s, gpus, { draftCaps });
+    return Object.fromEntries(view!.devices.map(d => [d.label, d.usedBytes / MiB]));
+  };
+
+  it("matches the server's measured VRAM on each card", () => {
+    // /proc/<pid>/fdinfo for the running llama-server: 14192 MiB and 6085 MiB.
+    // The old estimate said 12503 and 5999: it left out the draft's compute
+    // buffer, spread the output layer across both cards and billed the main
+    // card the generic compute formula.
+    const now = used();
+    assert.ok(Math.abs(now["RX 9070 XT"] - 14192) < 14192 * 0.03, String(now["RX 9070 XT"]));
+    assert.ok(Math.abs(now["RX 9060 XT"] - 6085) < 6085 * 0.03, String(now["RX 9060 XT"]));
+  });
+
+  it("puts the output layer and logits on the last card of the split", () => {
+    const { view } = computeMemoryView(caps, settings, gpus, { draftCaps });
+    const seg = (label: string, key: string) =>
+      view!.devices.find(d => d.label === label)!.segments.find(s => s.key === key)!.bytes / MiB;
+    assert.ok(Math.abs(seg("RX 9060 XT", "weights") - 4201) < 30);
+    assert.ok(Math.abs(seg("RX 9070 XT", "weights") - 7580) < 30);
+    // Logits over ~202k tokens at -ub 2048 are ~1.5 GiB of the 9070 XT's buffer.
+    assert.ok(seg("RX 9070 XT", "overhead") > seg("RX 9060 XT", "overhead"));
+    const flipped = used({ ...settings, tensorSplit: "60,40", mainGpu: 0, draftDevice: "ROCm0" });
+    assert.ok(flipped["RX 9070 XT"] > 7000, "the second card still holds output and logits");
+  });
+
+  it("scales the compute buffers with the batch", () => {
+    const small = used({ ...settings, physicalBatchSize: 512 });
+    assert.ok(used()["RX 9070 XT"] - small["RX 9070 XT"] > 2.5 * 1024, "target and draft logits both shrink");
+  });
+});
+
 describe("buildMemoryView", () => {
   it("includes the desktop in the displayed overflow when the model alone fits", () => {
     const card = { ...gpu(16), llamaDeviceId: "CUDA0", drivesDisplay: true, usedBytes: 1.3 * GiB, idleUsedBytes: 1.3 * GiB };

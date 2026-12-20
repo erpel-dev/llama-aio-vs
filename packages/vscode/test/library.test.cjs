@@ -125,3 +125,27 @@ it('keeps unknown files out of the likely-fit count and filter', () => {
   assert.equal(t.element('libraryFilters').hidden, false);
   assert.equal(t.element('librarySort').hidden, false);
 });
+
+it('offers a sized DFlash download alongside its model or separately', () => {
+  const { JSDOM } = require('jsdom');
+  const modelId = 'org/repo';
+  const file = 'Test-27B-Q4_K.gguf';
+  const draft = { path: 'DFlash/dflash-Test-27B-Q4_K.gguf', size: 1024 ** 3 };
+  for (const action of ['Download', 'Model + draft', 'Draft only']) {
+    const t = setup();
+    t.resetLibraryNavigation('files');
+    t.lib.hfFiles = { modelId };
+    t.applyLibraryHfMessage({ type: 'libraryHfFiles', requestId: t.lib.hfRequest, modelId, files: [
+      { path: file, label: file, drafts: [draft] }, { path: 'other.gguf', label: 'other.gguf' },
+    ] });
+    const doc = new JSDOM(t.element('libraryList').innerHTML).window.document;
+    assert.equal(doc.querySelectorAll('.lib-dflash').length, 1);
+    assert.match(doc.querySelector('.lib-dflash summary').textContent, /1.0 GiB/);
+    const button = [...doc.querySelectorAll('button')].find(b => b.textContent === action);
+    t.onLibraryClick({ target: button });
+    assert.deepEqual(JSON.parse(JSON.stringify(t.messages.at(-1))), {
+      type: 'downloadLibraryHf', modelId, filePath: action === 'Draft only' ? draft.path : file,
+      ...(action === 'Model + draft' ? { includeDraft: draft } : {}),
+    });
+  }
+});
