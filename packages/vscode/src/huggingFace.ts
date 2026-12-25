@@ -11,15 +11,15 @@ import {
   shortGpuName,
   type LlamaLoadSettings,
   type GpuMemoryInfo,
+  dflashFit,
   dflashModelName,
   dflashTarget,
   dflashTargets,
+  findLocalDflashDrafts,
   matchesDflashName,
   validateDflashDraft,
-  readModelCapabilities,
   getModelsDir,
   hfSourceForModel,
-  isFirstGgufPart,
   invalidateModelLibraryCache,
   downloadManager,
   downloadPickerFiles,
@@ -47,6 +47,8 @@ export interface DflashChoice {
   size: number;
   /** Absent for an already validated local draft. */
   repo?: string;
+  /** The base checkpoint a draft was made for, when it is not exactly this model. */
+  madeFor?: string;
 }
 
 /** Compare each replacement draft against the same full-context load as the Memory card. */
@@ -70,10 +72,11 @@ export function estimateDraftChoices(
       detail: unknown ? "GPU capacity or placement unavailable." : view.headline };
   };
   const rows = choices.map(choice => evaluate(choice, settings));
-  // Prefer a fitting local draft, then the lowest VRAM cost. Tight loads
+  // Prefer a draft made for exactly this model, then a fitting local draft, then the lowest VRAM cost. Tight loads
   // remain selectable but do not meet the Memory card's headroom target.
   const fits = choices.map((_, i) => i).filter(i => rows[i].level === "good");
-  fits.sort((a, b) => Number(!!choices[a].repo) - Number(!!choices[b].repo) ||
+  fits.sort((a, b) => Number(!!choices[a].madeFor) - Number(!!choices[b].madeFor) ||
+    Number(!!choices[a].repo) - Number(!!choices[b].repo) ||
     (rows[a].bytes ?? Infinity) - (rows[b].bytes ?? Infinity) || choices[a].size - choices[b].size);
   if (!cpuOnly && gpus.length === 2 && settings.splitMode === "none" && !settings.draftDevice) {
     const main = settings.mainGpu;
@@ -115,22 +118,11 @@ export async function discoverDflashDrafts(
   const target = dflashTarget(model);
   const targets = dflashTargets(model);
   const source = hfSourceForModel(getModelsDir(store.getConfig()), model.path)?.modelId;
-  const local = new Set(hf.listLocalModels());
-  const dir = path.dirname(model.path);
-  for (const folder of [dir, path.join(dir, "dflash")]) {
-    try {
-      for (const name of fs.readdirSync(folder)) local.add(path.join(folder, name));
-    } catch { /* Optional sibling folder. */ }
-  }
-  const choices: DflashChoice[] = [];
-  for (const file of local) {
-    if (!matchesDflashName(targets, file) || !isFirstGgufPart(file)) continue;
-    try {
-      const draft = readModelCapabilities(file);
-      validateDflashDraft(model, draft);
-      choices.push({ caps: draft, path: file, size: draft.fileSizeBytes || 0 });
-    } catch { /* Wrong or incomplete GGUF. Manual browsing remains available. */ }
-  }
+  const madeFor = (draft: ModelCapabilities) => dflashFit(model, draft) === "base"
+    ? dflashModelName(draft.baseModelName || (matchesDflashName(targets, draft.path) ? draft.path : draft.name) || "") || "a related model"
+    : undefined;
+  const choices: DflashChoice[] = findLocalDflashDrafts(model, hf.listLocalModels()).map(({ caps }) =>
+    ({ caps, path: caps.path, size: caps.fileSizeBytes || 0, madeFor: madeFor(caps) }));
 
   const repos = new Set<string>();
   const validRepo = (id: string) => /^[\w.-]+\/[\w.-]+$/.test(id) && !id.includes("..");
@@ -172,7 +164,8 @@ export async function discoverDflashDrafts(
       if (caps) {
         try { validateDflashDraft(model, caps); } catch { return; }
       }
-      return { repo, path: file.path, size: file.size, caps };
+      return { repo, path: file.path, size: file.size, caps,
+        madeFor: madeFor(caps ?? { path: file.path } as ModelCapabilities) };
     }));
     for (const choice of batch) if (choice) choices.push(choice);
   }

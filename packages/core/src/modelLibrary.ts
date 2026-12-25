@@ -556,7 +556,9 @@ export function resolveMtpDraftPath(
   pathChanged: boolean,
   speculativeMode?: string,
   /** `dflashTargets(caps)`, so a draft validated against the metadata name is kept. */
-  dflashTargetName?: string | readonly string[]
+  dflashTargetName?: string | readonly string[],
+  /** What the draft's header says about this model; undefined when it names no target. */
+  headerFits?: (draft: string) => boolean | undefined
 ): string {
   const existing = (current || "").trim();
   const sibling = findSiblingMtpDraft(modelPath);
@@ -577,7 +579,8 @@ export function resolveMtpDraftPath(
   if (speculativeUsesDflash(speculativeMode) && usableDraftPath(modelPath, existing) && !isMtpSidecarFile({ path: existing })) {
     const target = dflashTargetName ?? dflashModelName(modelPath);
     const identified = (typeof target === "string" ? [target] : target).some(t => /\d/.test(t));
-    if (identified && isDflashFileName(existing) && !matchesDflashName(target, existing)) return "";
+    const fits = identified ? headerFits?.(existing) ?? (!isDflashFileName(existing) || matchesDflashName(target, existing)) : true;
+    if (!fits) return "";
     return existing;
   }
   return "";
@@ -589,6 +592,69 @@ const SKIP_DIR_NAMES = new Set([
   "__pycache__",
   "blobs", // HF content-addressed store; named .gguf live under snapshots/
 ]);
+
+/** Folders that hold whole disks, users or temporary files: never searched from a model inside them. */
+function isSharedRoot(dir: string): boolean {
+  return dir === path.dirname(dir) || [os.homedir(), path.dirname(os.homedir()), os.tmpdir(),
+    "/mnt", "/media", "/run/media", "/Volumes"].includes(dir) || path.dirname(dir) === "/media" || path.dirname(dir) === "/run/media";
+}
+
+const NEARBY_DIR_LIMIT = 300;
+
+/** GGUF files around a model, nearest first: its folder, then the folders beside it, up to two levels up. */
+function nearbyGgufs(modelPath: string): string[] {
+  const here = path.dirname(modelPath);
+  const starts = [here];
+  while (starts.length < 3 && !isSharedRoot(starts.at(-1)!) && !isSharedRoot(path.dirname(starts.at(-1)!))) {
+    starts.push(path.dirname(starts.at(-1)!));
+  }
+  const seen = new Set<string>();
+  const files: string[] = [];
+  starts.forEach((start, level) => {
+    // From the model's own folder, look one level down. From further up, reach the same depth as the model.
+    let layer = [start];
+    for (let depth = 0; depth <= Math.max(1, level) && layer.length; depth++) {
+      const next: string[] = [];
+      for (const dir of layer) {
+        let entries: fs.Dirent[];
+        if (!seen.has(dir) && seen.size >= NEARBY_DIR_LIMIT) return;
+        try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { continue; }
+        const known = seen.has(dir);
+        seen.add(dir);
+        for (const entry of entries) {
+          const full = path.join(dir, entry.name);
+          if (entry.isDirectory()) {
+            if (!entry.name.startsWith(".") && !SKIP_DIR_NAMES.has(entry.name)) next.push(full);
+          } else if (!known && /\.gguf$/i.test(entry.name)) files.push(full);
+        }
+      }
+      layer = next;
+    }
+  });
+  return files;
+}
+
+/** Cheap check before reading a header: the file or its folder says it is a draft. */
+function mayBeDflashDraft(file: string): boolean {
+  const base = listingBaseName(file);
+  if (isMmprojFileName(base) || isImatrixFileName(base) || isConfidentMtpSidecarPath(file)) return false;
+  const shard = SHARD_NAME_RE.exec(base);
+  if (shard && Number(shard[2]) !== 1) return false;
+  return isDflashFileName(file) || /(?:^|[-_. ])(?:draft|drafter|assistant)(?=$|[-_. ])/i.test(base) ||
+    file.split(/[\\/]/).slice(-4, -1).some((dir) => /(?:^|[-_. ])(?:dflash(?:[-_]?2)?|drafts?)(?=$|[-_. ])/i.test(dir));
+}
+
+/** Files that may be DFlash drafts: around the model first, then in the library. Links to one file count once. */
+export function listDflashDraftFiles(modelPath: string, library: readonly string[]): string[] {
+  const seen = new Set([canonicalModelPath(modelPath)]);
+  return [...nearbyGgufs(modelPath), ...library].filter((file) => {
+    if (!mayBeDflashDraft(file)) return false;
+    const key = canonicalModelPath(file);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
 
 function expand(p: string): string {
   let out = p.trim();

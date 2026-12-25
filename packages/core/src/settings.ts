@@ -12,13 +12,13 @@ import {
 import { isLoopbackHost, isWildcardHost, urlHostname } from "./serverHttp";
 import { Event } from "./events";
 import { checkLoraAdapter } from "./loraAdapter";
-import { dflashTargets, validateDflashDraft } from "./dflash";
-import { clampLoadSettingsToModel, isLoraAdapterGguf, isPleOnlyGguf, isQwen4expArchitecture, readEffectiveModelCapabilities, readModelCapabilities, totalModelBytes } from "./ggufMetadata";
+import { dflashFit, dflashTargets, validateDflashDraft } from "./dflash";
+import { clampLoadSettingsToModel, isDflashDraftArchitecture, isLoraAdapterGguf, isPleOnlyGguf, isQwen4expArchitecture, readEffectiveModelCapabilities, readModelCapabilities, totalModelBytes } from "./ggufMetadata";
 import { detectGpusAsync, preferredMainGpu, type GpuMemoryInfo } from "./gpuInfo";
 import { normalizeTensorSplit, parseTensorSplit, remapLegacyGpuOrder } from "./gpuSplit";
 import { GLIMMER_PROFILE_ONLY, glimmerDraft, glimmerProfile, isGlimmerInt4, supportsGlimmerVision } from "./glimmerProfile";
 import { LlamaInstaller } from "./llamaInstaller";
-import { resolveMmprojPath, resolveMtpDraftPath, findSiblingMtpDraft, isMtpSidecarFile } from "./modelLibrary";
+import { listLocalModelEntries, resolveMmprojPath, resolveMtpDraftPath, findSiblingMtpDraft, isMtpSidecarFile } from "./modelLibrary";
 import { recommendLoadSettings } from "./recommendSettings";
 import {
   findLlamaServerOnPath,
@@ -253,7 +253,16 @@ export class SettingsStore {
         loadSettings.draftModelPath,
         attachCompanions,
         loadSettings.speculativeMode,
-        dflashTargets(caps)
+        dflashTargets(caps),
+        (file) => {
+          try {
+            const draft = readModelCapabilities(file);
+            if (!isDflashDraftArchitecture(draft.architecture)) return undefined;
+            return dflashFit(caps, draft) ? true : draft.baseModelName ? false : undefined;
+          } catch {
+            return undefined;
+          }
+        }
       ),
     };
     if (pathChanged && isGlimmerInt4(prev.modelCapabilities) && !loadSettings.draftModelPath &&
@@ -277,7 +286,8 @@ export class SettingsStore {
           (configured === "auto" || configured === "rocm") && installer.hasBackendInstalled("rocm")) {
         const binary = getLlamaServerBinary(installer.getActiveInstallDir("rocm"));
         if (supportsGlimmerVision(binary)) {
-          const draft = glimmerDraft(caps, loadSettings.draftModelPath);
+          const draft = glimmerDraft(caps, loadSettings.draftModelPath,
+            () => listLocalModelEntries(this.getConfig()).map(e => e.path));
           if (draft) profile = glimmerProfile(caps, draft, loadSettings, await detectGpusAsync(false, binary));
         } else if (configured === "rocm" && attachCompanions && /^mmproj-Muse-Glimmer-1\.5-/i.test(path.basename(loadSettings.mmprojPath))) {
           // A stock pre-vision ROCm build cannot even start with this projector.

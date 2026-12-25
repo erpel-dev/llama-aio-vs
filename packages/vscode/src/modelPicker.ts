@@ -3,12 +3,15 @@ import * as os from "os";
 import * as path from "path";
 import * as vscode from "vscode";
 import {
+  canonicalModelPath,
+  dflashFit,
   findSiblingMmproj,
   formatBytes,
   formatModelSize,
   isDflashDraftArchitecture,
   isMtpDraftArchitecture,
   isMtpSidecarFile,
+  listDflashDraftFiles,
   listLocalModelEntries,
   listMmprojEntries,
   listMtpDraftEntries,
@@ -102,7 +105,10 @@ export async function pickDraftModelFromLibrary(
     arch: string;
     dflash: boolean;
     mtp: boolean;
+    /** Made for the selected model, or for the model it is based on. */
+    matches: boolean;
   };
+  const model = store.getState().modelCapabilities;
 
   const qp = vscode.window.createQuickPick<DraftPickItem>();
   qp.title = "Select DFlash or MTP draft model";
@@ -131,6 +137,16 @@ export async function pickDraftModelFromLibrary(
   }
 
   const listed = [...listLocalModelEntries(config), ...listMtpDraftEntries(config)];
+  if (model) {
+    // Drafts beside an opened model can sit outside the scanned folders.
+    const known = new Set(listed.map((e) => canonicalModelPath(e.path)));
+    for (const file of listDflashDraftFiles(model.path, [])) {
+      if (known.has(canonicalModelPath(file))) continue;
+      try {
+        listed.push({ path: file, source: "Near the model", sizeBytes: fs.statSync(file).size });
+      } catch { /* Removed since the scan. */ }
+    }
+  }
   const seen = new Set<string>();
   const unique = listed.filter((e) => {
     if (seen.has(e.path)) {
@@ -168,7 +184,7 @@ export async function pickDraftModelFromLibrary(
   const rich = (s: Scored): DraftPickItem => ({
     label: (s.dflash || s.mtp ? "$(rocket) " : "") + path.basename(s.path),
     description: s.dflash
-      ? `DFlash draft · ${s.source}`
+      ? `DFlash draft${s.matches ? " · matches this model" : ""} · ${s.source}`
       : s.mtp
         ? `MTP drafter · ${s.source}`
         : s.source + (s.arch ? ` · ${s.arch}` : ""),
@@ -185,6 +201,7 @@ export async function pickDraftModelFromLibrary(
         const as = scored.get(a.path || "");
         const bs = scored.get(b.path || "");
         return (
+          Number(!!bs?.matches) - Number(!!as?.matches) ||
           Number(!!(bs?.dflash || bs?.mtp)) - Number(!!(as?.dflash || as?.mtp)) ||
           Number(!!bs?.mtp) - Number(!!as?.mtp)
         );
@@ -207,8 +224,11 @@ export async function pickDraftModelFromLibrary(
           break;
         }
         let arch = "";
+        let matches = false;
         try {
-          arch = readModelCapabilities(e.path).architecture || "";
+          const caps = readModelCapabilities(e.path);
+          arch = caps.architecture || "";
+          matches = !!model && isDflashDraftArchitecture(arch) && !!dflashFit(model, caps);
         } catch {
           arch = "";
         }
@@ -219,6 +239,7 @@ export async function pickDraftModelFromLibrary(
           arch,
           dflash: isDflashDraftArchitecture(arch),
           mtp: isMtpDraftArchitecture(arch) || isMtpSidecarFile({ path: e.path, size: e.sizeBytes }),
+          matches,
         });
         paint(false);
         await yieldToUi();

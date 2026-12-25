@@ -1953,6 +1953,7 @@ export class SettingsViewProvider implements vscode.WebviewViewProvider {
       const choice = search?.choices[msg.index];
       if (!choice || search?.model !== model || search.requestId !== requestId || !Number.isInteger(msg.index)) {
         return done("Find drafts again to refresh the list.");
+            folder: c.repo ? undefined : path.dirname(c.path), madeFor: c.madeFor,
       }
       const before = this.store.getState();
       if (before.selectedModelPath !== model) return done("The selected model changed.");

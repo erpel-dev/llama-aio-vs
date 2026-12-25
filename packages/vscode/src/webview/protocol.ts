@@ -149,7 +149,7 @@ export type ToWebviewMessage =
     }
   | { type: "updateCheck"; payload: ViewModel }
   | { type: "draftModelSelected"; path: string }
-  | { type: "dflashChoices"; requestId: number; model: string; choices: { name: string; source: string; size: number; local: boolean }[]; note: string }
+  | { type: "dflashChoices"; requestId: number; model: string; choices: { name: string; source: string; size: number; local: boolean; folder?: string; madeFor?: string }[]; note: string }
   | { type: "dflashDone"; requestId: number; note: string }
   | { type: "mmprojSelected"; path: string }
   | { type: "openConnect" }

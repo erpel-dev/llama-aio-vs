@@ -6,6 +6,7 @@ import { describe, it } from "node:test";
 import { ConfigFile } from "../src/config";
 import { SettingsStore } from "../src/settings";
 import { LlamaInstaller } from "../src/llamaInstaller";
+import { listDflashDraftFiles } from "../src/modelLibrary";
 import { glimmerDraft, glimmerProfile, supportsGlimmerVision } from "../src/glimmerProfile";
 import { denseCaps, GiB, loadSettings, miniGguf } from "./helpers";
 import { DEFAULT_LOAD_SETTINGS } from "../src/types";
@@ -78,6 +79,37 @@ describe("Glimmer 1.5 30B INT4 profile", () => {
       assert.equal(glimmerDraft(target, "")?.path, last === 50 ? file : undefined);
     }
     assert.equal(glimmerDraft(target, "other.gguf"), undefined);
+  });
+
+  it("finds the benchmarked draft in another folder", t => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "glimmer-folders-"));
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    const write = (file: string, lastLayer = 50) => {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, miniGguf({
+        "general.architecture": { type: "string", value: "dflash" },
+        "general.file_type": { type: "u32", value: 15 },
+        "general.base_model.0.name": { type: "string", value: "Muse Glimmer 1.5 30B" },
+        "dflash.block_count": { type: "u32", value: 5 },
+        "dflash.embedding_length": { type: "u32", value: 6656 },
+        "dflash.target_layers": { type: "u32[]", value: [2, 14, 26, 38, lastLayer] },
+      }));
+      return file;
+    };
+    const disk = path.join(root, "disk");
+    const target = { ...model, path: path.join(disk, "models", "glimmer", path.basename(model.path)) };
+    fs.mkdirSync(path.dirname(target.path), { recursive: true });
+    fs.writeFileSync(target.path, "GGUF");
+    write(path.join(disk, "models", "other", "dflash-Muse-Glimmer-1.5-30B-Q8_0.gguf"), 49);
+    assert.equal(glimmerDraft(target, ""), undefined, "a different draft is not the benchmarked one");
+    const library = write(path.join(root, "library", "dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf"));
+    assert.equal(glimmerDraft(target, "", () => [library])?.path, library);
+    const beside = write(path.join(disk, "drafts", "glimmer-draft.gguf"));
+    assert.equal(glimmerDraft(target, "", () => [library])?.path, beside, "nearest first, whatever its name");
+    assert.equal(glimmerDraft(target, library)?.path, library, "the selected draft wins");
+    const link = path.join(disk, "models", "glimmer", "dflash-link.gguf");
+    fs.symlinkSync(beside, link);
+    assert.deepEqual(listDflashDraftFiles(target.path, [library, beside]).filter(f => f === beside || f === link), [link]);
   });
 });
 

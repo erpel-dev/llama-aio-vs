@@ -3980,7 +3980,9 @@ function renderDraftFits(fits: DraftFits) {
 function selectedDflash() {
   const choice = draftChoices[Number($('dflashChoices').value)];
   if (!choice) return;
-  $('dflashSource').textContent = choice.source + ' · ' + choice.name + ' · ' + fmtBytes(choice.size) + ' on disk';
+  $('dflashSource').textContent = choice.source + ' · ' + choice.name + ' · ' + fmtBytes(choice.size) + ' on disk' +
+    (choice.madeFor ? ' · Made for ' + choice.madeFor + ', so it may predict this variant less well.' : '');
+  $('dflashSource').title = choice.folder || '';
   const fit = draftFits?.rows[Number($('dflashChoices').value)];
   $('moveDraftBtn').classList.toggle('hidden', !fit?.alternative);
   if (fit?.alternative) $('moveDraftBtn').textContent = 'Run draft on ' + fit.alternative.label;

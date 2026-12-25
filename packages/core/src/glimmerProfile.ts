@@ -1,5 +1,6 @@
 import * as fs from "fs";
 import * as path from "path";
+import { findLocalDflashDrafts } from "./attachmentCandidates";
 import { dflashTarget, validateDflashDraft } from "./dflash";
 import { ModelCapabilities, readModelCapabilities } from "./ggufMetadata";
 import { GpuMemoryInfo, gpuModelTokens } from "./gpuInfo";
@@ -25,17 +26,25 @@ export function supportsGlimmerVision(binary: string): boolean {
   }
 }
 
-export function glimmerDraft(model: ModelCapabilities, selected: string): ModelCapabilities | undefined {
-  const file = path.join(path.dirname(model.path), "dflash-" + path.basename(model.path));
-  if (selected && selected !== file) return;
+/**
+ * The benchmarked draft: the selected one, else the companion beside the model,
+ * else a copy in another folder. `library` runs only when the companion is missing.
+ */
+export function glimmerDraft(
+  model: ModelCapabilities, selected: string, library: () => string[] = () => []
+): ModelCapabilities | undefined {
+  const benchmarked = (draft: ModelCapabilities) =>
+    draft.fileType === 15 && draft.blockCount === 5 && draft.embeddingLength === model.embeddingLength &&
+    draft.dflashTargetLayers?.join(",") === "2,14,26,38,50";
   try {
-    const draft = readModelCapabilities(file);
+    const draft = readModelCapabilities(selected || path.join(path.dirname(model.path), "dflash-" + path.basename(model.path)));
     validateDflashDraft(model, draft);
-    if (draft.fileType === 15 && draft.blockCount === 5 && draft.embeddingLength === model.embeddingLength &&
-        draft.dflashTargetLayers?.join(",") === "2,14,26,38,50") return draft;
+    if (benchmarked(draft)) return draft;
   } catch {
     // An absent, partial or incompatible companion must not prevent model selection.
   }
+  return selected ? undefined
+    : findLocalDflashDrafts(model, library()).find(d => d.fit === "exact" && benchmarked(d.caps))?.caps;
 }
 
 /**

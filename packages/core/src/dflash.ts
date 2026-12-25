@@ -43,9 +43,49 @@ export function dflashTargets(model: Pick<ModelCapabilities, "name" | "path">): 
   return out;
 }
 
+/** "exact": made for this checkpoint. "base": made for the checkpoint this fine-tune or quantization comes from. */
+export type DflashFit = "exact" | "base";
+
+/** A name that ends in its parameter count is a base checkpoint: Muse-Glimmer-1.5-30B, Qwen3-30B-A3B. */
+const BASE_NAME = /-\d+(?:\.\d+)?[bm](?:-a\d+(?:\.\d+)?b)?$/;
+
+function nameFit(targets: readonly string[], name: string): DflashFit | undefined {
+  const wanted = name.toLowerCase();
+  if (!wanted) return undefined;
+  const names = targets.filter(Boolean).map(t => t.toLowerCase());
+  if (names.includes(wanted)) return "exact";
+  // …-30B also fits …-30B-GSQ-RCO and …-30B-Uncensored, but 30B is not 30B-A3B.
+  return BASE_NAME.test(wanted) && names.some(t => t.startsWith(wanted + "-") && !/^a\d/.test(t.slice(wanted.length + 1)))
+    ? "base" : undefined;
+}
+
 export function matchesDflashName(target: string | readonly string[], file: string): boolean {
-  const targets = (typeof target === "string" ? [target] : target).filter(Boolean).map(t => t.toLowerCase());
-  return targets.length > 0 && isDflashFileName(file) && targets.includes(dflashModelName(file).toLowerCase());
+  return isDflashFileName(file) && !!nameFit(typeof target === "string" ? [target] : target, dflashModelName(file));
+}
+
+/**
+ * How a draft's own identity fits the model. The header's base model decides
+ * when it is there, so a renamed draft still matches. Otherwise the file name,
+ * the title or a "<model>-DFlash" folder may name the target.
+ */
+export function dflashFit(
+  model: Pick<ModelCapabilities, "name" | "path" | "baseModelName">,
+  draft: Pick<ModelCapabilities, "name" | "path" | "baseModelName">
+): DflashFit | undefined {
+  const targets = dflashTargets(model);
+  const parent = model.baseModelName ? dflashModelName(model.baseModelName) : "";
+  const fit = (name: string) => nameFit(targets, name) ?? (nameFit([parent], name) ? "base" : undefined);
+  const file = isDflashFileName(draft.path) ? dflashModelName(draft.path) : "";
+  if (draft.baseModelName) {
+    const base = fit(dflashModelName(draft.baseModelName));
+    return base && nameFit(targets, file) === "exact" ? "exact" : base;
+  }
+  const title = dflashModelName(draft.name || "").replace(/-(?:draft(?:er)?|assistant)$/i, "");
+  // Downloads land in "<owner>__<repo>" or the Hub cache's "models--<owner>--<repo>/snapshots/<commit>".
+  const folder = draft.path.split(/[\\/]/).slice(0, -1).reverse()
+    .find((part, i) => i < 3 && MARKER.test(part) && !/^dflash(?:[-_]?2)?$/i.test(part)) || "";
+  const fits = [file, title, dflashModelName(folder.replace(/^.*(?:__|--)/, ""))].map(fit);
+  return fits.includes("exact") ? "exact" : fits.find(Boolean);
 }
 
 /** Filename matches are candidates only. Check the actual downloaded GGUF before use. */
@@ -54,9 +94,10 @@ export function validateDflashDraft(model: ModelCapabilities, draft: ModelCapabi
     throw new Error("The selected GGUF is not a DFlash draft.");
   }
   if (draft.shardsFound !== draft.shardCount) throw new Error("The DFlash draft is missing shards.");
-  const targets = dflashTargets(model);
-  const base = draft.baseModelName ? dflashModelName(draft.baseModelName).toLowerCase() : "";
-  if (!matchesDflashName(targets, draft.path) || (base && !targets.some(t => t.toLowerCase() === base))) {
+  const fit = dflashFit(model, draft);
+  if (!fit) throw new Error("The DFlash draft names a different target model.");
+  // A shared base name is weaker evidence than the exact name, so the sizes must be known and agree.
+  if (fit === "base" && !(model.embeddingLength && draft.embeddingLength)) {
     throw new Error("The DFlash draft names a different target model.");
   }
   if (model.embeddingLength && draft.embeddingLength && model.embeddingLength !== draft.embeddingLength) {
