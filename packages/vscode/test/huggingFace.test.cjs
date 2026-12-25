@@ -52,13 +52,14 @@ const { SettingsViewProvider } = require(path.join(out, "settingsView.js"));
 const sha = (s) => createHash("sha256").update(s).digest("hex");
 
 /** Header-only GGUF v3 naming a llama model; all bytes are ASCII, so it travels as a string. */
-function miniGgufText(arch = "llama") {
+function miniGgufText(arch = "llama", numbers = {}) {
   const u32 = (n) => { const b = Buffer.alloc(4); b.writeUInt32LE(n); return b; };
   const u64 = (n) => { const b = Buffer.alloc(8); b.writeBigUInt64LE(BigInt(n)); return b; };
   const str = (v) => Buffer.concat([u64(Buffer.byteLength(v)), Buffer.from(v)]);
   return Buffer.concat([
-    u32(0x46554747), u32(3), u64(0), u64(1),
+    u32(0x46554747), u32(3), u64(0), u64(1 + Object.keys(numbers).length),
     str("general.architecture"), u32(8), str(arch),
+    ...Object.entries(numbers).flatMap(([key, n]) => [str(key), u32(4), u32(n)]),
     Buffer.alloc(64),
   ]).toString("latin1");
 }
@@ -420,6 +421,22 @@ describe("DFlash discovery and memory", () => {
     const local = await discoverDflashDrafts(hf, store, model);
     assert.deepEqual(local.choices.map(c => c.path), [file]);
     assert.equal(local.choices[0].repo, undefined);
+  });
+
+  it("finds a base model's draft in a folder beside a fine-tune, says so, and prefers an exact one", async t => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "dflash-folders-"));
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    const tuned = path.join(root, "disk", "tuned", target + "-Uncensored-IQ2_M.gguf");
+    const beside = path.join(root, "disk", "official", draft);
+    const exact = path.join(root, "library", "dflash-" + target + "-Uncensored-Q4_0.gguf");
+    for (const file of [tuned, beside, exact]) {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, miniGgufText("dflash", { "dflash.block_count": 5, "dflash.embedding_length": 6656 }), "latin1");
+    }
+    const hf = { ...hfFor(repo, []), listLocalModels: () => [exact], searchGgufModels: async () => [] };
+    const tunedModel = { ...model, name: undefined, path: tuned };
+    const { choices } = await discoverDflashDrafts(hf, store, tunedModel);
+    assert.deepEqual(choices.map(c => [c.path, c.madeFor]), [[exact, undefined], [beside, target]]);
   });
 
   it("rejects conflicting metadata even with a matching filename", () => {

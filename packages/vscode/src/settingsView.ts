@@ -12,8 +12,11 @@ import * as path from "path";
 import * as vscode from "vscode";
 import { isCopilotChatAvailable, promptUseInCopilotChat } from "./copilotChatPrompt";
 import { copyServerCommandLine, openServerLog, reportLaunchFailure } from "./serverDiagnostics";
-import type { ToHostMessage, ToWebviewMessage } from "./webview/protocol";
+import type { ProfileAction, ToHostMessage, ToWebviewMessage } from "./webview/protocol";
+import type { LaunchedProfile, ProfileNotice, ProfileSnapshot } from "@llama-aio/core";
 import {
+  applyProfileLora,
+  loraStrengthsApplied,
   connectionHint,
   detectGpusAsync,
   discoverLoopbackLlamaServersOnThisMachineAsync,
@@ -32,7 +35,7 @@ import {
 import { LlamaInstaller, UiBackend } from "@llama-aio/core";
 import { clampLoadSettingsToModel, computeMemoryView, diffLoadSettings, fittingContextLength, memoryEstimateInputs, mmprojFileSize, resolveDraftCapabilities, shortGpuName, type SettingChange } from "@llama-aio/core";
 import { effectiveServerCacheSettings, NO_SERVER_FEATURES, supportedPerformanceSettings, type LlamaServerFeatures } from "@llama-aio/core";
-import { normalizeLoadSettings, normalizeLoadSettingsForCpuBackend, pickCpuIgnoredFields } from "@llama-aio/core";
+import { normalizeLoadSettings, normalizeLoadSettingsForCpuBackend } from "@llama-aio/core";
 import { resolveLocalModelModes, resolveModelModes, resolveRemoteModelModes } from "@llama-aio/core";
 import {
   buildLibraryGroupsAsync,
@@ -51,6 +54,7 @@ import {
   splitGgufGroupKey,
   findSiblingMtpDraft,
   invalidateModelLibraryCache,
+  isAssistantMtpDraft,
   isMtpSidecarFile,
   readPickerCapabilities,
   removalPathsForQuant,
@@ -354,7 +358,10 @@ export class SettingsViewProvider implements vscode.WebviewViewProvider {
           case "saveRequest":
             await this.store.updateRequestSettings(msg.payload as Partial<RequestSettings>);
             // Don't pushState — the webview already shows the edited values, and a
-            // full state round-trip can overwrite in-progress typing.
+            // full state round-trip can overwrite in-progress typing. A profile
+            // with its own Chat Requests now counts as edited, though.
+            await this.postStatusNow();
+            await this.syncOtherPage(from);
             break;
           case "refreshLibrary":
             try {
@@ -401,6 +408,7 @@ export class SettingsViewProvider implements vscode.WebviewViewProvider {
               maxDraftTokens: d.maxDraftTokens,
               minDraftTokens: d.minDraftTokens,
               draftProbability: d.draftProbability,
+              dflashProbability: d.dflashProbability,
               draftSampling: d.draftSampling,
               draftBatchSize: d.draftBatchSize,
               ngramVariant: d.ngramVariant,
@@ -410,14 +418,22 @@ export class SettingsViewProvider implements vscode.WebviewViewProvider {
               draftModelPath: d.draftModelPath,
               draftGpuOffload: d.draftGpuOffload,
             });
+            // The one request setting shown there.
+            await this.store.updateRequestSettings({
+              overthinkingPenalty: DEFAULT_REQUEST_SETTINGS.overthinkingPenalty,
+              overthinkingPenaltyStrength: DEFAULT_REQUEST_SETTINGS.overthinkingPenaltyStrength,
+            });
             this.syncSpeculativeMode();
             await this.pushState();
             break;
           }
-          case "resetRequestDefaults":
-            await this.store.updateRequestSettings({ ...DEFAULT_REQUEST_SETTINGS });
+          case "resetRequestDefaults": {
+            // The overthinking penalty resets with Advanced settings.
+            const { overthinkingPenalty: _penalty, overthinkingPenaltyStrength: _strength, ...request } = DEFAULT_REQUEST_SETTINGS;
+            await this.store.updateRequestSettings(request);
             await this.pushState();
             break;
+          }
           case "estimate": {
             // Live estimate for unsaved form values; the webview only renders it.
             const draft = {
@@ -460,6 +476,20 @@ export class SettingsViewProvider implements vscode.WebviewViewProvider {
             if (msg.payload) await this.store.updateLoadSettings(msg.payload as Partial<LlamaLoadSettings>);
             try {
               await this.discardUnappliedAttachments();
+            } finally {
+              await this.pushState();
+            }
+            break;
+          case "pickProfile":
+          case "saveProfile":
+          case "updateProfile":
+          case "revertProfile":
+          case "renameProfile":
+          case "deleteProfile":
+          case "forgetMissing":
+          case "undoProfile":
+            try {
+              await this.profileAction(msg);
             } finally {
               await this.pushState();
             }
@@ -989,6 +1019,129 @@ export class SettingsViewProvider implements vscode.WebviewViewProvider {
     return changes;
   }
 
+  /** Undo offer under the profile buttons. It ends with the next edit or model change. */
+  private profileNote: { text: string; action: string; before: ProfileSnapshot; after: string } | undefined;
+
+  private profileNoteKey(): string {
+    const state = this.store.getState();
+    const view = this.store.getProfilesView();
+    return JSON.stringify([state.selectedModelPath, state.loadSettings, state.requestSettings, view?.items.map(i => [i.id, i.name]), view?.active]);
+  }
+
+  private async profileAction(msg: ProfileAction): Promise<void> {
+    if (this.store.isRemote() || !msg.model || this.store.getState().selectedModelPath !== msg.model) return;
+    if (msg.payload && Object.keys(msg.payload).length) await this.store.updateLoadSettings(msg.payload as Partial<LlamaLoadSettings>);
+    if (msg.request && Object.keys(msg.request).length) await this.store.updateRequestSettings(msg.request as Partial<RequestSettings>);
+    const name = this.store.getProfilesView()?.activeName || "";
+    const options = { cpuOnly: this.cpuOnlyBackend() };
+    let note: { text: string; action: string; before: ProfileSnapshot } | undefined;
+    await this.queueLoraChange(async () => {
+      switch (msg.type) {
+        case "pickProfile": {
+          const done = await this.store.selectProfile(msg.id, options);
+          if (done?.edited) note = { text: `Unsaved edits to ${name} set aside.`, action: "Bring back", before: done.before };
+          break;
+        }
+        case "saveProfile":
+          await this.store.saveProfile(msg.name, msg.includeRequest, options);
+          break;
+        case "updateProfile": {
+          const before = await this.store.updateProfile(options);
+          if (before) note = { text: `${name} updated.`, action: "Undo", before };
+          break;
+        }
+        case "revertProfile": {
+          const before = await this.store.revertProfile();
+          if (before) note = { text: "Edits reverted.", action: "Undo", before };
+          break;
+        }
+        case "renameProfile":
+          await this.store.renameProfile(msg.id, msg.name);
+          break;
+        case "deleteProfile": {
+          const before = await this.store.deleteProfile(msg.id, options);
+          if (before) note = { text: `${before.memory.profiles.find(p => p.id === msg.id)?.name} deleted.`, action: "Undo", before };
+          break;
+        }
+        case "forgetMissing":
+          await this.store.forgetMissing(msg.kind as ProfileNotice["kind"], options);
+          break;
+        case "undoProfile":
+          if (this.profileNote) await this.store.restoreProfiles(this.profileNote.before);
+          break;
+      }
+      const failed = await applyProfileLora(this.store, this.processManager);
+      if (failed) vscode.window.showErrorMessage(failed);
+    });
+    this.profileNote = note && { ...note, after: this.profileNoteKey() };
+    this.syncSpeculativeMode();
+  }
+
+  /** The profile the running server uses, under its current name. */
+  private runningProfile(changes = this.pendingChanges()): { model: string; profile: LaunchedProfile } | undefined {
+    const launched = this.store.isRemote() ? undefined : this.processManager.getLaunchedConfig();
+    if (!launched?.profile) return undefined;
+    // Same settings as the selection: then it runs the selected profile, whatever it was started as.
+    const same = !changes.length && loraStrengthsApplied(launched.loadSettings, this.store.getState().loadSettings);
+    const active = same ? this.store.getActiveProfile() : undefined;
+    const profile = active ?? { ...launched.profile, name: this.store.getProfileName(launched.modelPath, launched.profile) };
+    return { model: launched.modelPath, profile };
+  }
+
+  /** When the last reply that counted towards a profile's speed finished. */
+  private lastSpeedAt = Date.now();
+
+  /** Add a finished reply to the speed of the profile that produced it. */
+  noteReplySpeed(): void {
+    const reply = this.store.isRemote() ? undefined : this.perf.get().history?.[0];
+    if (!reply || reply.finishedAt <= this.lastSpeedAt) return;
+    this.lastSpeedAt = reply.finishedAt;
+    // A few tokens say little about speed.
+    if ((reply.outcome && reply.outcome !== "completed") || !reply.genTokPerSec || (reply.completionTokens ?? 0) < 32) return;
+    const running = this.runningProfile();
+    if (running) void this.store.recordProfileSpeed(running.model, running.profile, reply.genTokPerSec).then(() => this.postStatusNow()).catch(() => undefined);
+  }
+
+  /** Profile row of the Model card and the profile named in the Server card. */
+  private profileFields(changes = this.pendingChanges()) {
+    const view = this.store.getProfilesView(this.lastGpus.length);
+    if (this.profileNote && this.profileNote.after !== this.profileNoteKey()) this.profileNote = undefined;
+    const running = this.runningProfile(changes);
+    return {
+      profiles: view ? { ...view, model: this.store.getState().selectedModelPath,
+        note: this.profileNote ? { text: this.profileNote.text, action: this.profileNote.action } : null } : null,
+      runningProfile: running ? { id: running.profile.id, name: running.profile.name, edited: running.profile.edited } : null,
+    };
+  }
+
+  /** Command palette: pick a profile, load it, and reload the server when it needs that. */
+  async switchProfile(): Promise<void> {
+    const view = this.store.getProfilesView(this.lastGpus.length);
+    if (!view) {
+      vscode.window.showInformationMessage(this.store.isRemote()
+        ? "Llama AIO: profiles are for models on this computer." : "Llama AIO: select a model first.");
+      return;
+    }
+    const model = this.store.getState().selectedModelPath;
+    const running = this.runningProfile();
+    const runs = (id: string) => !!running && running.profile.id === id && sameModelFile(running.model, model);
+    const picked = await vscode.window.showQuickPick(view.items.map(item => ({
+      id: item.id,
+      label: item.name,
+      description: [
+        ...(item.id === view.active ? [view.changes.length ? "selected, edited" : "selected"] : []), ...(runs(item.id) ? ["running"] : []),
+      ].join(" · "),
+      detail: [item.detail, item.speed ? `${Math.round(item.speed)} tok/s` : "not measured"].filter(Boolean).join(" · "),
+    })), { title: `Profile for ${friendlyModelTitle(this.store.getState().modelCapabilities?.name, model)}`, placeHolder: "Loads the profile and reloads the server if it is running" });
+    if (!picked) return;
+    try {
+      if (picked.id !== view.active) await this.profileAction({ type: "pickProfile", id: picked.id, model });
+    } finally {
+      await this.pushState();
+    }
+    if (this.processManager.getLaunchedConfig() && this.pendingChanges().length) await this.modelActions.launch("reload");
+  }
+
   private discardUnappliedAttachments(): Promise<void> {
     return this.queueLoraChange(async () => {
       const launched = this.processManager.getLaunchedConfig();
@@ -997,9 +1150,15 @@ export class SettingsViewProvider implements vscode.WebviewViewProvider {
 
       const loraPending = diffLoadSettings(launched.loadSettings, state.loadSettings).some(change => change.key === "loraAdapters");
       const { mmprojPath, plePath, loraAdapters } = launched.loadSettings;
+      const ran = normalizeLoadSettings(launched.loadSettings);
       await this.store.updateLoadSettings({
         mmprojPath: mmprojPath || "", plePath: plePath || "", loraAdapters: loraAdapters || [],
+        // Where the projector runs, and the Drafting row.
+        mmprojOffloadToGpu: ran.mmprojOffloadToGpu, mmprojDevice: ran.mmprojDevice,
+        speculativeMode: ran.speculativeMode, maxDraftTokens: ran.maxDraftTokens, draftModelPath: ran.draftModelPath,
+        draftGpuOffload: ran.draftGpuOffload, draftDevice: ran.draftDevice,
       });
+      this.syncSpeculativeMode();
       if (loraPending) {
         try {
           await this.processManager.applyLoraScales();
@@ -1030,12 +1189,9 @@ export class SettingsViewProvider implements vscode.WebviewViewProvider {
       await this.store.applySelectedModel(launched.modelPath);
     }
     if (launched.loadSettings) {
-      // A CPU launch records zeroed GPU fields; keep the user's saved GPU
-      // preferences so a later backend switch still has them.
-      const restore = this.processManager.isCpuBackend()
-        ? { ...launched.loadSettings, ...pickCpuIgnoredFields(state.loadSettings) }
-        : launched.loadSettings;
-      await this.store.updateLoadSettings({ ...restore, plePath: restore.plePath || "", loraAdapters: restore.loraAdapters || [] });
+      const restore = launched.loadSettings;
+      await this.store.restoreLaunched({ ...restore, plePath: restore.plePath || "", loraAdapters: restore.loraAdapters || [] },
+        launched.profile, { cpuOnly: this.cpuOnlyBackend(), cpuBackend: this.processManager.isCpuBackend() });
     }
     const mode = this.processManager.effectiveLaunchMode();
     if (launched.launchMode && launched.launchMode !== mode) {
@@ -1350,6 +1506,9 @@ export class SettingsViewProvider implements vscode.WebviewViewProvider {
     return this.pushTrailing;
   }
 
+  /** Models whose recommendation was looked up for settings from before profiles. */
+  private readonly autoTried = new Set<string>();
+
   private async pushStateNow(only?: vscode.Webview): Promise<void> {
     syncPerfTarget(this.perf, this.store, this.processManager);
     if (!this.hasViews()) {
@@ -1413,8 +1572,13 @@ export class SettingsViewProvider implements vscode.WebviewViewProvider {
     const { gpus, view: memoryView } = remoteMode
       ? { gpus: [] as GpuMemoryInfo[], view: undefined }
       : await this.memoryForSaved(cpuOnly);
+    if (!remoteMode && state.selectedModelPath && !this.autoTried.has(state.selectedModelPath)) {
+      this.autoTried.add(state.selectedModelPath);
+      await this.store.ensureAutoProfile({ cpuOnly }).catch(() => undefined);
+    }
     const draftCaps = resolveDraftCapabilities(state.loadSettings);
     const launched = this.processManager.getLaunchedConfig();
+    const changes = this.pendingChanges();
     const updateCheck = this.installer.peekUpdateCheck();
 
     this.post({
@@ -1443,10 +1607,12 @@ export class SettingsViewProvider implements vscode.WebviewViewProvider {
         localSourceDirs,
         modelName: friendlyModelTitle(caps?.name, state.selectedModelPath),
         modelNameRaw: displayModelTitle(caps?.name, state.selectedModelPath),
-        changes: this.pendingChanges(),
+        changes,
+        ...this.profileFields(changes),
         startedAt: launched?.startedAt,
         launchedSettings: launched?.loadSettings ?? null,
         defaults: DEFAULT_LOAD_SETTINGS,
+        requestDefaults: DEFAULT_REQUEST_SETTINGS,
         serverFeatures: remoteMode ? NO_SERVER_FEATURES : this.serverFeatures,
         chatTemplateProblem: chatTemplateFileProblem(state.loadSettings) || "",
         lora: this.loraPayload(state, caps, launched, remoteMode),
@@ -1489,6 +1655,9 @@ export class SettingsViewProvider implements vscode.WebviewViewProvider {
           findSiblingMtpDraft(state.selectedModelPath || "") ||
           (isMtpSidecarFile({ path: state.loadSettings.draftModelPath }) ? state.loadSettings.draftModelPath : "") ||
           "",
+        mtpAssistant: !remoteMode && isAssistantMtpDraft(
+          isMtpSidecarFile({ path: state.loadSettings.draftModelPath })
+            ? state.loadSettings.draftModelPath : findSiblingMtpDraft(state.selectedModelPath || "")),
         capabilities: caps
           ? {
               maxContextLength: caps.maxContextLength,
@@ -1593,12 +1762,14 @@ export class SettingsViewProvider implements vscode.WebviewViewProvider {
       running: status.running,
       httpReady,
     });
+    const changes = this.pendingChanges();
     this.post({
       type: "statusPatch",
       payload: {
         configDirty: ui.starting ? false : !!status.configDirty,
-        changes: ui.starting ? this.pendingChanges().filter(change => change.key === "model") :
-          status.configDirty ? this.pendingChanges() : [],
+        changes: ui.starting ? changes.filter(change => change.key === "model") :
+          status.configDirty ? changes : [],
+        ...this.profileFields(changes),
         running: ui.ready,
         starting: ui.starting,
         httpReady,
@@ -1937,6 +2108,7 @@ export class SettingsViewProvider implements vscode.WebviewViewProvider {
           type: "dflashChoices", requestId, model, note,
           choices: choices.map(c => ({
             name: listingBaseName(c.path), source: c.repo || "Local", size: c.size, local: !c.repo,
+            folder: c.repo ? undefined : path.dirname(c.path), madeFor: c.madeFor,
           })),
         }, from);
         return;

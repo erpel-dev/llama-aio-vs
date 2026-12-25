@@ -11,7 +11,7 @@ import {
 import { isQwen4expArchitecture, ModelCapabilities } from "./ggufMetadata";
 import { displayReserveBytes, estimateMemory, gpuBarCapacityBytes, MemoryEstimate, perLayerMoeExpertShare, VRAM_HEADROOM_BYTES } from "./memoryEstimate";
 import { effectiveOffloadDeviceOrder } from "./gpuSplit";
-import { isMtpBakedInFile, isMtpSidecarFile } from "./modelLibrary";
+import { isAssistantMtpDraft, isMtpBakedInFile, isMtpSidecarFile } from "./modelLibrary";
 import { LlamaLoadSettings, recommendedMaxDraftTokens, speculativeUsesDflash, speculativeUsesNgram } from "./types";
 
 const GiB = 1024 ** 3;
@@ -304,12 +304,15 @@ function recommendSpeculative(current: LlamaLoadSettings, caps: ModelCapabilitie
     };
   }
   if (mtpCapable) {
+    const assistantMtp = sidecarMtp && isAssistantMtpDraft(draftModelPath);
     const mode = speculativeUsesNgram(current.speculativeMode) ? "ngram-mtp" : "mtp";
     return {
       speculativeMode: mode,
-      maxDraftTokens: recommendedMaxDraftTokens(mode, current.maxDraftTokens, sidecarMtp),
+      // A Gemma assistant's 4 must not follow to a model with a next-n head.
+      maxDraftTokens: recommendedMaxDraftTokens(mode,
+        !assistantMtp && current.maxDraftTokens === 4 ? 0 : current.maxDraftTokens, assistantMtp),
       minDraftTokens: current.minDraftTokens,
-      draftProbability: current.draftProbability > 0 ? current.draftProbability : 0.75,
+      draftProbability: current.draftProbability,
       ...keepDraft,
     };
   }

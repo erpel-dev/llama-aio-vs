@@ -6,6 +6,8 @@ Available in both VS Code and the terminal UI. Changes take effect on the next l
 | --- | --- | --- |
 | `moeCacheMiB` | GPU expert cache (MiB), `--moe-cache-mib` | `0` (off) |
 | `draftSampling` | Draft sampling, `--spec-draft-sampling` | `auto` |
+| `draftProbability` | MTP draft probability, `--spec-draft-p-min` | `0` |
+| `dflashProbability` | DFlash draft probability, `--spec-draft-p-min` | `0` |
 | `draftBatchSize` | Draft batch size, `--spec-draft-n-ubatch` | `0` (inherit main physical batch) |
 | `plePath` | External PLE-only GGUF, `--shard` / `--ple` | Empty (built-in table) |
 
@@ -150,7 +152,21 @@ Leave this off until you have spare VRAM. Choose a modest explicit budget, then 
 
 Probabilistic drafting can improve acceptance at nonzero temperature. The target verifies drafts with rejection sampling, preserving its sampling distribution. Gains vary by model, temperature, hardware, and draft length; Auto does not enable speculation for a model that does not already use MTP.
 
-This control applies to MTP only. DFlash keeps the upstream default even if a saved MTP selection says `probabilistic`. Upstream added DFlash2 probabilistic drafting in [the October 23 extension](https://github.com/ggml-org/llama.cpp/pull/30663), but the shared flag was available before that extension. Help detection alone cannot establish DFlash2 support, so Llama AIO does not activate it for DFlash.
+For DFlash, `auto` also passes the flag when the binary advertises it. Only DFlash2 drafts use it, starting with b11834 ([#30663](https://github.com/ggml-org/llama.cpp/pull/30663)), along with some DSpark drafts. Plain DFlash drafts and older builds ignore it and stay greedy. At temperature 0, drafting is greedy in every case.
+
+## Draft probability
+
+`--spec-draft-p-min` stops a draft at the first token below this probability. MTP and DFlash have separate values.
+
+DFlash defaults to 0, the llama.cpp default. A DFlash draft is computed as one block, so stopping early saves only verification work. In the [Glimmer 1.5 benchmark](../benchmarks/glimmer-1.5/Glimmer-1.5-benchmark.html), 0 decoded faster than 0.75 at every prompt length: 128 vs 113 tok/s at 4k and 80 vs 62 tok/s at 64k.
+
+MTP also defaults to 0. llama.cpp itself changed its default from 0.75 to 0 [three days after adding MTP](https://github.com/ggml-org/llama.cpp/pull/23269) and warns that a threshold cuts probabilistic drafts short. With the short drafts Llama AIO uses, a published [35B MoE test](https://huggingface.co/peculiar-ragdoll/Tiel-Coder-35B-A3B-GGUF-MTP) measured 94 tok/s at 0 vs 85 at 0.8 with one draft token, and 90 vs 86 with three. A threshold helped with eight. Try one if you raise **Max draft tokens**.
+
+Earlier versions used 0.75 for both methods. That value changes to 0 on update; any other value you set is kept.
+
+## MTP draft length
+
+Llama AIO drafts 2 tokens for an MTP head that is part of the model's own architecture, whether it is built in or in a separate `mtp-*.gguf`, and 4 for a separately trained Gemma 4 assistant. Unsloth [recommends starting at 2](https://unsloth.ai/docs/models/mtp) and found 3 and 4 slower for Qwen4. The best value depends on the hardware, so compare 1 to 4 on yours.
 
 ## Draft batch size
 
@@ -172,6 +188,15 @@ Advanced settings expose three capability-checked controls:
 - **Draft device** (`--spec-draft-device`): Auto follows the main model's devices;
   select one GPU or CPU for a separate MTP/DFlash draft. Embedded MTP heads
   remain attached to the target model and cannot be moved by this selector.
+
+The **Projector** and **Drafting** rows of the Model card set the same options.
+**Auto** is marked together with the GPUs it currently uses, so a draft that
+follows a split model marks every card. With three or more GPUs, the cards fold
+into a menu. **RAM** sets `--no-mmproj-offload` for the projector and the CPU
+device for a draft. **Off** keeps the drafting method, draft model and placement
+for the next time you turn it on. Embedded MTP and n-gram drafting only have
+**Off** and **On**. Builds that do not advertise a device flag offer **GPU** and
+**RAM**; there, a draft goes to RAM with 0 draft GPU layers.
 
 The active executable's help must advertise each flag. Older binaries keep
 saved choices but omit unsupported overrides. CPU builds ignore saved GPU

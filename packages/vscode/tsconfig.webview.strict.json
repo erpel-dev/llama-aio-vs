@@ -11,6 +11,7 @@
     "src/webview/protocol.ts",
     "src/webview/format.ts",
     "src/webview/gpuSplit.ts",
+    "src/webview/devicePicker.ts",
     "src/webview/perfChart.ts"
   ]
 }

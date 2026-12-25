@@ -150,6 +150,10 @@
         "title": "Llama AIO: Clean Incomplete Downloads"
       },
       {
+        "command": "llamaAio.switchProfile",
+        "title": "Llama AIO: Switch Profile\u2026"
+      },
+      {
         "command": "llamaAio.selectDraftModel",
         "title": "Llama AIO: Choose DFlash Draft GGUF\u2026"
       },
@@ -232,6 +236,10 @@
     ],
     "menus": {
       "commandPalette": [
+        {
+          "command": "llamaAio.switchProfile",
+          "when": "!llamaAio.remote"
+        },
         {
           "command": "llamaAio.switchToLocal",
           "when": "llamaAio.remote"

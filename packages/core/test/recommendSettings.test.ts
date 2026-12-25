@@ -124,7 +124,7 @@ describe("recommendLoadSettings", () => {
     const withDflash = recommendLoadSettings(
       loadSettings({
         speculativeMode: "dflash",
-        draftProbability: 0,
+        dflashProbability: 0.2,
         draftModelPath: "/models/draft.gguf",
         maxDraftTokens: 15,
       }),
@@ -132,6 +132,7 @@ describe("recommendLoadSettings", () => {
       { gpu: gpu(48) }
     );
     assert.equal(withDflash.speculativeMode, "dflash");
+    assert.equal(withDflash.dflashProbability, 0.2);
     assert.equal(withDflash.draftProbability, 0);
     assert.equal(withDflash.draftModelPath, "/models/draft.gguf");
   });

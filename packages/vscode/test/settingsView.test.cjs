@@ -299,19 +299,28 @@ function setup(loadOverrides = {}, remoteInfo, serverFeatures = core.NO_SERVER_F
   if (opts.modelsDir) config.set("modelsDir", opts.modelsDir);
   const loraApplied = [];
   const launched = {
-    modelPath: caps.path,
-    loadSettings: JSON.parse(JSON.stringify(opts.cpu ? core.normalizeLoadSettingsForCpuBackend(state.loadSettings) : state.loadSettings)),
+    modelPath: opts.store ? opts.store.getState().selectedModelPath : caps.path,
+    loadSettings: JSON.parse(JSON.stringify(opts.cpu ? core.normalizeLoadSettingsForCpuBackend(state.loadSettings) : (opts.store || { getState: () => state }).getState().loadSettings)),
     launchMode: "externalTerminal",
     startedAt: new Date().toISOString(),
   };
-  const store = {
+  const store = opts.store || {
     getState: () => state,
     getConfig: () => ({ get: (k) => config.get(k), update: async (k, v) => void config.set(k, v) }),
     updateLoadSettings: async (p) => {
       state = { ...state, loadSettings: { ...state.loadSettings, ...p } };
     },
-    updateRequestSettings: async () => undefined,
+    updateRequestSettings: async (p) => {
+      state = { ...state, requestSettings: { ...state.requestSettings, ...p } };
+    },
     applySelectedModel: async () => state,
+    // Without saved profiles: the profile tests use a real SettingsStore.
+    getProfilesView: () => undefined,
+    getActiveProfile: () => undefined,
+    getProfileName: (_model, launched) => launched.name,
+    ensureAutoProfile: async () => false,
+    restoreLaunched: async (load, _profile, options) => store.updateLoadSettings(
+      options?.cpuBackend ? { ...load, ...core.pickCpuIgnoredFields(state.loadSettings) } : load),
     isPromptReplacementsEnabled: () => false,
     isWikipediaLookupEnabled: () => false,
     isDuplicateToolCallGuardEnabled: () => false,
@@ -327,14 +336,14 @@ function setup(loadOverrides = {}, remoteInfo, serverFeatures = core.NO_SERVER_F
     getServerTarget: () => ({ mode: remoteInfo ? "remote" : "local", baseUrl: "http://127.0.0.1:8742", label: "this machine" }),
   };
   const pm = {
-    getStatus: () => ({ running: true, starting: false, pid: 1, endpoint: "http://127.0.0.1:8742", message: "Running", configDirty: JSON.stringify(state.loadSettings) !== JSON.stringify(launched.loadSettings) }),
+    getStatus: () => ({ running: true, starting: false, pid: 1, endpoint: "http://127.0.0.1:8742", message: "Running", configDirty: JSON.stringify(store.getState().loadSettings) !== JSON.stringify(launched.loadSettings) }),
     refreshStatus: async () => pm.getStatus(),
     isHttpReady: async () => true,
     resolveBinary: () => "",
     getServerFeatures: async () => ({ ...serverFeatures }),
     applyLoraScales: async () => {
       if (opts.loraFails) throw new Error("server said no");
-      const wanted = state.loadSettings.loraAdapters || [];
+      const wanted = store.getState().loadSettings.loraAdapters || [];
       loraApplied.push(JSON.parse(JSON.stringify(wanted)));
       launched.loadSettings.loraAdapters = launched.loadSettings.loraAdapters.map(a => wanted.find(w => w.path === a.path) ?? a);
     },
@@ -356,7 +365,7 @@ function setup(loadOverrides = {}, remoteInfo, serverFeatures = core.NO_SERVER_F
     peekUpdateCheck: () => ({ pending: false }),
     getUpdateCheck: async () => ({ pending: false }),
   };
-  const perf = { get: () => ({}), detailLines: () => [], hasLastRequestContext: () => false, hasLastResponseTrace: () => false, setSpeculativeMode() {}, setTarget() {}, getTarget() { return undefined; } };
+  const perf = { get: () => perf.now || {}, detailLines: () => [], hasLastRequestContext: () => false, hasLastResponseTrace: () => false, setSpeculativeMode() {}, setTarget() {}, getTarget() { return undefined; } };
   const posted = [];
   let handler;
   const provider = new SettingsViewProvider(
@@ -392,7 +401,7 @@ function setup(loadOverrides = {}, remoteInfo, serverFeatures = core.NO_SERVER_F
     {},
     {}
   );
-  return { send: (m) => handler(m), posted, getState: () => state, launched, provider, loraApplied };
+  return { send: (m) => handler(m), posted, getState: () => store.getState(), launched, perf, opts, provider, loraApplied };
 }
 
 describe("PLE attachment controls", () => {
@@ -528,6 +537,604 @@ describe("DFlash draft download", () => {
     await ui.provider.runLibraryDownload("fixture/Test-27B-GGUF", "Test-27B-Q4_0.gguf", { path: 5, size: "x" });
     assert.equal(download.mock.callCount(), 1);
     assert.match(error.mock.calls[0].arguments[0], /draft choice was invalid/);
+  });
+});
+
+describe("Overthinking penalty in Advanced settings", () => {
+  const open = async (t, ui, view) => {
+    const { JSDOM } = require("jsdom");
+    const html = fs.readFileSync(path.join(__dirname, "../src/webview/sidebar.html"), "utf8").replace(/\{\{\w+\}\}/g, "");
+    const dom = new JSDOM(html, { runScripts: "outside-only", pretendToBeVisual: true, url: "https://preview.invalid" });
+    t.after(() => dom.window.close());
+    const doc = dom.window.document;
+    doc.body.classList.add("view-" + view);
+    const style = doc.createElement("style");
+    style.textContent = fs.readFileSync(path.join(__dirname, "../src/webview/sidebar.css"), "utf8");
+    doc.head.appendChild(style);
+    const sent = [];
+    dom.window.acquireVsCodeApi = () => ({ postMessage: m => sent.push(m), getState: () => null, setState() {} });
+    dom.window.eval(fs.readFileSync(path.join(__dirname, "../out/webview/sidebar.js"), "utf8"));
+    await ui.provider.pushState();
+    const paint = () => dom.window.dispatchEvent(new dom.window.MessageEvent("message", { data: JSON.parse(JSON.stringify(ui.posted.findLast(m => m.type === "state"))) }));
+    paint();
+    const shown = id => {
+      for (let el = doc.getElementById(id); el && el !== doc.body; el = el.parentElement) {
+        if (dom.window.getComputedStyle(el).display === "none") return false;
+      }
+      return true;
+    };
+    return { sent, paint, shown, window: dom.window, el: id => doc.getElementById(id) };
+  };
+  const wait = () => new Promise(r => setTimeout(r, 300));
+
+  it("shows it only in the Advanced tab, saves just that change, and marks it as changed", async t => {
+    const ui = setup();
+    const sidebar = await open(t, ui, "sidebar");
+    assert.equal(sidebar.shown("overthinkingPenalty"), false);
+    assert.equal(sidebar.shown("openRemoteAdvancedBtn"), false);
+    const adv = await open(t, ui, "advanced");
+    assert.equal(adv.shown("overthinkingPenalty"), true);
+    adv.el("overthinkingPenalty").click();
+    await wait();
+    assert.deepEqual(JSON.parse(JSON.stringify(adv.sent.at(-1))), { type: "saveRequest", payload: { overthinkingPenalty: true } });
+    assert.equal(adv.el("overthinkingPenalty").closest(".toggle").classList.contains("changed"), true);
+    await ui.send(adv.sent.at(-1));
+    await ui.provider.pushState();
+    sidebar.paint();
+    assert.match(sidebar.el("copilotSum").textContent, /overthink −2/);
+    sidebar.el("temperature").value = "0.3";
+    sidebar.el("temperature").dispatchEvent(new sidebar.window.Event("change"));
+    await wait();
+    assert.deepEqual({ ...sidebar.sent.at(-1).payload }, { temperature: 0.3 }, "the sidebar cannot undo the Advanced tab's edit");
+  });
+
+  it("resets with Advanced settings, not with the sampling reset", async () => {
+    const ui = setup();
+    await ui.send({ type: "saveRequest", payload: { overthinkingPenalty: true, overthinkingPenaltyStrength: 3, temperature: 0.1 } });
+    await ui.send({ type: "resetRequestDefaults" });
+    assert.equal(ui.getState().requestSettings.temperature, core.DEFAULT_REQUEST_SETTINGS.temperature);
+    assert.equal(ui.getState().requestSettings.overthinkingPenaltyStrength, 3);
+    await ui.send({ type: "resetAdvancedLoad" });
+    assert.equal(ui.getState().requestSettings.overthinkingPenalty, false);
+    assert.equal(ui.getState().requestSettings.overthinkingPenaltyStrength, 2);
+  });
+
+  it("stays reachable on a remote server, without the settings that server owns", async t => {
+    const ui = setup({}, { state: "ready", isLlamaCpp: true, url: "http://10.0.0.2:8080", probes: [] });
+    const sidebar = await open(t, ui, "sidebar");
+    assert.equal(sidebar.shown("openRemoteAdvancedBtn"), true);
+    sidebar.el("openRemoteAdvancedBtn").click();
+    assert.equal(sidebar.sent.at(-1).type, "openAdvanced");
+    const adv = await open(t, ui, "advanced");
+    assert.equal(adv.shown("overthinkingPenalty"), true);
+    assert.equal(adv.shown("evalBatchSize"), false);
+    adv.el("overthinkingPenalty").ownerDocument.body.classList.add("no-model");
+    assert.equal(adv.shown("overthinkingPenalty"), true, "no local model is needed");
+  });
+});
+
+const devices = { ...core.NO_SERVER_FEATURES, probed: true, mmprojDevice: true, draftDevice: true };
+/** The real page, connected to the provider in both directions. */
+async function page(t, load, features = devices, modelCaps = caps, cards = gpus, opts = {}) {
+  const { JSDOM } = require("jsdom");
+  const html = fs.readFileSync(path.join(__dirname, "../src/webview/sidebar.html"), "utf8").replace(/\{\{\w+\}\}/g, "");
+  const dom = new JSDOM(html, { runScripts: "outside-only", pretendToBeVisual: true, url: "https://preview.invalid" });
+  t.after(() => dom.window.close());
+  const ui = setup(load, undefined, features, modelCaps, opts);
+  ui.provider.detectGpusForEstimate = () => cards;
+  const sent = [];
+  let saved = null, work = Promise.resolve(), delivered = 0;
+  const deliver = () => {
+    for (; delivered < ui.posted.length; delivered++) {
+      dom.window.dispatchEvent(new dom.window.MessageEvent("message", { data: JSON.parse(JSON.stringify(ui.posted[delivered])) }));
+    }
+  };
+  dom.window.acquireVsCodeApi = () => ({
+    postMessage: m => { sent.push(m); if (!/^pick(?!Profile)|openAdvanced/.test(m.type)) work = work.then(() => ui.send(JSON.parse(JSON.stringify(m)))).then(deliver); },
+    getState: () => saved, setState: v => { saved = v; },
+  });
+  dom.window.eval(fs.readFileSync(path.join(__dirname, "../out/webview/sidebar.js"), "utf8"));
+  const el = id => dom.window.document.getElementById(id);
+  // Saves are debounced by 280 ms.
+  const settle = async () => { await work; await new Promise(r => setTimeout(r, 320)); await work; };
+  await work;
+  return {
+    ui, sent, el, settle,
+    /** A message that does not come from this page; its answers still reach it. */
+    host: async m => { await ui.send(m); deliver(); await settle(); },
+    load: () => ui.getState().loadSettings,
+    row: id => [...el(id).children].map(b => b.textContent + (b.classList.contains("active") ? "*" : b.classList.contains("auto-hit") ? "~" : "")).join(" | "),
+    click: async (id, label) => { [...el(id).children].find(b => b.textContent === label).click(); await settle(); },
+    menu: async label => { [...el("draftMenu").children].find(b => b.firstChild.textContent === label).click(); await settle(); },
+    hidden: id => el(id).classList.contains("hidden"),
+  };
+}
+
+describe("Model card placement rows", () => {
+  it("moves the projector between Auto, a card and RAM, and keeps Advanced in step", async t => {
+    const p = await page(t, { mmprojPath: "/m/mmproj-Test.gguf" });
+    assert.equal(p.row("mmprojSeg"), "Auto* | 9070~ | 9060 XT | RAM");
+    await p.click("mmprojSeg", "9060 XT");
+    assert.equal(p.load().mmprojDevice, "Vulkan1");
+    assert.equal(p.el("mmprojDevice").value, "Vulkan1");
+    assert.equal(p.row("mmprojSeg"), "Auto | 9070 | 9060 XT* | RAM");
+    assert.equal(p.el("modelReloadText").textContent, "Reload to apply · projector → 9060 XT");
+    await p.click("mmprojSeg", "RAM");
+    assert.equal(p.load().mmprojOffloadToGpu, false);
+    assert.equal(p.el("modelReloadText").textContent, "Reload to apply · projector → RAM");
+    await p.click("mmprojSeg", "Auto");
+    assert.deepEqual([p.load().mmprojOffloadToGpu, p.load().mmprojDevice], [true, ""]);
+    assert.equal(p.hidden("modelReloadBar"), true);
+    p.el("mmprojDevice").value = "Vulkan0";
+    p.el("mmprojDevice").dispatchEvent(new (p.el("mmprojDevice").ownerDocument.defaultView.Event)("change"));
+    assert.equal(p.row("mmprojSeg"), "Auto | 9070* | 9060 XT | RAM");
+  });
+
+  it("turns a DFlash draft off and on without losing its method, model or card", async t => {
+    const draft = "/m/dflash-Test-27B.gguf";
+    const p = await page(t, { speculativeMode: "ngram-dflash", draftModelPath: draft, maxDraftTokens: 15 });
+    assert.equal(p.el("draftMethodName").textContent, "N-gram + DFlash");
+    assert.equal(p.row("draftSeg"), "Off | Auto* | 9070~ | 9060 XT | RAM");
+    await p.click("draftSeg", "9060 XT");
+    assert.equal(p.load().draftDevice, "Vulkan1");
+    await p.click("draftSeg", "Off");
+    assert.equal(p.load().speculativeMode, "off");
+    assert.equal(p.load().draftModelPath, draft);
+    assert.equal(p.row("draftSeg"), "Off* | Auto | 9070 | 9060 XT | RAM");
+    assert.equal(p.el("draftMethodName").textContent, "N-gram + DFlash");
+    assert.equal(p.el("modelReloadText").textContent, "Reload to apply · drafting → Off");
+    await p.click("draftSeg", "RAM");
+    assert.deepEqual([p.load().speculativeMode, p.load().draftDevice], ["ngram-dflash", "none"]);
+    assert.match(p.el("modelReloadText").textContent, /drafting → N-gram \+ DFlash on RAM/);
+    p.el("modelDiscardBtn").click();
+    await p.settle();
+    assert.deepEqual([p.load().speculativeMode, p.load().draftDevice], ["ngram-dflash", ""]);
+    assert.equal(p.row("draftSeg"), "Off | Auto* | 9070~ | 9060 XT | RAM");
+  });
+
+  it("shows and saves the draft probability of the active method only", async t => {
+    const p = await page(t, { speculativeMode: "dflash", draftModelPath: "/m/dflash-Test-27B.gguf" },
+      { ...devices, draftSampling: true }, { ...caps, nextnPredictLayers: 1 });
+    const change = async (id, value) => {
+      p.el(id).value = value;
+      p.el(id).dispatchEvent(new (p.el(id).ownerDocument.defaultView.Event)("change"));
+      await p.settle();
+    };
+    const rows = () => ["specDflashPRow", "specDraftPRow"].map(p.hidden);
+    const saved = () => [p.load().dflashProbability, p.load().draftProbability];
+    assert.deepEqual(rows(), [false, true]);
+    assert.equal(p.el("dflashProbability").value, "0");
+    assert.equal(p.el("draftSampling").disabled, false);
+    await change("dflashProbability", "0.3");
+    assert.deepEqual(saved(), [0.3, 0]);
+    await change("speculativeMode", "mtp");
+    assert.deepEqual(rows(), [true, false]);
+    assert.equal(p.el("draftProbability").value, "0");
+    await change("draftProbability", "0.5");
+    assert.deepEqual(saved(), [0.3, 0.5]);
+  });
+
+  it("sets 4 draft tokens for a Gemma assistant and 2 for a Qwen MTP file", async t => {
+    for (const [file, tokens] of [["/m/mtp-gemma-4-12b-it.gguf", 4], ["/m/mtp-Qwen3.8-27B-Q4_0.gguf", 2]]) {
+      const p = await page(t, { speculativeMode: "off", draftModelPath: file, maxDraftTokens: 15 });
+      await p.click("draftSeg", "Auto");
+      assert.deepEqual([p.load().speculativeMode, p.load().maxDraftTokens], ["mtp", tokens], file);
+    }
+  });
+
+  it("marks both cards when a split model takes the draft with it", async t => {
+    const p = await page(t, { splitMode: "layer", tensorSplit: "1,1", speculativeMode: "dflash", draftModelPath: "/m/dflash-Test-27B.gguf" });
+    assert.equal(p.row("draftSeg"), "Off | Auto* | 9070~ | 9060 XT~ | RAM");
+  });
+
+  it("offers only On and Off for built-in MTP and n-gram", async t => {
+    const p = await page(t, { speculativeMode: "mtp" }, devices, { ...caps, nextnPredictLayers: 1 });
+    assert.equal(p.row("draftSeg"), "Off | On*");
+    assert.equal(p.el("draftMethodName").textContent, "MTP · runs with the model");
+    p.el("draftMethodBtn").click();
+    await p.menu("N-gram");
+    assert.equal(p.load().speculativeMode, "ngram");
+    assert.equal(p.el("draftMethodName").textContent, "N-gram · no draft model needed");
+    assert.equal(p.row("draftSeg"), "Off | On*");
+    assert.equal(p.hidden("draftMenu"), true);
+  });
+
+  it("starts from + Add drafting, which asks for a draft model before DFlash", async t => {
+    const p = await page(t, { speculativeMode: "off" });
+    assert.equal(p.hidden("draftAttach"), true);
+    assert.equal(p.hidden("addDraftBtn"), false);
+    p.el("addDraftBtn").click();
+    await p.menu("DFlash");
+    assert.equal(p.sent.at(-1).type, "pickDraftModel");
+    assert.equal(p.load().speculativeMode, "off");
+    p.el("addDraftBtn").click();
+    await p.menu("N-gram");
+    assert.equal(p.load().speculativeMode, "ngram");
+    assert.equal(p.hidden("draftAttach"), false);
+  });
+
+  it("falls back to GPU and RAM on builds without device flags, and keeps the saved card", async t => {
+    const p = await page(t, { mmprojPath: "/m/mmproj-Test.gguf", mmprojDevice: "Vulkan1", speculativeMode: "dflash",
+      draftModelPath: "/m/dflash-Test-27B.gguf", draftDevice: "Vulkan1" }, { ...core.NO_SERVER_FEATURES, probed: true });
+    assert.equal(p.row("mmprojSeg"), "GPU* | RAM");
+    assert.equal(p.row("draftSeg"), "Off | GPU* | RAM");
+    await p.click("draftSeg", "RAM");
+    assert.deepEqual([p.load().draftGpuOffload, p.load().draftDevice], [0, "Vulkan1"]);
+    assert.equal(p.load().mmprojDevice, "Vulkan1");
+  });
+
+  it("lists three or more cards in a menu", async t => {
+    const cards = [...gpus, { ...gpus[0], name: "AMD Radeon RX 9070 XT", index: 2, llamaDeviceId: "Vulkan2" }];
+    const p = await page(t, { mmprojPath: "/m/mmproj-Test.gguf" }, devices, caps, cards);
+    assert.equal(p.row("mmprojSeg"), "Auto* | 9070 ▾~ | RAM");
+    [...p.el("mmprojSeg").children][1].click();
+    const items = [...p.el("mmprojMenu").children];
+    assert.deepEqual(items.map(b => b.firstChild.textContent), ["RX 9070", "RX 9060 XT", "RX 9070 XT"]);
+    assert.equal(items[1].lastChild.textContent, "~16.0 GiB free");
+    items[2].click();
+    await p.settle();
+    assert.equal(p.load().mmprojDevice, "Vulkan2");
+    assert.equal(p.row("mmprojSeg"), "Auto | 9070 XT ▾* | RAM");
+  });
+});
+
+describe("Model card profiles", () => {
+  /** A real store on a temporary config, with two model files. */
+  async function profilePage(t, prepare) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "llama-profile-page-"));
+    const config = new core.ConfigFile(path.join(dir, "config.json"));
+    t.after(() => { config.dispose(); fs.rmSync(dir, { recursive: true, force: true }); });
+    await config.setPreferences({ modelsDir: dir, installDir: path.join(dir, "install"), launchMode: "background" });
+    const store = new core.SettingsStore(config);
+    const cards = { now: gpus };
+    store.detectCards = async (cpuOnly) => {
+      const found = cpuOnly ? [] : cards.now;
+      store.cards = core.toSavedCards(found);
+      return { cpuOnly: !!cpuOnly, gpus: found };
+    };
+    const models = ["Alpha-7B-Q4_K_M", "Beta-7B-Q4_K_M"].map(name => {
+      const file = path.join(dir, name + ".gguf");
+      fs.writeFileSync(file, modelGguf(name));
+      return file;
+    });
+    await store.applySelectedModel(models[0], { cpuOnly: false });
+    if (prepare) await prepare(store);
+    const p = await page(t, undefined, devices, caps, gpus, { store });
+    p.ui.launched.launchMode = "externalTerminal";
+    const started = () => {
+      const state = store.getState();
+      Object.assign(p.ui.launched, { modelPath: state.selectedModelPath, loadSettings: state.loadSettings, profile: store.getActiveProfile() });
+      return p.host({ type: "ready" });
+    };
+    await started();
+    const chips = () => [...p.el("cfgProfileChips").children].filter(c => !c.classList.contains("gone"));
+    const set = async (id, value) => {
+      p.el(id).value = value;
+      p.el(id).dispatchEvent(new (p.el(id).ownerDocument.defaultView.Event)("change"));
+      await p.settle();
+    };
+    return {
+      ...p, store, models, cards, set, started,
+      names: () => chips().map(c => c.querySelector("span").textContent + (c.classList.contains("active") ? "*" : "") + (c.querySelector(".cfg-dot") ? "•" : "")).join(" | "),
+      pick: async name => { chips().find(c => c.querySelector("span").textContent === name).click(); await p.settle(); },
+      press: async id => { p.el(id).click(); await p.settle(); },
+      text: id => (p.hidden(id) ? "" : p.el(id).textContent),
+      inMenu: async label => { [...p.el("cfgProfileMenu").children].find(b => b.firstChild.textContent === label).click(); await p.settle(); },
+      name: value => { p.el("cfgProfileName").value = value; p.el("cfgProfileName").dispatchEvent(new (p.el("cfgProfileName").ownerDocument.defaultView.Event)("input")); },
+      save: async value => {
+        p.el("cfgProfileChips").lastElementChild.click();
+        if (value) { p.el("cfgProfileName").value = value; }
+        p.el("cfgProfileCommit").click();
+        await p.settle();
+      },
+    };
+  }
+  /** Smallest GGUF header the metadata reader accepts. */
+  function modelGguf(name) {
+    const u32 = n => { const b = Buffer.alloc(4); b.writeUInt32LE(n); return b; };
+    const u64 = n => { const b = Buffer.alloc(8); b.writeBigUInt64LE(BigInt(n)); return b; };
+    const str = v => Buffer.concat([u64(Buffer.byteLength(v)), Buffer.from(v)]);
+    const kv = { "general.architecture": "llama", "general.name": name, "llama.block_count": 32, "llama.context_length": 262144, "llama.embedding_length": 4096 };
+    return Buffer.concat([u32(0x46554747), u32(3), u64(0), u64(Object.keys(kv).length),
+      ...Object.entries(kv).flatMap(([k, v]) => [str(k), ...(typeof v === "string" ? [u32(8), str(v)] : [u32(4), u32(v)])]), Buffer.alloc(64)]);
+  }
+
+  it("saves an edit under a suggested name, switches both ways and offers the way back", async t => {
+    const p = await profilePage(t);
+    assert.equal(p.names(), "Auto* | + Save as profile");
+    assert.match(p.text("cfgProfileInfo"), /^Recommended: 64k · KV q8\/q8 · .*not measured$/);
+    await p.set("contextLength", "131072");
+    assert.equal(p.names(), "Auto*• | + Save as profile");
+    assert.equal(p.text("cfgProfileDiff"), "Edited: context window 64k → 128k");
+    assert.equal(p.hidden("cfgProfileUpdate"), true);
+    p.el("cfgProfileSave").click();
+    assert.equal(p.el("cfgProfileName").value, "128k context");
+    p.name(" auto ");
+    assert.match(p.text("cfgProfileProblem"), /already used/);
+    assert.equal(p.el("cfgProfileCommit").disabled, true);
+    p.name("Long");
+    await p.press("cfgProfileCommit");
+    assert.equal(p.names(), "Auto | Long* | +");
+    assert.equal(p.text("modelReloadText"), "Reload to apply Long · 1 change");
+
+    await p.set("contextLength", "98304");
+    assert.equal(p.el("cfgProfileUpdate").textContent, "Update Long");
+    await p.pick("Auto");
+    assert.equal(p.names(), "Auto* | Long | +");
+    assert.equal(p.load().contextLength, 65536);
+    assert.equal(p.el("contextLength").value, "65536");
+    assert.equal(p.hidden("modelReloadBar"), true, "the server already runs these settings");
+    assert.equal(p.text("cfgProfileNote").trim(), "Unsaved edits to Long set aside.Bring back");
+    await p.press("cfgProfileUndo");
+    assert.equal(p.names(), "Auto | Long*• | +");
+    assert.equal(p.load().contextLength, 98304);
+    await p.press("cfgProfileRevert");
+    assert.equal(p.load().contextLength, 131072);
+  });
+
+  it("applies an edit that is not saved yet before it switches", async t => {
+    const p = await profilePage(t, store => store.saveProfile("Agent", false));
+    p.el("contextLength").value = "131072";
+    p.el("contextLength").dispatchEvent(new (p.el("contextLength").ownerDocument.defaultView.Event)("change"));
+    await p.pick("Auto");
+    assert.equal(p.load().contextLength, 65536);
+    assert.match(p.text("cfgProfileNote"), /Unsaved edits to Agent/);
+    await p.set("contextLength", "32768");
+    assert.equal(p.text("cfgProfileNote"), "", "the next edit ends the offer");
+  });
+
+  it("updates, renames, duplicates and deletes from the active chip", async t => {
+    const p = await profilePage(t, store => store.saveProfile("Agent", false));
+    await p.set("contextLength", "131072");
+    await p.press("cfgProfileUpdate");
+    assert.equal(p.names(), "Auto | Agent* | +");
+    assert.match(p.text("cfgProfileNote"), /^Agent updated\./);
+    p.el("cfgProfileChips").children[1].click();
+    await p.inMenu("Rename…");
+    assert.equal(p.el("cfgProfileName").value, "Agent");
+    assert.equal(p.hidden("cfgProfileRequestRow"), true);
+    assert.equal(p.el("cfgProfileCommit").disabled, false);
+    p.name("Work");
+    p.el("cfgProfileName").dispatchEvent(new (p.el("cfgProfileName").ownerDocument.defaultView.KeyboardEvent)("keydown", { key: "Enter" }));
+    await p.settle();
+    assert.equal(p.names(), "Auto | Work* | +");
+    p.el("cfgProfileChips").children[1].click();
+    await p.inMenu("Duplicate…");
+    assert.equal(p.el("cfgProfileName").value, "Work copy");
+    await p.press("cfgProfileCommit");
+    assert.equal(p.names(), "Auto | Work | Work copy* | +");
+    p.el("cfgProfileChips").children[2].click();
+    await p.inMenu("Delete");
+    assert.equal(p.names(), "Auto* | Work | +");
+    await p.press("cfgProfileUndo");
+    assert.equal(p.names(), "Auto | Work | Work copy* | +");
+  });
+
+  it("carries Chat Requests only when asked to, and needs no reload for them", async t => {
+    const p = await profilePage(t);
+    await p.set("temperature", "0.9");
+    await p.save("Warm");
+    await p.set("temperature", "0.2");
+    assert.equal(p.text("cfgProfileDiff"), "Edited: temperature 0.9 → 0.2");
+    await p.press("cfgProfileUpdate");
+    await p.pick("Auto");
+    assert.equal(p.el("temperature").value, "0.9");
+    await p.pick("Warm");
+    assert.equal(p.el("temperature").value, "0.2");
+    assert.equal(p.hidden("modelReloadBar"), true);
+    p.el("cfgProfileChips").lastElementChild.click();
+    p.el("cfgProfileRequest").checked = false;
+    p.name("Plain");
+    await p.press("cfgProfileCommit");
+    assert.equal(p.el("temperature").value, "0.9");
+  });
+
+  it("names the running profile and goes back to it with Discard", async t => {
+    const p = await profilePage(t, async store => {
+      await store.updateLoadSettings({ contextLength: 98304 });
+      await store.saveProfile("Agent", false);
+    });
+    assert.match(p.el("srvModel").textContent, /· running Agent$/);
+    await p.pick("Auto");
+    assert.match(p.el("srvModel").textContent, /· running Agent$/);
+    assert.equal(p.text("modelReloadText"), "Reload to apply Auto · 1 change");
+    await p.press("modelDiscardBtn");
+    assert.equal(p.names(), "Auto | Agent* | +");
+    assert.equal(p.load().contextLength, 98304);
+    assert.equal(p.hidden("modelReloadBar"), true);
+
+    await p.store.applySelectedModel(p.models[1], { cpuOnly: false });
+    await p.host({ type: "ready" });
+    assert.equal(p.names(), "Auto* | + Save as profile");
+    assert.match(p.text("modelReloadText"), /^Server runs .*Reload to run your selection\.$/);
+    assert.match(p.el("srvModel").textContent, /· running Agent$/);
+    await p.press("modelDiscardBtn");
+    assert.equal(p.names(), "Auto | Agent* | +");
+    assert.equal(p.ui.getState().selectedModelPath, p.models[0]);
+  });
+
+  it("says what a profile is missing, and forgets it on request", async t => {
+    const p = await profilePage(t, async store => {
+      const draft = path.join(path.dirname(store.configPath), "drafter.gguf");
+      fs.writeFileSync(draft, "GGUF");
+      await store.updateLoadSettings({ speculativeMode: "dflash", draftModelPath: draft });
+      await store.saveProfile("Draft", false);
+      await store.selectProfile("auto", { cpuOnly: false });
+      fs.rmSync(draft);
+    });
+    await p.pick("Draft");
+    const line = () => p.el("cfgProfileNotices").textContent;
+    assert.equal(line(), "Draft model drafter.gguf was not found, so it is left out.Choose file…Remove from profile");
+    assert.equal(p.names(), "Auto | Draft* | +");
+    [...p.el("cfgProfileNotices").querySelectorAll("button")].at(-1).click();
+    await p.settle();
+    assert.equal(line(), "");
+  });
+
+  it("measures the running profile, not the selected one", async t => {
+    const p = await profilePage(t, store => store.saveProfile("Agent", false));
+    const reply = async (genTokPerSec, extra) => {
+      p.ui.perf.now = { history: [{ finishedAt: Date.now() + 1000 * ++n, completionTokens: 200, genTokPerSec, ...extra }] };
+      p.ui.provider.noteReplySpeed();
+      p.ui.provider.noteReplySpeed();
+      await new Promise(r => setTimeout(r, 60));
+      await p.host({ type: "ready" });
+    };
+    let n = 0;
+    await reply(33.2);
+    assert.equal(p.text("cfgProfileSpeed"), "33 tok/s");
+    await reply(90, { completionTokens: 3 });
+    await reply(90, { outcome: "cancelled" });
+    assert.equal(p.text("cfgProfileSpeed"), "33 tok/s");
+    await p.pick("Auto");
+    await p.set("contextLength", "8192");
+    await reply(35);
+    const speeds = p.store.getProfilesView().items.map(i => i.speed);
+    assert.deepEqual(speeds, [undefined, 34.1]);
+  });
+
+  /** Two profiles that differ only in the strength of one adapter; Light (0.25) is saved last, Full is running. */
+  async function loraProfiles(t, other = {}) {
+    const p = await profilePage(t, async store => {
+      const file = path.join(path.dirname(store.configPath), "style.gguf");
+      const text = v => { const n = Buffer.alloc(8); n.writeBigUInt64LE(BigInt(v.length)); return Buffer.concat([n, Buffer.from(v)]); };
+      const u32 = n => { const b = Buffer.alloc(4); b.writeUInt32LE(n); return b; };
+      const kv = { "general.architecture": "llama", "general.type": "adapter", "adapter.type": "lora" };
+      fs.writeFileSync(file, Buffer.concat([Buffer.from("GGUF"), u32(3), Buffer.alloc(8), Buffer.from([3, 0, 0, 0, 0, 0, 0, 0]),
+        ...Object.entries(kv).flatMap(([k, v]) => [text(k), u32(8), text(v)])]));
+      await store.updateLoadSettings({ loraAdapters: [{ path: file, scale: 0.25, enabled: true }], ...other });
+      await store.saveProfile("Light", false);
+      await store.updateLoadSettings({ loraAdapters: [{ path: file, scale: 1, enabled: true }], contextLength: 65536 });
+      await store.saveProfile("Full", false);
+    });
+    const errors = [];
+    t.mock.method(require("vscode").window, "showErrorMessage", async message => { errors.push(message); });
+    return { ...p, errors, scale: () => p.load().loraAdapters[0].scale, live: () => p.ui.launched.loadSettings.loraAdapters[0].scale };
+  }
+
+  it("does not call a profile running when the server refused its LoRA strengths", async t => {
+    const p = await loraProfiles(t);
+    p.ui.opts.loraFails = true;
+    await p.pick("Light");
+    assert.match(p.errors.join("\n"), /did not take the LoRA strengths, so the old ones stay: server said no/);
+    assert.deepEqual([p.live(), p.scale()], [1, 1]);
+    assert.equal(p.text("cfgProfileDiff"), "Edited: LoRA strength → changed");
+    assert.match(p.el("srvModel").textContent, /running Light \(edited\)$/);
+    p.ui.opts.loraFails = false;
+    await p.press("cfgProfileRevert");
+    assert.deepEqual([p.live(), p.scale()], [0.25, 0.25]);
+    assert.match(p.el("srvModel").textContent, /running Light$/);
+  });
+
+  it("leaves refused LoRA strengths to the reload when one is needed anyway", async t => {
+    const p = await loraProfiles(t, { contextLength: 32768 });
+    p.ui.opts.loraFails = true;
+    await p.pick("Light");
+    assert.match(p.errors.join("\n"), /Reload applies them: server said no/);
+    assert.deepEqual([p.live(), p.scale()], [1, 0.25]);
+    assert.match(p.el("srvModel").textContent, /running Full$/);
+    await p.set("contextLength", "65536");
+    assert.match(p.el("srvModel").textContent, /running Full$/, "the strengths still differ");
+  });
+
+  it("discards on a CPU backend to the GPU settings of the running profile", async t => {
+    const p = await profilePage(t, async store => {
+      await store.updateLoadSettings({ gpuOffload: 5, draftDevice: "Vulkan0", contextLength: 32768 });
+      await store.saveProfile("Fast", false);
+      await store.updateLoadSettings({ gpuOffload: 15, draftDevice: "Vulkan1", contextLength: 98304 });
+      await store.saveProfile("Long", false);
+    });
+    p.ui.opts.cpu = true;
+    p.ui.launched.loadSettings = core.normalizeLoadSettingsForCpuBackend(p.load());
+    await p.pick("Fast");
+    await p.press("modelDiscardBtn");
+    assert.deepEqual([p.load().gpuOffload, p.load().draftDevice, p.load().contextLength], [15, "Vulkan1", 98304]);
+    assert.equal(p.names(), "Auto | Fast | Long* | +");
+  });
+
+  it("fills the focused control when the profile changes, and does not send its old value later", async t => {
+    const p = await profilePage(t, async store => {
+      await store.updateRequestSettings({ temperature: 0.2 });
+      await store.updateLoadSettings({ contextLength: 98304 });
+      await store.saveProfile("Cool", true);
+      await store.selectProfile("auto", { cpuOnly: false });
+      await store.updateRequestSettings({ temperature: 0.8 });
+    });
+    const cool = p.store.getProfilesView().items[1].id;
+    for (const [field, value] of [["temperature", "0.2"], ["contextLength", "98304"]]) {
+      p.el(field).focus();
+      await p.store.selectProfile(cool, { cpuOnly: false });
+      await p.host({ type: "ready" });
+      assert.equal(p.el(field).value, value);
+      await p.set("topP", field === "temperature" ? "0.7" : "0.6");
+      await p.set("cpuThreads", "3");
+      assert.deepEqual([p.ui.getState().requestSettings.temperature, p.load().contextLength], [0.2, 98304]);
+      await p.store.selectProfile("auto", { cpuOnly: false });
+      await p.host({ type: "ready" });
+    }
+  });
+
+  it("keeps edits that are not saved yet through a refresh, and saves them", async t => {
+    const p = await profilePage(t);
+    const fire = (id, type) => p.el(id).dispatchEvent(new (p.el(id).ownerDocument.defaultView.Event)(type));
+    p.el("overthinkingPenalty").checked = true;
+    fire("overthinkingPenalty", "change");
+    p.el("evalBatchSize").value = "4096";
+    fire("evalBatchSize", "change");
+    p.el("topP").focus();
+    // Another page saves within the debounce.
+    await p.store.updateRequestSettings({ temperature: 0.3, topP: 0.5 });
+    await p.host({ type: "ready" });
+    assert.equal(p.el("overthinkingPenalty").checked, true);
+    const { overthinkingPenalty, temperature, topP } = p.ui.getState().requestSettings;
+    assert.deepEqual([overthinkingPenalty, temperature, topP, p.load().evalBatchSize], [true, 0.3, 0.5, 4096], "the untouched focused field is not sent");
+
+    // Discard and Reset still win over an edit of the last moment.
+    p.el("contextLength").value = "131072";
+    fire("contextLength", "change");
+    await p.press("discardBtn");
+    assert.deepEqual([p.load().contextLength, p.el("contextLength").value], [65536, "65536"]);
+    p.el("temperature").value = "0.9";
+    fire("temperature", "change");
+    await p.press("resetRequestBtn");
+    assert.equal(p.ui.getState().requestSettings.temperature, core.DEFAULT_REQUEST_SETTINGS.temperature);
+    assert.equal(Number(p.el("temperature").value), core.DEFAULT_REQUEST_SETTINGS.temperature);
+  });
+
+  it("ignores an action for a model that is no longer selected, and has no row for remote servers", async t => {
+    const p = await profilePage(t);
+    await p.ui.send({ type: "saveProfile", model: "/m/other.gguf", name: "X", includeRequest: false });
+    assert.equal(p.store.getProfilesView().items.length, 1);
+    await p.store.setRemoteServer("http://10.0.0.5:8080");
+    assert.equal(p.store.getProfilesView(), undefined);
+  });
+
+  it("switches and reloads from the command palette", async t => {
+    const p = await profilePage(t, async store => {
+      await store.saveProfile("Agent", false);
+      await store.updateLoadSettings({ contextLength: 98304 });
+      await store.saveProfile("Long", false);
+    });
+    const vscode = require("vscode");
+    const calls = [];
+    p.ui.provider.modelActions.launch = async kind => { calls.push(kind); };
+    const pick = vscode.window.showQuickPick;
+    t.after(() => { vscode.window.showQuickPick = pick; });
+    let shownItems;
+    const choose = label => { vscode.window.showQuickPick = async items => { shownItems = items; return items.find(i => i.label === label); }; };
+    choose("Agent");
+    await p.ui.provider.switchProfile();
+    assert.deepEqual(shownItems.map(i => [i.label, i.description]), [["Auto", ""], ["Agent", ""], ["Long", "selected · running"]]);
+    assert.match(shownItems[2].detail, /^96k · .* · not measured$/);
+    assert.deepEqual(calls, ["reload"]);
+    assert.equal(p.load().contextLength, 65536);
+    await p.started();
+    choose("Auto");
+    await p.ui.provider.switchProfile();
+    assert.deepEqual(calls, ["reload"], "the same load settings need no reload");
+    choose("none");
+    await p.ui.provider.switchProfile();
+    assert.equal(p.store.getProfilesView().active, "auto");
   });
 });
 

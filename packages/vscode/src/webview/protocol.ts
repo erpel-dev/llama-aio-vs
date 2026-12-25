@@ -15,6 +15,18 @@ export type ChatThinkingControl = {
   status: "ready" | "requesting" | "requested" | "retry" | "unavailable";
 };
 
+/** `model` guards against a selection that changed in the meantime; `payload` / `request` are edits not saved yet. */
+export type ProfileAction = { model: string; payload?: SettingsPatch; request?: SettingsPatch } & (
+  | { type: "pickProfile"; id: string }
+  | { type: "saveProfile"; name: string; includeRequest: boolean }
+  | { type: "updateProfile" }
+  | { type: "revertProfile" }
+  | { type: "renameProfile"; id: string; name: string }
+  | { type: "deleteProfile"; id: string }
+  | { type: "forgetMissing"; kind: string }
+  | { type: "undoProfile" }
+);
+
 /** Webview → extension host. */
 export type ToHostMessage =
   // Lifecycle
@@ -33,6 +45,8 @@ export type ToHostMessage =
   | { type: "estimate"; draftRequestId?: number; seq: number; payload: SettingsPatch; cpuOnly?: boolean }
   | { type: "applyLoadPatch"; payload: SettingsPatch; fitContext?: boolean; cpuOnly?: boolean }
   | { type: "discardChanges" }
+  // Settings profiles of the selected model
+  | ProfileAction
   | { type: "discardAttachments"; payload?: ViewModel }
   // Model, draft, projector, template pickers
   | { type: "downloadStarter" }
@@ -149,7 +163,7 @@ export type ToWebviewMessage =
     }
   | { type: "updateCheck"; payload: ViewModel }
   | { type: "draftModelSelected"; path: string }
-  | { type: "dflashChoices"; requestId: number; model: string; choices: { name: string; source: string; size: number; local: boolean }[]; note: string }
+  | { type: "dflashChoices"; requestId: number; model: string; choices: { name: string; source: string; size: number; local: boolean; folder?: string; madeFor?: string }[]; note: string }
   | { type: "dflashDone"; requestId: number; note: string }
   | { type: "mmprojSelected"; path: string }
   | { type: "openConnect" }

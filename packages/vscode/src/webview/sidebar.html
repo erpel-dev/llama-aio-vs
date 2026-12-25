@@ -11,7 +11,7 @@
   <header class="adv-page-head" id="advPageHead">
     <h1>Advanced settings</h1>
     <p class="hint local-only">Saved as you type; applied on the next Reload.</p>
-    <p class="hint remote-only">Connected to a remote server: it manages its own load settings, so there is nothing to set here.</p>
+    <p class="hint remote-only">Connected to a remote server: it manages its own load settings. This setting applies to requests sent from this editor.</p>
   </header>
   <div class="card server stopped sticky-head" id="serverCard">
     <div class="srv-top">
@@ -132,7 +132,7 @@
   </div>
 
   <!-- Outside the sticky header, so opening it never pushes live request feedback away. -->
-  <div class="card profile-details hidden" id="profileDetails" role="region" aria-label="Model profile details"></div>
+  <div class="card profile-details hidden" id="profileDetails" role="region" aria-label="Model modes details"></div>
 
   <div class="card hidden" id="remoteModelCard">
     <div class="card-head">
@@ -205,19 +205,60 @@
       <div class="model-reload hidden" id="modelReloadBar">
         <span id="modelReloadText" aria-live="polite"></span>
         <div class="btn-row">
-          <button class="secondary small hidden" type="button" id="modelDiscardBtn">Discard attachments</button>
+          <button class="secondary small hidden" type="button" id="modelDiscardBtn" title="Go back to what the server runs. Other pending settings are kept.">Discard</button>
           <button class="primary small" type="button" id="modelReloadBtn" data-model-reload>Reload server</button>
         </div>
       </div>
-      <div class="mm-attach hidden" id="mmprojAttach">
-        <span class="tip mm-label" data-flag="-mm, --mmproj" data-help="Multimodal projector GGUF. llama-server loads it with the language model. Supported inputs depend on the projector and client. Reload the server to apply.">Projector</span>
-        <span class="mm-name" id="mmprojName"></span>
-        <span class="seg" id="mmprojSeg" title="--mmproj-offload / --no-mmproj-offload&#10;Where the multimodal projector runs (llama.cpp default: GPU). RAM frees VRAM on the Main GPU."><button class="seg-btn" type="button" data-mm="gpu">GPU</button><button class="seg-btn" type="button" data-mm="ram">RAM</button></span>
-        <button class="icon-btn" id="pickMmprojBtn" type="button" title="Choose another mmproj…">✎</button>
-        <button class="icon-btn" id="clearMmprojBtn" type="button" title="Detach (text only)">✕</button>
-        <input type="checkbox" id="mmprojOffloadToGpu" aria-label="Offload multimodal projector to GPU" class="hidden" checked />
+      <div class="cfg-profile hidden" id="cfgProfile">
+        <div class="place-wrap">
+          <div class="cfg-row">
+            <span class="tip mm-label" data-help="Saved settings for this model: everything under Memory &amp; load, Advanced settings and, if you choose, Chat Requests. Auto is what Llama AIO recommends for this model and computer. Switching loads the settings; the running server keeps its own until you reload it.">Profile</span>
+            <span class="cfg-chips" id="cfgProfileChips" role="group" aria-label="Settings profile"></span>
+          </div>
+          <div class="menu-body place-menu hidden" id="cfgProfileMenu"></div>
+        </div>
+        <div class="cfg-line" id="cfgProfileInfo"><span id="cfgProfileDetail"></span><span class="cfg-speed" id="cfgProfileSpeed"></span></div>
+        <div class="hidden" id="cfgProfileEdited">
+          <div class="cfg-diff" id="cfgProfileDiff"></div>
+          <div class="btn-row">
+            <button class="primary small" type="button" id="cfgProfileUpdate"></button>
+            <button class="secondary small" type="button" id="cfgProfileSave"></button>
+            <button class="secondary small" type="button" id="cfgProfileRevert" title="Drop these edits">Revert</button>
+          </div>
+        </div>
+        <div class="hidden" id="cfgProfileForm">
+          <input type="text" id="cfgProfileName" maxlength="40" aria-label="Profile name" aria-describedby="cfgProfileProblem" spellcheck="false" autocomplete="off" />
+          <div class="cfg-problem hidden" id="cfgProfileProblem" role="alert"></div>
+          <label class="cfg-request" id="cfgProfileRequestRow"><input type="checkbox" id="cfgProfileRequest" checked /> <span id="cfgProfileRequestText"></span></label>
+          <div class="btn-row">
+            <button class="primary small" type="button" id="cfgProfileCommit">Save</button>
+            <button class="secondary small" type="button" id="cfgProfileCancel">Cancel</button>
+          </div>
+        </div>
+        <div class="cfg-line cfg-bad hidden" id="cfgProfileFit"><span id="cfgProfileFitText"></span><button class="link-btn" type="button" id="cfgProfileFitBtn">Make it fit</button></div>
+        <div id="cfgProfileNotices"></div>
+        <div class="cfg-line hidden" id="cfgProfileNote" role="status"><span id="cfgProfileNoteText"></span><button class="link-btn" type="button" id="cfgProfileUndo"></button></div>
       </div>
-      <button class="link-btn hidden" id="attachMmprojBtn" type="button" title="Attach a multimodal projector (--mmproj)">+ Attach projector…</button>
+      <div class="place-wrap">
+        <div class="mm-attach hidden" id="mmprojAttach">
+          <span class="tip mm-label" data-flag="-mm, --mmproj" data-help="Multimodal projector GGUF. llama-server loads it with the language model. Auto runs it on the main GPU; RAM frees VRAM (--no-mmproj-offload). Supported inputs depend on the projector and client. Reload the server to apply.">Projector</span>
+          <button class="mm-name mm-pick" id="pickMmprojBtn" type="button"><span id="mmprojName"></span></button>
+          <span class="seg" id="mmprojSeg" role="group" aria-label="Run projector on"></span>
+          <button class="icon-btn" id="clearMmprojBtn" type="button" title="Detach (text only)" aria-label="Detach projector">✕</button>
+          <input type="checkbox" id="mmprojOffloadToGpu" aria-label="Offload multimodal projector to GPU" class="hidden" checked />
+        </div>
+        <button class="link-btn hidden" id="attachMmprojBtn" type="button" title="Attach a multimodal projector (--mmproj)">+ Attach projector…</button>
+        <div class="menu-body place-menu hidden" id="mmprojMenu"></div>
+      </div>
+      <div class="place-wrap">
+        <div class="mm-attach hidden" id="draftAttach">
+          <span class="tip mm-label" data-flag="--spec-type, --spec-draft-device" data-help="Speculative decoding: a cheap drafter proposes tokens and the model checks them. Auto runs a separate draft model wherever the main model runs. More options are in Advanced settings. Reload the server to apply.">Drafting</span>
+          <button class="mm-name mm-pick" id="draftMethodBtn" type="button" aria-haspopup="true" aria-expanded="false"><span id="draftMethodName"></span></button>
+          <span class="seg" id="draftSeg" role="group" aria-label="Drafting off, or run it on"></span>
+        </div>
+        <button class="link-btn hidden" id="addDraftBtn" type="button" aria-haspopup="true" aria-expanded="false" title="Speculative decoding (--spec-type)">+ Add drafting…</button>
+        <div class="menu-body place-menu hidden" id="draftMenu"></div>
+      </div>
       <div class="row hidden" id="pleAttach">
         <div class="label"><span class="name tip" data-flag="--ple, --shard" data-help="Replace the per-layer embedding table with a PLE-only GGUF from the same checkpoint. Reload the server to apply.">PLE table</span><span class="mm-name" id="pleName">Built-in</span></div>
         <div class="btn-row"><button class="secondary small" id="pickPleBtn" type="button" aria-label="Choose PLE table">Choose…</button><button class="secondary small hidden" id="clearPleBtn" type="button" aria-label="Clear PLE table">Clear</button></div>
@@ -464,6 +505,16 @@
     </div>
     <div class="hint">Caps how many tokens a think model may spend before answering. Set <strong>0</strong> to skip thinking entirely.</div>
   </div>
+  <div id="overthinkingBox">
+    <div class="toggle"><label for="overthinkingPenalty" class="tip" data-flag="logit_bias" data-help="When on, each chat request subtracts the strength from the logits of hesitation words (Wait, maybe, But, and the rest of the measured list). Token ids are looked up once from the running server and cached per model. Off by default: those words are normal in code and tool calls.">Overthinking penalty</label><input type="checkbox" id="overthinkingPenalty" /></div>
+    <div class="row" id="overthinkingStrengthRow">
+      <div class="label"><span class="name tip" data-flag="logit_bias" data-help="How much to subtract from each marker logit. 2 shortened the lily-pad trace from 828 to 233 tokens and a binary-search answer from 681 to 458 on Qwen3.8. The paper swept 0.5 to 4.">Overthinking strength</span>
+        <span class="seg" id="otStrengthSeg"><button class="seg-btn" type="button" data-v="0.5">0.5</button><button class="seg-btn" type="button" data-v="1">1</button><button class="seg-btn" type="button" data-v="2">2</button><button class="seg-btn" type="button" data-v="3">3</button><button class="seg-btn" type="button" data-v="4">4</button></span>
+        <input type="hidden" id="overthinkingPenaltyStrength" value="2" />
+      </div>
+      <div class="hint" id="overthinkingHint">Off. Strength is remembered, but chat requests do not send it.</div>
+    </div>
+  </div>
 
   <div class="subgroup-title" id="chatTemplateTitle">Chat template</div>
   <div class="row" id="chatTemplateSourceRow">
@@ -595,13 +646,16 @@
       <div class="label"><label for="minDraftTokens" class="name tip" id="specDraftMinName" data-flag="--spec-draft-n-min" data-help="Minimum number of draft tokens to use for speculative decoding (default: 0). MTP only.">Min draft tokens</label><input type="number" id="minDraftTokens" min="0" /></div>
     </div>
     <div class="row hidden" id="specDraftPRow">
-      <div class="label"><label for="draftProbability" class="name tip" id="specDraftPName" data-flag="--spec-draft-p-min" data-help="Stop drafting when the next-token probability drops below this (default here: 0.75). Zero uses the server default, as benchmarked for Glimmer DFlash. Used by MTP and DFlash.">Draft probability</label><input type="number" id="draftProbability" min="0" max="1" step="0.01" /></div>
+      <div class="label"><label for="draftProbability" class="name tip" data-flag="--spec-draft-p-min" data-help="Stop drafting when the next-token probability drops below this. 0 (default) never stops early, which is fastest with short drafts. Try 0.5 or more if you raise Max draft tokens. DFlash has its own value.">MTP draft probability</label><input type="number" id="draftProbability" min="0" max="1" step="0.01" /></div>
+    </div>
+    <div class="row hidden" id="specDflashPRow">
+      <div class="label"><label for="dflashProbability" class="name tip" data-flag="--spec-draft-p-min" data-help="Cut the drafted block at the first token whose probability is below this. 0 (default) keeps the whole block, which was fastest in the Glimmer benchmark: the block is already computed, so cutting it saves little.">DFlash draft probability</label><input type="number" id="dflashProbability" min="0" max="1" step="0.01" /></div>
     </div>
     <div class="row" id="specDraftSamplingRow">
-      <div class="label"><label for="draftSampling" class="name tip" data-flag="--spec-draft-sampling" data-help="Auto uses probabilistic sampling for MTP on supporting llama.cpp builds. Probabilistic can improve acceptance above temperature zero. This control applies to MTP only; DFlash keeps its default because the shared flag does not establish DFlash2 support.">Draft sampling</label>
+      <div class="label"><label for="draftSampling" class="name tip" data-flag="--spec-draft-sampling" data-help="Auto uses probabilistic sampling on supporting llama.cpp builds. It can improve acceptance above temperature zero and does not change the output distribution. For DFlash it needs a DFlash2 draft and llama.cpp b11834 or newer; otherwise the draft stays greedy.">Draft sampling</label>
         <select id="draftSampling"><option value="auto">Auto (recommended)</option><option value="greedy">Greedy</option><option value="probabilistic">Probabilistic</option></select>
       </div>
-      <div class="hint" id="draftSamplingHint">Auto enables probabilistic drafting for MTP when supported.</div>
+      <div class="hint" id="draftSamplingHint">Auto enables probabilistic drafting when supported.</div>
     </div>
     <div class="row"><div class="label"><label for="draftDevice" class="name tip" data-flag="--spec-draft-device" data-help="Choose a device for a separate MTP or DFlash draft model. Auto follows the target's device selection. Embedded MTP heads stay with the main model.">Draft device</label><select id="draftDevice"><option value="">Auto</option></select></div><div class="hint" id="draftDeviceHint"></div></div>
     <div class="row" id="specDraftBatchRow">
@@ -659,19 +713,6 @@
         </span>
       </summary>
       <div class="fold-body">
-        <div class="sec-label"><span>Reasoning</span></div>
-        <div class="ot-box" id="overthinkingBox">
-          <div class="opt-row">
-            <label for="overthinkingPenalty"><span class="tip" data-flag="logit_bias" data-help="When on, each chat request subtracts the strength from the logits of hesitation words (Wait, maybe, But, and the rest of the measured list). Token ids are looked up once from the running server and cached per model. Off by default: those words are normal in code and tool calls.">Overthinking penalty</span></label>
-            <input type="checkbox" id="overthinkingPenalty" />
-          </div>
-          <div class="opt-row">
-            <span class="tip muted" data-flag="logit_bias" data-help="How much to subtract from each marker logit. 2 shortened the lily-pad trace from 828 to 233 tokens and a binary-search answer from 681 to 458 on Qwen3.8. The paper swept 0.5 to 4.">Strength</span>
-            <span class="seg" id="otStrengthSeg"><button class="seg-btn" type="button" data-v="0.5">0.5</button><button class="seg-btn" type="button" data-v="1">1</button><button class="seg-btn" type="button" data-v="2">2</button><button class="seg-btn" type="button" data-v="3">3</button><button class="seg-btn" type="button" data-v="4">4</button></span>
-            <input type="hidden" id="overthinkingPenaltyStrength" value="2" />
-          </div>
-          <div class="hint" id="overthinkingHint">Off. Strength is remembered, but chat requests do not send it.</div>
-        </div>
         <div class="opt-row req-line">
           <label for="maxTokens" class="tip" data-flag="Chat / API request body" data-help="Max tokens to generate per reply (extension request default / n_predict-style cap).">Max tokens</label>
           <input type="number" id="maxTokens" min="16" step="16" />
@@ -679,7 +720,7 @@
 
         <div class="sec-label">
           <span>Sampling</span>
-          <button class="link-btn" id="resetRequestBtn" type="button" title="Restore temperature, top-p/k, min-p, penalties, overthinking penalty, and max tokens to Llama AIO defaults">Reset</button>
+          <button class="link-btn" id="resetRequestBtn" type="button" title="Restore temperature, top-p/k, min-p, penalties, and max tokens to Llama AIO defaults">Reset</button>
         </div>
         <div class="mode-strip hidden" id="modeStrip">
           <span><span class="muted">Model mode</span> <b id="modeStripName">—</b></span>
@@ -713,9 +754,9 @@
       </div>
     </details>
     <div class="hint hidden" id="noCopilotHint">Copilot Chat isn't available in this editor, so these settings only apply to extensions that use the VS Code Language Model API. The server's OpenAI-compatible endpoint is <code id="noCopilotEndpoint"></code>.</div>
-    <div class="opt-row ot-quick">
-      <label for="overthinkingQuick">Overthinking penalty</label>
-      <span class="ot-quick-ctl"><span class="hint" id="overthinkingQuickState">off</span><input type="checkbox" id="overthinkingQuick" /></span>
+    <div class="opt-row remote-only remote-adv">
+      <span>Overthinking penalty</span>
+      <button type="button" class="link-btn" id="openRemoteAdvancedBtn">Advanced settings</button>
     </div>
   </div>
 

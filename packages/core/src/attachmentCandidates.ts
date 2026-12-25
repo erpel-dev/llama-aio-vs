@@ -1,8 +1,9 @@
 import * as path from "path";
 import type { ConfigAccessor } from "./config";
-import { readEffectiveModelCapabilities, type ModelCapabilities } from "./ggufMetadata";
+import { readEffectiveModelCapabilities, readModelCapabilities, type ModelCapabilities } from "./ggufMetadata";
 import { checkLoraAdapter, type LoraFit } from "./loraAdapter";
-import { canonicalModelPath, listLoraAdapterEntries, listPleTableEntries } from "./modelLibrary";
+import { dflashFit, validateDflashDraft, type DflashFit } from "./dflash";
+import { canonicalModelPath, listDflashDraftFiles, listLoraAdapterEntries, listPleTableEntries } from "./modelLibrary";
 
 /** A file found on disk that could be attached to the selected model. */
 export interface AttachmentCandidate {
@@ -94,4 +95,20 @@ export function findPleCandidates(
       };
     })
     .sort((a, b) => Number(b.usable) - Number(a.usable) || path.basename(a.path).localeCompare(path.basename(b.path)));
+}
+
+/** Local DFlash drafts that pass the attach checks for this model. Drafts made for exactly this checkpoint come first. */
+export function findLocalDflashDrafts(
+  model: ModelCapabilities,
+  library: readonly string[]
+): { caps: ModelCapabilities; fit: DflashFit }[] {
+  const found: { caps: ModelCapabilities; fit: DflashFit }[] = [];
+  for (const file of listDflashDraftFiles(model.path, library)) {
+    try {
+      const caps = readModelCapabilities(file);
+      validateDflashDraft(model, caps);
+      found.push({ caps, fit: dflashFit(model, caps)! });
+    } catch { /* Not a draft for this model, or incomplete. Manual browsing remains available. */ }
+  }
+  return found.sort((a, b) => Number(a.fit === "base") - Number(b.fit === "base"));
 }

@@ -74,12 +74,36 @@ export type LoadFieldDef =
   | {
       id: string;
       kind: "action";
-      action: "reload";
+      action: "reload" | "updateProfile" | "revertProfile";
       label: string;
       help: string;
     };
 
 export const LOAD_FIELD_DEFS: LoadFieldDef[] = [
+  {
+    id: "profile",
+    kind: "enum",
+    label: "Profile",
+    help: "Saved settings for this model. Auto is the recommendation for this machine. New profiles are saved in the VS Code sidebar.",
+    store: "load",
+    key: "profile",
+    // Filled from the store for the selected model.
+    options: [],
+  },
+  {
+    id: "action:updateProfile",
+    kind: "action",
+    action: "updateProfile",
+    label: "Save edits to profile",
+    help: "Enter stores the edited settings in the active profile.",
+  },
+  {
+    id: "action:revertProfile",
+    kind: "action",
+    action: "revertProfile",
+    label: "Discard profile edits",
+    help: "Enter goes back to the settings the profile was saved with.",
+  },
   {
     id: "preset:agent",
     kind: "preset",
@@ -388,7 +412,7 @@ export const LOAD_FIELD_DEFS: LoadFieldDef[] = [
     id: "draftSampling",
     kind: "enum",
     label: "Draft Sampling",
-    help: "--spec-draft-sampling: Auto enables probabilistic MTP on supporting binaries. Applies to MTP only; DFlash keeps its default. Older builds ignore this setting.",
+    help: "--spec-draft-sampling: Auto enables probabilistic drafting for MTP and DFlash2 on supporting binaries. Plain DFlash drafts and older builds stay greedy.",
     store: "load",
     key: "draftSampling",
     options: [{ value: "auto", name: "Auto (recommended)" }, { value: "greedy", name: "Greedy" },

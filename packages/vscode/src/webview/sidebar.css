@@ -506,7 +506,7 @@ input:disabled, select:disabled { opacity: 0.5; }
 /* Onboarding: until llama.cpp and a model exist, hide cards that have nothing to show yet. */
 body.onboarding #perfCard,
 body.onboarding #copilotCard { display: none; }
-body.no-model #memCard > :not(.card-head):not(#memVerdict) { display: none; }
+body.no-model:not(.view-advanced.remote-mode) #memCard > :not(.card-head):not(#memVerdict) { display: none; }
 /* Fixed three-row slot (head, bar, size): same height in every request state,
    so the cards below never move. */
 #perfMetrics { display: block; }
@@ -555,13 +555,16 @@ body.view-advanced #profileLine,
 body.view-advanced #primaryRow { display: none !important; }
 body.view-advanced #memCard > :not(.card-head):not(#memVerdict):not(#memFixes):not(#advancedFold) { display: none !important; }
 body.view-advanced #advancedFold > summary { display: none; }
+/* A remote server owns its load settings; only what this editor sends with each request stays. */
+body.view-advanced.remote-mode #memCard > :not(#advancedFold),
+body.view-advanced.remote-mode #advancedBody > :not(#overthinkingBox) { display: none !important; }
 body.view-advanced .label input[type="number"],
 body.view-advanced .label input[type="text"] { width: 120px; }
 
 /* Remote server: it manages its own model and load settings, so this
    machine's model, memory and runtime cards would only be noise. */
 body.remote-mode #modelCard,
-body.remote-mode #memCard,
+body.remote-mode:not(.view-advanced) #memCard,
 body.remote-mode #backendCard { display: none; }
 /* CPU backend: hide controls that only matter with a GPU. */
 body.perf-empty #perfKpis,
@@ -768,7 +771,7 @@ a.model-path-link:hover {
 }
 .hidden { display: none !important; }
 body.remote-mode #modelCard,
-body.remote-mode #memCard,
+body.remote-mode:not(.view-advanced) #memCard,
 body.remote-mode #backendCard,
 body.remote-mode #setupBox,
 body.remote-mode #stopBtn,
@@ -931,9 +934,7 @@ details.fold > summary .sum {
 #copilotFold[open] > summary .hdr-btns { display: inline-flex; }
 #copilotFold[open] > summary .sum { display: none; }
 .hdr-btns button:disabled { pointer-events: none; }
-#copilotFold[open] ~ .ot-quick { display: none; }
-.ot-quick { border-top: 1px solid var(--border); margin-top: 4px; padding-top: 6px; }
-.ot-quick-ctl { display: inline-flex; align-items: center; gap: 8px; }
+.remote-adv { border-top: 1px solid var(--border); margin-top: 4px; padding-top: 6px; }
 .sec-label {
   display: flex;
   justify-content: space-between;
@@ -955,18 +956,6 @@ button.link-btn {
   text-transform: none;
 }
 button.link-btn:hover { text-decoration: underline; }
-.ot-box {
-  border: 1px solid var(--border);
-  border-radius: 5px;
-  padding: 4px 8px 6px;
-  background: color-mix(in srgb, var(--fg) 3%, transparent);
-}
-.ot-box.on {
-  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
-  background: color-mix(in srgb, var(--accent) 12%, transparent);
-}
-.ot-box .hint { margin: 2px 0 0; }
-.ot-box:not(.on) .seg { opacity: 0.55; }
 .muted { color: var(--muted); }
 .req-line { margin-top: 4px; }
 .req-line input, .req-cell input { width: 64px; }
@@ -1069,7 +1058,7 @@ button.link-btn:hover { text-decoration: underline; }
 .model-closed-sum { display: none; flex: 1; min-width: 0; align-items: center; gap: 6px; font-weight: 400; }
 #modelFold:not([open]) > summary .model-closed-sum { display: flex; }
 .mc-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
-.mc-name .q, .model-title .q { color: var(--muted); font-weight: 500; }
+.mc-name .q, .model-title .q, .srv-model .q { color: var(--muted); font-weight: 500; }
 .model-closed-line { display: none; align-items: center; gap: 8px; margin: 2px 0 0 1.1em; font-size: 11px; color: var(--muted); }
 #modelFold:not([open]) ~ .model-closed-line.has-model { display: flex; }
 .model-closed-line .grow { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -1111,6 +1100,53 @@ button.link-btn:hover { text-decoration: underline; }
 .lora-item .lora-note.warn { color: var(--warn, var(--vscode-editorWarning-foreground)); }
 #loraHint, #modelLineage { overflow-wrap: anywhere; }
 .mm-attach .seg-btn { padding: 0 6px; font-size: 10.5px; }
+.mm-attach .seg { flex: none; }
+.mm-attach .seg-btn { white-space: nowrap; }
+.seg-btn.auto-hit { background: color-mix(in srgb, var(--accent) 16%, transparent); box-shadow: inset 0 -2px 0 var(--link); }
+.mm-attach .mm-pick { display: flex; align-items: center; gap: 4px; padding: 0; background: transparent; color: var(--fg); font-size: 11px; font-weight: 400; text-align: left; }
+.mm-attach .mm-pick > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mm-attach .mm-pick::after { content: '▾'; flex: none; color: var(--muted); }
+.mm-attach .mm-pick:hover > span { text-decoration: underline; }
+.mm-attach.off .mm-pick { color: var(--muted); }
+.place-wrap { position: relative; }
+.place-menu { top: 100%; min-width: min(240px, 100%); max-width: 100%; padding: 4px 0; }
+#draftMenu { left: 0; right: auto; }
+.place-menu .menu-item { display: flex; justify-content: space-between; gap: 10px; padding: 5px 10px; font-size: 11px; text-align: left; }
+.place-menu .menu-item.active { background: color-mix(in srgb, var(--accent) 35%, transparent); }
+.place-menu .menu-item span:first-child { flex: none; }
+.place-menu .menu-item .sub { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-weight: 400; }
+/* Settings profiles of the selected model */
+.cfg-profile { padding: 5px 8px 6px; margin: 0 0 4px; border: 1px solid var(--border); border-radius: 5px; background: color-mix(in srgb, var(--fg) 3%, transparent); font-size: 11px; }
+.cfg-row { display: flex; align-items: flex-start; gap: 8px; }
+.cfg-row .mm-label { color: var(--muted); flex: none; line-height: 20px; }
+.cfg-chips { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; flex: 1; }
+.cfg-chips .chip { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; box-sizing: border-box; height: 20px; padding: 0 8px; line-height: 1; border-radius: 4px; }
+.cfg-chips .chip > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 1.4; }
+.cfg-chips .chip > span + span { flex: none; }
+.cfg-chips .chip.active { background: color-mix(in srgb, var(--accent) 35%, transparent); }
+.cfg-chips .chip.add { border-style: dashed; color: var(--muted); }
+.cfg-chips .chip.gone { display: none; }
+.cfg-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--link); }
+.cfg-warn { color: var(--bad); }
+.cfg-line { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 8px; margin-top: 4px; color: var(--muted); }
+.cfg-line > span:first-child { min-width: 0; overflow-wrap: anywhere; }
+.cfg-line .link-btn { padding: 0; color: var(--link); }
+.cfg-speed { flex: none; font-variant-numeric: tabular-nums; }
+.cfg-line.cfg-bad { color: var(--bad); }
+.cfg-line.cfg-missing { color: var(--warn); }
+.cfg-line .cfg-acts { display: inline-flex; flex-wrap: wrap; gap: 0 10px; }
+.cfg-diff { margin: 4px 0 6px; color: var(--link); overflow-wrap: anywhere; }
+.cfg-profile .btn-row button { flex: 0 1 auto; padding: 3px 8px; }
+#cfgProfileForm { margin-top: 6px; }
+#cfgProfileName { width: 100%; box-sizing: border-box; }
+.cfg-problem { margin-top: 3px; color: var(--bad); }
+.cfg-request { display: flex; align-items: flex-start; gap: 6px; margin: 6px 0; }
+/* Per-card buttons need their own line in a narrow sidebar. */
+@media (max-width: 390px) {
+  .mm-attach.cards { flex-wrap: wrap; }
+  .mm-attach.cards .seg { order: 1; flex: 1 0 100%; box-sizing: border-box; margin: 0; }
+  .mm-attach.cards .seg-btn { flex: 1 0 auto; }
+}
 .mm-attach .icon-btn { width: 20px; height: 20px; background: transparent; color: var(--muted); font-size: 11px; }
 .mm-attach .icon-btn:hover { background: color-mix(in srgb, var(--fg) 10%, transparent); color: var(--fg); }
 button.link-btn { background: transparent; color: var(--muted); padding: 2px 0; font-weight: 400; font-size: 11px; }

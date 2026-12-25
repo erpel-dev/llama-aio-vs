@@ -41,6 +41,7 @@ import {
   localEndpoint,
   readLocalApiKey,
   chatTemplateFileProblem,
+  isAssistantMtpDraft,
   recommendedMaxDraftTokens,
   speculativeUsesMtp,
   speculativeUsesNgram,
@@ -202,7 +203,7 @@ export function activate(context: vscode.ExtensionContext): void {
         await store.updateLoadSettings({
           draftModelPath: selected,
           speculativeMode: mode,
-          maxDraftTokens: recommendedMaxDraftTokens(mode, cur.maxDraftTokens, true),
+          maxDraftTokens: recommendedMaxDraftTokens(mode, cur.maxDraftTokens, isAssistantMtpDraft(selected)),
         });
         settingsView.postDraftModelSelected(selected);
         settingsView.syncSpeculativeMode();
@@ -1341,6 +1342,7 @@ export function activate(context: vscode.ExtensionContext): void {
   let sidebarPerfTimer: NodeJS.Timeout | undefined;
   context.subscriptions.push(
     perf.onDidChange(() => {
+      settingsView.noteReplySpeed();
       if (store.isRemote()) {
         paintRemoteStatusBar();
       } else {
@@ -1436,6 +1438,8 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand("llamaAio.cleanPartialDownloads", () =>
       settingsView.cleanPartialDownloads()
     ),
+    vscode.commands.registerCommand("llamaAio.switchProfile", () => settingsView.switchProfile().catch(e =>
+      vscode.window.showErrorMessage(`Llama AIO: ${e instanceof Error ? e.message : String(e)}`))),
     vscode.commands.registerCommand("llamaAio.selectDraftModel", pickDraftModel),
     vscode.commands.registerCommand("llamaAio.selectMmproj", pickMmproj),
     vscode.commands.registerCommand("llamaAio.selectPle", () => settingsView.pickPle().catch(e =>

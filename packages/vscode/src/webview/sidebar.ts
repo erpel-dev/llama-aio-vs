@@ -5,7 +5,7 @@
  */
 import { $, vscode } from "./api";
 import { normalizeServerUrl, originOf } from "@llama-aio/core/serverUrl";
-import type { ToWebviewMessage } from "./protocol";
+import type { ProfileAction, ToWebviewMessage } from "./protocol";
 import { escAttr, escText, fmtBytes, fmtEta, fmtNum, fmtParams, fmtRate, fmtServerRate, fmtTokK, fmtTokShort, fmtUptime, friendlyNetworkError, pickNum, promptEtaSeconds } from "./format";
 import {
   clampMainGpu,
@@ -19,6 +19,19 @@ import {
   tensorSplitForTargetWeightShareLive,
   tensorSplitShares,
 } from "./gpuSplit";
+import {
+  draftAutoTargets,
+  draftingButtons,
+  draftModeLabel,
+  draftPlacement,
+  draftPlacementSettings,
+  modeUsesDflash,
+  modeUsesMtp,
+  placementButtons,
+  projectorPlacement,
+  resumeDraftMode,
+  type PlaceButton,
+} from "./devicePicker";
 import { sparklineSvg } from "./perfChart";
 import {
   lib,
@@ -80,9 +93,38 @@ const VIEW = document.body.classList.contains('view-advanced') ? 'advanced' : 's
  * page changed since then, so the sidebar and the Advanced tab can never
  * overwrite each other's edits with stale values.
  */
-let appliedLoad = {};
+let appliedLoad: Record<string, any> = {};
+/**
+ * What the form showed after the last refresh or save. A control that differs
+ * holds an edit that is not saved yet, which a refresh must not overwrite.
+ */
+let shownLoad: Record<string, any> = {};
+let shownRequest: Record<string, any> = {};
+/** Model and profile the form was filled for. Another one replaces every control, the focused one too. */
+let shownFor = '';
+let rebinding = false;
+function changedKeys(cur: Record<string, any>, before: Record<string, any>) {
+  return Object.fromEntries(Object.entries(cur).filter(([k, v]) => JSON.stringify(v) !== JSON.stringify(before[k])));
+}
+/** Settings a control writes, where that is not the one it is named after. */
+const CONTROL_KEYS: Record<string, string[]> = {
+  ropeBaseAuto: ['ropeFreqBase'], ropeScaleAuto: ['ropeFreqScale'], seedRandom: ['seed'],
+  reasoningBudgetUnlimited: ['reasoningBudget'], mainGpu: ['mainGpu', 'tensorSplit'],
+  cacheTypeK: ['cacheTypeK', 'cacheTypeV'], cacheTypeV: ['cacheTypeK', 'cacheTypeV'], kvTypesLinked: ['cacheTypeK', 'cacheTypeV'],
+};
+/** Send what is not saved yet, before an action that builds on it. */
+function flushEdits() {
+  clearTimeout(saveLoadTimer);
+  clearTimeout(saveRequestTimer);
+  saveLoadTimer = saveRequestTimer = null;
+  if (!formReady) return;
+  const changes = loadChanges();
+  if (Object.keys(changes).length) vscode.postMessage({ type: 'saveLoad', payload: changes, silent: true });
+  saveRequestNow();
+}
 function loadChanges() {
   const cur = readLoad();
+  shownLoad = cur;
   const out = {};
   for (const k of Object.keys(cur)) {
     if (JSON.stringify(cur[k]) !== JSON.stringify(appliedLoad[k])) out[k] = cur[k];
@@ -1027,9 +1069,9 @@ function applyLayout() {
 const PROFILE_VIA = {
   name: 'matched by model name',
   architecture: 'matched by GGUF architecture only',
-  excluded: 'draft / projector / base variant: no chat profile',
-  unverified: 'variant without a verified profile',
-  generic: 'no profile matched',
+  excluded: 'draft / projector / base variant: no chat modes',
+  unverified: 'variant without verified modes',
+  generic: 'no curated modes matched',
 };
 const PROFILE_FIELD = { alias: 'server alias', path: 'model path', checkpoint: 'served checkpoint', name: 'model name', id: 'model id', aliases: 'alias list' };
 
@@ -1061,9 +1103,9 @@ function renderProfile(p) {
   if (lastPerf && 'modelMode' in lastPerf) info.lastMode = lastPerf.modelMode || '';
   const chip = $('profileChip');
   const generic = !info.family;
-  chip.textContent = generic ? 'Generic defaults' : info.family + ' profile';
+  chip.textContent = generic ? 'Generic defaults' : info.family + ' modes';
   chip.classList.toggle('generic', generic);
-  chip.title = generic ? 'No curated profile: Chat Requests sampling applies' : 'Curated sampling and reasoning modes';
+  chip.title = generic ? 'No curated modes: Chat Requests sampling applies' : 'Curated sampling and reasoning modes';
   const mode = $('profileMode');
   const bits = [];
   if (info.lastMode) bits.push('last sent: ' + info.lastMode);
@@ -1074,7 +1116,7 @@ function renderProfile(p) {
     ['Recognition', profileRecognition(info)],
   ];
   if (!generic) {
-    rows.push(['Profile default', info.defaultMode || '—']);
+    rows.push(['Default mode', info.defaultMode || '—']);
     rows.push(['Last sent', info.lastMode ? info.lastMode : 'no request yet on this server']);
     if (info.modes && info.modes.length) rows.push(['Modes', info.modes.join(', ')]);
   } else {
@@ -1107,7 +1149,11 @@ function renderHeader() {
   // naming what the server actually runs; the Model card shows the selection.
   const modelPending = serverRunning && pendingChanges.some(function (c) { return c.key === 'model'; });
   const name = hasModel ? (p.modelName || 'model') : 'No model selected';
-  modelEl.innerHTML = modelPending ? modelTitleHtml(pendingModelChange().from || name) : modelTitleHtml(name);
+  const running = serverRunning && p.runningProfile;
+  // Without saved profiles there is only Auto, which needs no mention.
+  const ran = running && (running.id !== 'auto' || (p.profiles?.items.length || 0) > 1)
+    ? ' <span class="q">· running ' + escText(running.name + (running.edited ? ' (edited)' : '')) + '</span>' : '';
+  modelEl.innerHTML = modelTitleHtml(modelPending ? pendingModelChange().from || name : name) + ran;
   // Describe the running server; pending edits are listed in the pending bar.
   const L = (serverRunning && p.launchedSettings) || (p.state && p.state.loadSettings) || {};
   const caps = p.capabilities || {};
@@ -1139,6 +1185,7 @@ function renderHeader() {
   }
   modelEl.title = tip.join('\n');
   renderModelStatus();
+  renderProfiles();
 }
 
 /** "Name · QUANT" with the quant dimmed. */
@@ -1146,6 +1193,38 @@ function modelTitleHtml(name) {
   const i = String(name).lastIndexOf(' · ');
   if (i <= 0) return escText(name);
   return escText(name.slice(0, i)) + ' <span class="q">· ' + escText(name.slice(i + 3)) + '</span>';
+}
+
+/** What the Model card's rows changed since the server started, in the words the rows use. */
+function pendingAttachments(): string[] {
+  const has = (...keys: string[]) => pendingChanges.some(c => keys.includes(c.key));
+  const active = (id: string) => document.querySelector('#' + id + ' .seg-btn.active')?.textContent || '';
+  const out = pendingChanges.filter(c => ['loraAdapters', 'mmprojPath', 'plePath'].includes(c.key)).map(c => c.label);
+  if ($('mmprojAttach').dataset.path && active('mmprojSeg') &&
+      (has('mmprojOffloadToGpu') || (has('mmprojDevice') && $('mmprojOffloadToGpu').checked))) {
+    out.push('projector → ' + active('mmprojSeg'));
+  }
+  const mode = $('speculativeMode').value;
+  if (has('speculativeMode') || (mode !== 'off' && has('draftModelPath', 'draftDevice', 'draftGpuOffload'))) {
+    out.push('drafting → ' + (mode === 'off' ? 'Off' : draftModeLabel(mode) + (draftIsPlaced(mode) ? ' on ' + active('draftSeg') : '')));
+  }
+  return out;
+}
+
+/** The selected profile, once this model has saved ones: "Agent (edited)". */
+function profileLabel(): string {
+  const v = lastPayload?.profiles;
+  return v && v.items.length > 1 ? v.activeName + (v.changes.length ? ' (edited)' : '') : '';
+}
+
+/** Reload prompt when the server runs another profile, or older settings of this saved one. */
+function pendingProfile(): string {
+  const v = lastPayload?.profiles;
+  if (!v || !pendingChanges.length) return '';
+  const running = lastPayload.runningProfile;
+  if (v.active === 'auto' && (!running || running.id === 'auto')) return '';
+  return 'Reload to apply ' + v.activeName + (v.changes.length ? ' (edited)' : '') +
+    ' · ' + pendingChanges.length + (pendingChanges.length === 1 ? ' change' : ' changes');
 }
 
 /** Model card: running / not loaded pill, reload prompt, and the collapsed summary line. */
@@ -1169,22 +1248,25 @@ function renderModelStatus() {
     el.title = modelPending ? (serverStarting ? 'The server is loading ' : 'The server is still running ') +
       (pendingModelChange().from || 'another model') + '.' : '';
   });
-  const attachments = serverRunning && !serverStarting
-    ? pendingChanges.filter(c => ['loraAdapters', 'mmprojPath', 'plePath'].includes(c.key))
-    : [];
+  const attachments = serverRunning && !serverStarting ? pendingAttachments() : [];
+  const profileText = serverRunning && !serverStarting && !modelPending ? pendingProfile() : '';
   const bar = $('modelReloadBar');
   if (bar) {
-    bar.classList.toggle('hidden', !modelPending && !attachments.length);
-    $('modelDiscardBtn').classList.toggle('hidden', modelPending || !attachments.length);
+    bar.classList.toggle('hidden', !modelPending && !profileText && !attachments.length);
+    const discard = $('modelDiscardBtn');
+    discard.dataset.scope = modelPending ? 'model' : profileText ? 'profile' : 'attachments';
+    discard.classList.toggle('hidden', modelPending ? serverStarting : !profileText && !attachments.length);
+    discard.title = modelPending ? 'Go back to the running model and its settings'
+      : profileText ? 'Go back to the settings the server runs' : 'Go back to what the server runs. Other pending settings are kept.';
     $('modelReloadBtn').disabled = serverStarting;
     const t = $('modelReloadText');
     if (t && modelPending) {
       const model = '<b>' + escText(pendingModelChange().from || 'another model') + '</b>';
       const prompt = serverStarting ? 'Server is loading ' + model + '. Reload when it is ready to switch to your selection.'
-        : 'Server runs ' + model + '. Switch to the selection?';
+        : 'Server runs ' + model + '. Reload to run ' + (profileLabel() ? 'your selection with <b>' + escText(profileLabel()) + '</b>.' : 'your selection.');
       if (t.innerHTML !== prompt) t.innerHTML = prompt;
     } else if (t) {
-      const prompt = attachments.length ? 'Reload to apply attachment changes · ' + attachments.map(c => c.label).join(', ') : '';
+      const prompt = profileText || (attachments.length ? 'Reload to apply · ' + attachments.join(' · ') : '');
       if (t.textContent !== prompt) t.textContent = prompt;
     }
   }
@@ -1634,7 +1716,7 @@ function syncNglMode() {
 
 function fillMainGpuSelect(selected) {
   const sel = $('mainGpu');
-  if (!sel || document.activeElement === sel) return;
+  if (!sel || fieldFocused('mainGpu')) return;
   const gpus = gpuInfos || [];
   const n = Math.max(gpus.length, 1);
   const want = clampMainGpu(selected, n);
@@ -2033,11 +2115,424 @@ function syncMmprojOffloadUi(cpuOnly) {
   const row = $('mmprojAttach');
   const projPath = (row && (row.dataset.path || '').trim()) || '';
   el.disabled = !!cpuOnly || !projPath;
-  const onGpu = el.checked && !cpuOnly;
-  document.querySelectorAll<HTMLButtonElement>('#mmprojSeg .seg-btn').forEach(function (b) {
-    b.classList.toggle('active', (b.dataset.mm === 'gpu') === onGpu);
-    b.disabled = !!cpuOnly;
+  syncPlacementUi();
+}
+
+const placementSupported = (feature: 'mmprojDevice' | 'draftDevice') => !!lastPayload?.serverFeatures?.[feature];
+const draftPath = (): string => $('draftModelPathHint').dataset.path || '';
+const hasDflashDraft = () => !!draftPath() && draftPath() !== mtpSidecarPath && !isMtpDraftName(draftPath());
+const hasBakedMtp = () => !!(memInputs && memInputs.nextnPredictLayers > 0);
+/** A separate draft GGUF can be placed; built-in MTP layers and n-gram lookup cannot. */
+const draftIsPlaced = (mode: string) => modeUsesDflash(mode) ? hasDflashDraft()
+  : modeUsesMtp(mode) && (isMtpDraftName(draftPath()) || (!hasBakedMtp() && sidecarMtpAvailable()));
+/** Drafting method last used per model, so Off can be undone. */
+const draftModeUsed: { model: string; mode: string } = { model: '', mode: '' };
+const resumeMode = () => resumeDraftMode(
+  draftModeUsed.model === (lastPayload?.state?.selectedModelPath || '') ? draftModeUsed.mode : '',
+  { mtp: hasBakedMtp() || sidecarMtpAvailable(), dflash: hasDflashDraft() });
+
+/** Update the buttons in place; rebuilding them would drop keyboard focus on every status poll. */
+function renderPlaceButtons(id: string, buttons: PlaceButton[]) {
+  const seg = $(id);
+  if (Array.from(seg.children as HTMLCollectionOf<HTMLElement>, b => b.dataset.place).join('|') !== buttons.map(b => b.value).join('|')) {
+    seg.textContent = '';
+    for (const b of buttons) {
+      const el = document.createElement('button');
+      el.type = 'button';
+      el.dataset.place = b.value;
+      seg.appendChild(el);
+    }
+  }
+  buttons.forEach((b, i) => {
+    const el = seg.children[i] as HTMLElement;
+    el.className = 'seg-btn' + (b.state === 'on' ? ' active' : b.state === 'auto' ? ' auto-hit' : '');
+    el.setAttribute('aria-pressed', String(b.state === 'on'));
+    if (b.value === 'menu') el.setAttribute('aria-haspopup', 'true');
+    el.textContent = b.label;
+    el.title = b.title;
   });
+  seg.parentElement.classList.toggle('cards', buttons.some(b => b.value === 'auto' && b.label === 'Auto'));
+}
+
+/** Projector and Drafting rows of the Model card, from the Advanced controls that hold the settings. */
+function syncPlacementUi() {
+  if (!lastPayload) return;
+  const gpus = gpuInfos || [];
+  const mainGpu = readMainGpuIndex();
+  renderPlaceButtons('mmprojSeg', placementButtons({
+    gpus,
+    value: projectorPlacement($('mmprojOffloadToGpu').checked, $('mmprojDevice').value, placementSupported('mmprojDevice')),
+    supported: placementSupported('mmprojDevice'),
+    autoTargets: [mainGpu],
+    autoTitle: 'Auto: runs on the main GPU',
+  }));
+
+  const model = lastPayload.state?.selectedModelPath || '';
+  const current = $('speculativeMode').value || 'off';
+  const on = current !== 'off';
+  if (on && (draftModeUsed.model !== model || draftModeUsed.mode !== current)) {
+    draftModeUsed.model = model;
+    draftModeUsed.mode = current;
+    saveUiState();
+  }
+  const mode = on ? current : resumeMode();
+  $('draftAttach').classList.toggle('hidden', !model || !mode);
+  $('draftAttach').classList.toggle('off', !on);
+  $('addDraftBtn').classList.toggle('hidden', !model || !!mode);
+  if (!mode) return;
+  const placed = draftIsPlaced(mode);
+  $('draftMethodName').textContent = draftModeLabel(mode) + (placed ? ''
+    : modeUsesDflash(mode) ? ' · no draft model'
+      : modeUsesMtp(mode) ? ' · runs with the model' : ' · no draft model needed');
+  $('draftMethodBtn').title = (placed ? (modeUsesDflash(mode) ? draftPath() : mtpSidecarPath || draftPath()) + '\n' : '') + 'Choose the drafting method or draft model';
+  const supported = placementSupported('draftDevice');
+  renderPlaceButtons('draftSeg', draftingButtons(on, placed && !cpuOnlyLive() ? placementButtons({
+    gpus,
+    value: on ? draftPlacement(Number($('draftGpuOffload').value), $('draftDevice').value, supported) : '',
+    supported,
+    autoTargets: draftAutoTargets(gpus, $('splitMode').value || 'layer', mainGpu, readTensorSplitFromUi()),
+    autoTitle: 'Auto: runs wherever the main model runs',
+  }) : undefined));
+}
+
+/** After a placement button changed the Advanced controls. */
+function placementChanged() {
+  scheduleSaveLoad();
+  refreshMemoryLive();
+  syncPerformanceFeatureUi();
+}
+function placeProjector(to: string) {
+  const offload = $('mmprojOffloadToGpu');
+  if (offload.disabled) return;
+  offload.checked = to !== 'ram';
+  if (to !== 'ram' && placementSupported('mmprojDevice')) $('mmprojDevice').value = to === 'auto' ? '' : to;
+  placementChanged();
+}
+function placeDraft(to: string) {
+  if (to === 'off') return setDraftMode('off');
+  const wasOff = $('speculativeMode').value === 'off';
+  if (wasOff) setDraftMode(resumeMode() || 'off');
+  if (to !== 'on') {
+    const next = draftPlacementSettings(to, Number($('draftGpuOffload').value), $('draftDevice').value, placementSupported('draftDevice'));
+    $('draftGpuOffload').value = String(next.gpuLayers);
+    $('draftDevice').value = next.device;
+  }
+  placementChanged();
+  if (wasOff) flushLoad();
+}
+function setDraftMode(mode: string) {
+  $('speculativeMode').value = mode;
+  speculativeModeChanged();
+  placementChanged();
+}
+/** Save pending edits now, and read back what the host made of them (it may attach an MTP sidecar). */
+function flushLoad() {
+  if (saveLoadTimer) clearTimeout(saveLoadTimer);
+  saveLoadTimer = null;
+  const changes = loadChanges();
+  if (Object.keys(changes).length) vscode.postMessage({ type: 'saveLoad', payload: changes });
+}
+
+type PlaceMenuItem = { label: string; detail?: string; active?: boolean; pick: () => void };
+let placeMenuOpener: HTMLElement | null = null;
+function closePlaceMenus(refocus = false) {
+  for (const id of ['mmprojMenu', 'draftMenu', 'cfgProfileMenu']) $(id).classList.add('hidden');
+  if (placeMenuOpener) {
+    placeMenuOpener.setAttribute('aria-expanded', 'false');
+    if (refocus) placeMenuOpener.focus();
+  }
+  placeMenuOpener = null;
+}
+function togglePlaceMenu(id: 'mmprojMenu' | 'draftMenu' | 'cfgProfileMenu', opener: HTMLElement, items: PlaceMenuItem[]) {
+  const reopen = placeMenuOpener !== opener;
+  closePlaceMenus();
+  if (!reopen) return;
+  const menu = $(id);
+  menu.textContent = '';
+  for (const item of items) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'menu-item' + (item.active ? ' active' : '');
+    b.setAttribute('aria-pressed', String(!!item.active));
+    for (const [cls, text] of [['', item.label], ['sub', item.detail || '']]) {
+      const span = document.createElement('span');
+      span.className = cls;
+      span.textContent = text;
+      b.appendChild(span);
+    }
+    b.title = item.detail || '';
+    b.addEventListener('click', () => { closePlaceMenus(true); item.pick(); });
+    menu.appendChild(b);
+  }
+  menu.classList.remove('hidden');
+  opener.setAttribute('aria-expanded', 'true');
+  placeMenuOpener = opener;
+}
+// ---- Settings profiles of the selected model ----
+
+/** Name form in the profile box: closed, saving a new profile, or renaming the active one. */
+let profileForm: { kind: 'new' | 'rename'; model: string } | null = null;
+/** Chip that was clicked, until the host answers: picking may have to look for GPUs first. */
+let profilePick = '';
+
+/** Send a profile action together with edits that are not saved yet, so they arrive in order. */
+function profileAction(type: ProfileAction['type'], extra: Record<string, unknown> = {}) {
+  clearTimeout(saveLoadTimer);
+  clearTimeout(saveRequestTimer);
+  saveLoadTimer = saveRequestTimer = null;
+  vscode.postMessage({ type, model: lastPayload.profiles.model, ...extra, ...(formReady ? { payload: loadChanges(), request: requestChanges() } : {}) } as ProfileAction);
+}
+function pickProfile(id: string) {
+  profileForm = null;
+  profilePick = id;
+  renderProfiles();
+  profileAction('pickProfile', { id });
+}
+function openProfileForm(kind: 'new' | 'rename', name: string) {
+  const v = lastPayload?.profiles;
+  if (!v) return;
+  profileForm = { kind, model: v.model };
+  $('cfgProfileName').value = name;
+  $('cfgProfileRequest').checked = true;
+  renderProfiles();
+  $('cfgProfileName').focus();
+  $('cfgProfileName').select();
+}
+function closeProfileForm() {
+  profileForm = null;
+  renderProfiles();
+}
+function profileNameTaken(): string {
+  const v = lastPayload.profiles;
+  const name = $('cfgProfileName').value.replace(/\s+/g, ' ').trim().toLowerCase();
+  return v.items.some(i => i.name.toLowerCase() === name && !(profileForm?.kind === 'rename' && i.id === v.active))
+    ? 'This name is already used for this model.' : '';
+}
+function commitProfileForm() {
+  const name = $('cfgProfileName').value.trim();
+  if (!profileForm || !name || profileNameTaken()) return;
+  const rename = profileForm.kind === 'rename';
+  profileForm = null;
+  if (rename) profileAction('renameProfile', { id: lastPayload.profiles.active, name });
+  else profileAction('saveProfile', { name, includeRequest: $('cfgProfileRequest').checked });
+  renderProfiles();
+}
+function profileMenuItems(): PlaceMenuItem[] {
+  const v = lastPayload.profiles;
+  const names = v.items.map(i => i.name.toLowerCase());
+  let copy = v.activeName.slice(0, 33) + ' copy';
+  for (let i = 2; names.includes(copy.toLowerCase()); i++) copy = v.activeName.slice(0, 31) + ' copy ' + i;
+  return [
+    { label: 'Rename…', pick: () => openProfileForm('rename', v.activeName) },
+    { label: 'Duplicate…', pick: () => openProfileForm('new', copy) },
+    { label: 'Delete', pick: () => profileAction('deleteProfile', { id: v.active }) },
+  ];
+}
+const speedText = (speed?: number) => speed ? (speed < 10 ? speed.toFixed(1) : Math.round(speed)) + ' tok/s' : 'not measured';
+
+function renderProfiles() {
+  const v = lastPayload?.profiles;
+  $('cfgProfile').classList.toggle('hidden', !v || remoteMode);
+  if (!v || remoteMode) return;
+  if (profileForm && profileForm.model !== v.model) profileForm = null;
+  const shown = profilePick || v.active;
+  const own = v.active !== 'auto';
+  const edited = !profilePick && v.changes.length > 0;
+  const item = v.items.find(i => i.id === shown) || v.items[0];
+  const spill = !profilePick && lastMemoryView?.level === 'spill';
+
+  const chips = $('cfgProfileChips');
+  const want = [...v.items.map(i => i.id), 'more', 'add'];
+  if (Array.from(chips.children as HTMLCollectionOf<HTMLElement>, c => c.dataset.profile).join('|') !== want.join('|')) {
+    chips.textContent = '';
+    for (const id of want) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.dataset.profile = id;
+      chips.appendChild(b);
+    }
+  }
+  const part = (cls: string, text = '', title = '') => {
+    const span = document.createElement('span');
+    span.className = cls;
+    span.textContent = text;
+    span.title = title;
+    return span;
+  };
+  v.items.forEach((i, n) => {
+    const b = chips.children[n] as HTMLElement;
+    const on = i.id === shown;
+    b.className = 'chip' + (on ? ' active' : '');
+    b.setAttribute('aria-pressed', String(on));
+    if (on && own && !profilePick) b.setAttribute('aria-haspopup', 'true');
+    else b.removeAttribute('aria-haspopup');
+    const parts = [part('', i.name)];
+    if (on && spill) parts.push(part('cfg-warn', '⚠', 'Does not fit'));
+    if (on && edited) parts.push(part('cfg-dot', '', 'Edited'));
+    if (on && own && !profilePick) parts.push(part('', '▾'));
+    b.replaceChildren(...parts);
+    b.title = (i.detail ? i.detail + ' · ' : '') + speedText(i.speed);
+  });
+  const more = chips.children[v.items.length] as HTMLElement;
+  more.className = 'chip gone';
+  more.setAttribute('aria-haspopup', 'true');
+  const add = chips.lastElementChild as HTMLElement;
+  add.className = 'chip add';
+  add.replaceChildren(part('', v.items.length > 1 ? '+' : '+ Save as profile'));
+  add.title = 'Save the current settings as a profile for this model';
+  add.setAttribute('aria-label', add.title);
+
+  const form = !!profileForm;
+  $('cfgProfileInfo').classList.toggle('hidden', form || edited || !item.detail);
+  $('cfgProfileDetail').textContent = (item.id === 'auto' ? 'Recommended: ' : '') + item.detail;
+  $('cfgProfileSpeed').textContent = speedText(item.speed);
+  $('cfgProfileSpeed').title = 'Median generation speed of recent replies with exactly these settings';
+
+  $('cfgProfileEdited').classList.toggle('hidden', form || !edited);
+  if (edited) {
+    const files = ['draftModelPath', 'mmprojPath', 'plePath', 'chatTemplateFile', 'loraAdapters'];
+    const text = v.changes.map(c => c.label + ' ' + (files.includes(c.key) ? '' : c.from + ' ') + '→ ' + c.to);
+    $('cfgProfileDiff').textContent = 'Edited: ' + text.slice(0, 3).join(', ') + (text.length > 3 ? ', +' + (text.length - 3) + ' more' : '');
+    $('cfgProfileDiff').title = text.join('\n');
+    $('cfgProfileUpdate').textContent = 'Update ' + v.activeName;
+    $('cfgProfileUpdate').classList.toggle('hidden', !own);
+    $('cfgProfileSave').textContent = own ? 'Save as new…' : 'Save as profile…';
+    $('cfgProfileSave').className = (own ? 'secondary' : 'primary') + ' small';
+  }
+
+  $('cfgProfileForm').classList.toggle('hidden', !form);
+  if (form) {
+    const taken = profileNameTaken();
+    $('cfgProfileProblem').textContent = taken;
+    $('cfgProfileProblem').classList.toggle('hidden', !taken);
+    $('cfgProfileRequestRow').classList.toggle('hidden', profileForm.kind === 'rename');
+    const R = readRequest();
+    $('cfgProfileRequestText').textContent = 'Include Chat Requests (temperature ' + R.temperature + ', top-p ' + R.topP + ', …)';
+    $('cfgProfileCommit').textContent = profileForm.kind === 'rename' ? 'Rename' : 'Save';
+    $('cfgProfileCommit').disabled = !!taken || !$('cfgProfileName').value.trim();
+  }
+
+  $('cfgProfileFit').classList.toggle('hidden', !spill);
+  if (spill) {
+    $('cfgProfileFitText').textContent = '⚠ ' + lastMemoryView.headline;
+    const fix = (lastMemoryView.fixes || [])[0];
+    $('cfgProfileFitBtn').classList.toggle('hidden', !fix);
+    $('cfgProfileFitBtn').title = fix ? fix.label + ' → ' + fix.detail : '';
+  }
+
+  const picks = { draft: 'pickDraftModel', mmproj: 'pickMmproj', ple: 'pickPle', lora: 'pickLora', template: 'pickChatTemplate' };
+  $('cfgProfileNotices').replaceChildren(...(profilePick ? [] : v.notices).map(n => {
+    const line = document.createElement('div');
+    line.className = 'cfg-line cfg-missing';
+    const acts = part('cfg-acts');
+    const act = (label: string, go: () => void) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'link-btn';
+      b.textContent = label;
+      b.addEventListener('click', go);
+      acts.appendChild(b);
+    };
+    if (picks[n.kind]) act('Choose file…', () => { flushLoad(); vscode.postMessage({ type: picks[n.kind] }); });
+    act('Remove from profile', () => profileAction('forgetMissing', { kind: n.kind }));
+    line.replaceChildren(part('', n.text), acts);
+    return line;
+  }));
+
+  $('cfgProfileNote').classList.toggle('hidden', form || !v.note || !!profilePick);
+  $('cfgProfileNoteText').textContent = v.note?.text || '';
+  $('cfgProfileUndo').textContent = v.note?.action || '';
+  fitProfileChips();
+}
+
+/**
+ * At most two lines of chips. The first ones, the active one and "+" keep their
+ * place; the rest moves into "+N more".
+ */
+function fitProfileChips() {
+  const chips = $('cfgProfileChips');
+  const all = Array.from(chips.children as HTMLCollectionOf<HTMLElement>);
+  const more = all.find(b => b.dataset.profile === 'more');
+  const own = all.filter(b => b.dataset.profile !== 'more' && b.dataset.profile !== 'add');
+  if (!more || !chips.offsetWidth) return;
+  for (const b of own) b.classList.remove('gone');
+  more.classList.add('gone');
+  const lines = () => new Set(all.filter(b => !b.classList.contains('gone')).map(b => b.offsetTop)).size;
+  for (let i = own.length - 1; i > 0 && lines() > 2; i--) {
+    if (own[i].classList.contains('active')) continue;
+    own[i].classList.add('gone');
+    more.classList.remove('gone');
+    more.textContent = '+' + own.filter(b => b.classList.contains('gone')).length + ' more ▾';
+  }
+}
+if (typeof ResizeObserver === 'function') new ResizeObserver(fitProfileChips).observe($('cfgProfileChips'));
+
+$('cfgProfileChips').addEventListener('click', function (e) {
+  const b = e.target.closest ? e.target.closest('[data-profile]') : null;
+  const v = lastPayload?.profiles;
+  if (!b || !v) return;
+  const id = b.dataset.profile;
+  if (id === 'add') { closePlaceMenus(); return openProfileForm('new', v.suggestion); }
+  if (id === 'more') {
+    const gone = Array.from(b.parentElement.querySelectorAll('.chip.gone') as NodeListOf<HTMLElement>, c => c.dataset.profile);
+    return togglePlaceMenu('cfgProfileMenu', b, v.items.filter(i => gone.includes(i.id))
+      .map(i => ({ label: i.name, detail: i.detail + ' · ' + speedText(i.speed), pick: () => pickProfile(i.id) })));
+  }
+  if (id !== v.active) { closePlaceMenus(); return pickProfile(id); }
+  if (id !== 'auto') togglePlaceMenu('cfgProfileMenu', b, profileMenuItems());
+});
+$('cfgProfileUpdate').addEventListener('click', () => profileAction('updateProfile'));
+$('cfgProfileSave').addEventListener('click', () => openProfileForm('new', lastPayload.profiles.suggestion));
+$('cfgProfileRevert').addEventListener('click', () => profileAction('revertProfile'));
+$('cfgProfileUndo').addEventListener('click', () => profileAction('undoProfile'));
+$('cfgProfileFitBtn').addEventListener('click', () => {
+  const fix = (lastMemoryView?.fixes || [])[0];
+  if (fix) applyLoadPatch(fix.patch);
+});
+$('cfgProfileName').addEventListener('input', renderProfiles);
+$('cfgProfileName').addEventListener('keydown', function (e) {
+  if (e.key === 'Enter') commitProfileForm();
+  else if (e.key === 'Escape') closeProfileForm();
+});
+$('cfgProfileCommit').addEventListener('click', commitProfileForm);
+$('cfgProfileCancel').addEventListener('click', closeProfileForm);
+
+function gpuMenuItems(value: string, place: (to: string) => void): PlaceMenuItem[] {
+  return (gpuInfos || []).map((g, i) => {
+    // Estimate for cards the current settings use; what the driver reports for idle ones.
+    const used = (lastMemoryView?.devices || []).find(d => d.gpuIndex === i)?.usedBytes ?? g.usedBytes ?? 0;
+    const free = g.totalBytes - used;
+    return {
+      label: gpuLabel(g, i),
+      detail: free > 0 ? '~' + fmtBytes(free) + ' free' : 'full',
+      active: g.llamaDeviceId === value,
+      pick: () => place(g.llamaDeviceId),
+    };
+  });
+}
+function draftMethodItems(): PlaceMenuItem[] {
+  const current = $('speculativeMode').value;
+  const mtp = hasBakedMtp() || sidecarMtpAvailable();
+  const dflash = hasDflashDraft();
+  const mtpDetail = hasBakedMtp() ? 'built into this model' : 'separate draft model';
+  const pickDraft = () => { flushLoad(); vscode.postMessage({ type: 'pickDraftModel' }); };
+  const use = (mode: string) => () => { setDraftMode(mode); flushLoad(); };
+  const item = (mode: string, detail: string, pick = use(mode)): PlaceMenuItem =>
+    ({ label: draftModeLabel(mode), detail, active: current === mode, pick });
+  return [
+    ...(mtp ? [item('mtp', mtpDetail)] : []),
+    // Without a draft model DFlash cannot run, so its entry asks for one.
+    dflash ? item('dflash', baseFileName(draftPath())) : item('dflash', 'choose a draft model…', pickDraft),
+    item('ngram', 'no draft model needed'),
+    ...(mtp ? [item('ngram-mtp', mtpDetail)] : []),
+    ...(dflash ? [item('ngram-dflash', baseFileName(draftPath()))] : []),
+    { label: 'Choose draft GGUF…', pick: pickDraft },
+    { label: 'Find matching drafts…', detail: 'in Advanced settings', pick: () => {
+      if (!modeUsesDflash(current)) setDraftMode(current.startsWith('ngram') ? 'ngram-dflash' : 'dflash');
+      flushLoad();
+      vscode.postMessage({ type: 'openAdvanced' });
+    } },
+  ];
 }
 
 function applyCpuOnlyUi(cpuOnly) {
@@ -2126,7 +2621,7 @@ function applyDualGpuUi(L) {
   );
   const pct = Math.min(90, Math.max(10, Math.round(share * 100)));
   const range = $('tensorSplitRange');
-  if (range && document.activeElement !== range) range.value = String(pct);
+  if (range && !fieldFocused('tensorSplitRange')) range.value = String(pct);
   syncTensorSplitEnabled();
   return isLegacyGpu0FirstSplit(L.tensorSplit) && clampMainGpu(L.mainGpu ?? 0, n) > 0;
 }
@@ -2528,7 +3023,7 @@ const loadFieldIds = [
   'chatTemplateName', 'chatTemplateJinja',
   'ropeBaseAuto', 'ropeFreqBase', 'ropeScaleAuto', 'ropeFreqScale',
   'seedRandom', 'seed', 'speculativeMode', 'maxDraftTokens', 'minDraftTokens',
-  'draftProbability', 'draftGpuOffload', 'draftSampling', 'draftBatchSize', 'moeCacheMiB', 'moeCacheCpuPercent',
+  'draftProbability', 'dflashProbability', 'draftGpuOffload', 'draftSampling', 'draftBatchSize', 'moeCacheMiB', 'moeCacheCpuPercent',
   'ngramVariant', 'ngramSizeN', 'ngramSizeNRange', 'ngramSizeM', 'ngramMinHits',
   'tensorSplitRange', 'splitMode', 'mainGpu'
 ];
@@ -2546,7 +3041,8 @@ const ADV_KEYS = new Set([
   'unifiedKvCache', 'contextCheckpoints', 'cacheReuse', 'cacheRamMiB', 'mmprojDevice', 'draftDevice', 'reasoningFormat', 'reasoningBudget',
   'chatTemplateSource', 'chatTemplateName', 'chatTemplateFile', 'chatTemplateJinja',
   'ropeFreqBase', 'ropeFreqScale', 'seed', 'speculativeMode', 'ngramVariant', 'ngramSizeN',
-  'ngramSizeM', 'ngramMinHits', 'maxDraftTokens', 'minDraftTokens', 'draftProbability', 'draftGpuOffload', 'draftSampling', 'draftBatchSize',
+  'ngramSizeM', 'ngramMinHits', 'maxDraftTokens', 'minDraftTokens', 'draftProbability', 'dflashProbability', 'draftGpuOffload', 'draftSampling', 'draftBatchSize',
+  'overthinkingPenalty', 'overthinkingPenaltyStrength',
 ]);
 const ADV_ALIAS = {
   reasoningBudgetUnlimited: 'reasoningBudget', ropeBaseAuto: 'ropeFreqBase', ropeScaleAuto: 'ropeFreqScale',
@@ -2569,7 +3065,7 @@ function refreshAdvancedMarks() {
     : 'Use 1 for a single chat. Without unified KV, context is divided across slots: ' + context.toLocaleString() + ' / ' + slots + ' ≈ ' + Math.floor(context / slots).toLocaleString() + ' tokens per request.';
   const body = $('advancedBody');
   if (!body) return;
-  const L = readLoad();
+  const L = { ...readRequest(), ...readLoad() };
   const query = String(($('advFilter') && $('advFilter').value) || '').trim().toLowerCase();
   const changedOnly = !!($('advChangedOnly') && $('advChangedOnly').checked);
   const filtering = !!query || changedOnly;
@@ -2617,8 +3113,9 @@ function saveUiState() {
   const open = folds.filter((d) => d.open).map((d) => d.id);
   // Folds that start open are remembered by being closed instead.
   const closed = folds.filter((d) => !d.open && d.hasAttribute('data-default-open')).map((d) => d.id);
-  vscode.setState({ open: open, closed: closed, scrollY: window.scrollY, librarySort: lib.sort });
+  vscode.setState({ open: open, closed: closed, scrollY: window.scrollY, librarySort: lib.sort, draftMode: { ...draftModeUsed } });
 }
+if (savedUi.draftMode) Object.assign(draftModeUsed, savedUi.draftMode);
 for (const id of Array.isArray(savedUi.open) ? savedUi.open : []) {
   const d = $(id);
   if (d && d.tagName === 'DETAILS') d.open = true;
@@ -2639,11 +3136,28 @@ window.addEventListener('scroll', () => {
 
 // Request defaults apply to the next chat call (no server reload). Persist on edit.
 let saveRequestTimer = null;
+/** Request settings as last received from the host. Like appliedLoad, so the sidebar and the Advanced tab save only their own edits. */
+let appliedRequest = {};
+function requestChanges() {
+  const cur = readRequest();
+  shownRequest = cur;
+  const changes = {};
+  for (const k of Object.keys(cur)) {
+    if (JSON.stringify(cur[k]) !== JSON.stringify(appliedRequest[k])) changes[k] = cur[k];
+  }
+  appliedRequest = { ...appliedRequest, ...changes };
+  return changes;
+}
+function saveRequestNow() {
+  const changes = requestChanges();
+  if (Object.keys(changes).length) vscode.postMessage({ type: 'saveRequest', payload: changes });
+}
 function scheduleSaveRequest() {
   if (!formReady) return;
+  refreshAdvancedMarks();
   if (saveRequestTimer) clearTimeout(saveRequestTimer);
   saveRequestTimer = setTimeout(() => {
-    vscode.postMessage({ type: 'saveRequest', payload: readRequest() });
+    saveRequestNow();
   }, 250);
 }
 function syncOverthinkingStrength() {
@@ -2654,17 +3168,9 @@ function syncOverthinkingStrength() {
   document.querySelectorAll<HTMLElement>('#otStrengthSeg .seg-btn').forEach((b) => {
     b.classList.toggle('active', Number(b.dataset.v) === Number(strengthText));
   });
-  const panel = $('overthinkingBox');
-  if (panel) panel.classList.toggle('on', on && !(remoteMode && remoteInfo && remoteInfo.isLlamaCpp === false));
   const limitedRemote = remoteMode && remoteInfo && remoteInfo.isLlamaCpp === false;
   if (box) box.disabled = limitedRemote;
-  const quick = $('overthinkingQuick');
-  if (quick) {
-    quick.disabled = limitedRemote;
-    quick.checked = limitedRemote ? false : on;
-  }
-  const quickState = $('overthinkingQuickState');
-  if (quickState) quickState.textContent = !limitedRemote && on ? '−' + strengthText : 'off';
+  $('overthinkingStrengthRow').classList.toggle('locked', !on || limitedRemote);
   const hint = $('overthinkingHint');
   if (hint) {
     hint.textContent = limitedRemote
@@ -2672,12 +3178,6 @@ function syncOverthinkingStrength() {
       : on
         ? 'On. The next chat message subtracts ' + strengthText + ' from Wait, maybe, But and similar words. No server reload.'
         : 'Off. Strength is remembered, but chat requests do not send it.';
-  }
-  const sum = $('copilotSum');
-  if (sum) {
-    let text = (sum.textContent || '').replace(/\s*·\s*overthink −[\d.]+/g, '').replace(/^overthink −[\d.]+(?:\s*·\s*)?/, '').trim();
-    if (on && !limitedRemote) text = text && text !== '—' ? text + ' · overthink −' + strengthText : 'overthink −' + strengthText;
-    sum.textContent = text || '—';
   }
 }
 for (const id of ['temperature', 'topP', 'topK', 'minP', 'repeatPenalty', 'presencePenalty', 'frequencyPenalty', 'maxTokens']) {
@@ -2693,13 +3193,6 @@ if (overthinkingBox) {
     scheduleSaveRequest();
   });
 }
-const overthinkingQuick = $('overthinkingQuick');
-if (overthinkingQuick && overthinkingBox) {
-  overthinkingQuick.addEventListener('change', () => {
-    overthinkingBox.checked = overthinkingQuick.checked;
-    overthinkingBox.dispatchEvent(new Event('change'));
-  });
-}
 document.querySelectorAll<HTMLElement>('#otStrengthSeg .seg-btn').forEach((b) => {
   b.addEventListener('click', () => {
     const strength = $('overthinkingPenaltyStrength');
@@ -2712,6 +3205,14 @@ document.querySelectorAll<HTMLElement>('#otStrengthSeg .seg-btn').forEach((b) =>
 // Header buttons sit inside <summary>; keep a click on them (or on a disabled one) from folding the card.
 const copilotDebugBtns = $('copilotDebugBtns');
 if (copilotDebugBtns) copilotDebugBtns.addEventListener('click', (e) => e.preventDefault());
+
+/** The slider ends at the model's layer count. That means "all", however it was saved, and is no change. */
+function readGpuLayers(): number {
+  const layers = Number($('gpuOffload').value);
+  const blocks = lastPayload?.capabilities?.blockCount || 0;
+  if (!blocks || layers < blocks) return layers;
+  return appliedLoad.gpuOffload >= blocks ? appliedLoad.gpuOffload : 99;
+}
 
 function readLoad() {
   const ropeBaseAuto = $('ropeBaseAuto').checked;
@@ -2728,7 +3229,7 @@ function readLoad() {
   }
   return {
     contextLength: Number($('contextLength').value),
-    gpuOffload: Number($('gpuOffload').value),
+    gpuOffload: readGpuLayers(),
     cpuThreads: Number($('cpuThreads').value),
     evalBatchSize: Number($('evalBatchSize').value),
     physicalBatchSize: Number($('physicalBatchSize').value),
@@ -2766,6 +3267,7 @@ function readLoad() {
     maxDraftTokens: Number($('maxDraftTokens').value),
     minDraftTokens: Number($('minDraftTokens').value),
     draftProbability: Number($('draftProbability').value),
+    dflashProbability: Number($('dflashProbability').value),
     draftSampling: $('draftSampling').value || 'auto',
     draftBatchSize: Number($('draftBatchSize').value),
     ngramVariant: ($('ngramVariant') && $('ngramVariant').value) || 'simple',
@@ -2808,11 +3310,9 @@ function setMmprojHint(mmprojPath) {
     const base = p ? (p.split(/[/\\]/).pop() || p).replace(/\.gguf$/i, '') : '';
     const inputs = lastPayload && lastPayload.memInputs;
     const sameFile = !!(lastPayload && lastPayload.state && lastPayload.state.loadSettings.mmprojPath === p);
-    const size = p && sameFile && inputs && inputs.mmprojFileSizeBytes
-      ? ' <span class="sub">· ' + escText(fmtBytes(inputs.mmprojFileSizeBytes)) + '</span>'
-      : '';
-    name.innerHTML = escText(base) + size;
-    name.title = p ? p + '\nReload the server to apply changes. Input support depends on the projector and client.' : '';
+    const size = p && sameFile && inputs && inputs.mmprojFileSizeBytes ? fmtBytes(inputs.mmprojFileSizeBytes) : '';
+    name.textContent = base.replace(/^mmproj[-_.]?(?=.)/i, '');
+    $('pickMmprojBtn').title = p ? p + (size ? ' · ' + size : '') + '\nClick to choose another projector. Reload the server to apply changes. Input support depends on the projector and client.' : '';
   }
   syncMmprojOffloadUi(cpuOnlyLive());
 }
@@ -2957,8 +3457,6 @@ function applySpecUi(bakedMtp, sidecarMtp) {
   if (maxName) maxName.textContent = isMtp ? 'MTP max draft tokens' : 'DFlash max draft tokens';
   const minName = $('specDraftMinName');
   if (minName) minName.textContent = 'MTP min draft tokens';
-  const pName = $('specDraftPName');
-  if (pName) pName.textContent = isMtp ? 'MTP draft probability' : 'DFlash draft probability';
   const modelName = $('specDraftModelName');
   if (modelName) modelName.textContent = isMtp ? 'MTP draft model' : 'DFlash draft model';
   const nglName = $('specDraftNglName');
@@ -2974,16 +3472,18 @@ function applySpecUi(bakedMtp, sidecarMtp) {
   }
   for (const id of ['draftProbability']) {
     const el = $(id);
-    if (el) el.disabled = !showDraftKnobs;
+    if (el) el.disabled = !showMtpKnobs;
   }
-  for (const id of ['specDraftMaxRow', 'specDraftPRow']) {
+  $('dflashProbability').disabled = !isDflash;
+  $('specDflashPRow').classList.toggle('hidden', !isDflash);
+  for (const id of ['specDraftMaxRow']) {
     const row = $(id);
     if (row) {
       row.style.opacity = showDraftKnobs ? '1' : '0.55';
       row.classList.toggle('hidden', !showDraftKnobs);
     }
   }
-  for (const id of ['specDraftMinRow']) {
+  for (const id of ['specDraftMinRow', 'specDraftPRow']) {
     const row = $(id);
     if (row) {
       row.style.opacity = showMtpKnobs ? '1' : '0.55';
@@ -3117,26 +3617,26 @@ function syncPerformanceFeatureUi() {
     ? 'Inactive: requires CPU MoE experts in GPU-assigned layers; Tensor split is unsupported.'
     : '0 = off. On Vulkan this measured slower than giving the same VRAM to fewer CPU MoE layers; prefer lowering CPU MoE first.';
   for (const [id, feature, hintId, help] of [
-    ['draftSampling', 'draftSampling', 'draftSamplingHint', 'Auto: probabilistic for MTP when supported; DFlash keeps its default.'],
+    ['draftSampling', 'draftSampling', 'draftSamplingHint', 'Auto: probabilistic when supported. Plain DFlash drafts stay greedy; DFlash2 drafts need llama.cpp b11834.'],
     ['draftBatchSize', 'draftUbatch', 'draftBatchHint', '0 = inherit the main physical batch size. Smaller can save draft VRAM.'],
   ]) {
     const el = $(id);
-    const mtpOnly = id === 'draftSampling' && !['mtp', 'ngram-mtp'].includes($('speculativeMode').value);
-    if (el) el.disabled = remote || !f[feature] || mtpOnly;
+    if (el) el.disabled = remote || !f[feature];
     const hint = $(hintId);
-    if (hint) hint.textContent = remote || !f[feature] ? suffix : mtpOnly
-      ? 'Applies to MTP only. DFlash keeps its default; flag support alone cannot verify DFlash2 compatibility.' : help;
+    if (hint) hint.textContent = remote || !f[feature] ? suffix : help;
   }
+  syncPlacementUi();
+  renderModelStatus();
 }
 
 function fieldFocused(id) {
   const el = $(id);
-  return !!(el && document.activeElement === el);
+  return !!(el && !rebinding && document.activeElement === el);
 }
 /** Leave the control the user is editing alone. Background pushes must not revert it. */
 function setField(id, value) {
   const el = $(id);
-  if (!el || document.activeElement === el) return;
+  if (!el || fieldFocused(id)) return;
   const next = value == null ? '' : String(value);
   if (el.value !== next) el.value = next;
 }
@@ -3147,27 +3647,34 @@ function setPair(id, rangeId, value) {
 }
 function setChecked(id, on) {
   const el = $(id);
-  if (!el || document.activeElement === el) return;
+  if (!el || fieldFocused(id)) return;
   el.checked = !!on;
 }
 function setDisabled(id, disabled) {
   const el = $(id);
-  if (!el || document.activeElement === el) return;
+  if (!el || fieldFocused(id)) return;
   el.disabled = !!disabled;
 }
 
 function applyState(payload) {
   const s = payload.state;
-  const L = s.loadSettings;
-  const R = s.requestSettings;
+  const filledFor = JSON.stringify([s.selectedModelPath, payload.profiles?.active]);
+  const sameForm = formReady && filledFor === shownFor;
+  const loadEdits = sameForm ? changedKeys(readLoad(), shownLoad) : {};
+  const requestEdits = sameForm ? changedKeys(readRequest(), shownRequest) : {};
+  const L = { ...s.loadSettings, ...loadEdits };
+  const R = { ...s.requestSettings, ...requestEdits };
+  rebinding = formReady && !sameForm;
+  shownFor = filledFor;
   const status = payload.status;
   const hasModel = !!(s.selectedModelPath);
   const caps = payload.capabilities;
   mtpSidecarPath = payload.mtpSidecarPath || '';
   lastPayload = payload;
+  profilePick = '';
   applyRemoteChrome(payload);
   pendingChanges = Array.isArray(payload.changes) ? payload.changes : [];
-  loadDefaults = payload.defaults || {};
+  loadDefaults = { ...payload.requestDefaults, ...payload.defaults };
   gpuInfos = Array.isArray(payload.gpus) ? payload.gpus : [];
 
   applyCapabilities(caps);
@@ -3507,6 +4014,7 @@ function applyState(payload) {
   setField('maxDraftTokens', L.maxDraftTokens);
   setField('minDraftTokens', L.minDraftTokens);
   setField('draftProbability', L.draftProbability);
+  setField('dflashProbability', L.dflashProbability);
   setField('draftSampling', L.draftSampling || 'auto');
   setField('draftBatchSize', L.draftBatchSize ?? 0);
   setField('cacheRamMiB', L.cacheRamMiB ?? '');
@@ -3541,7 +4049,18 @@ function applyState(payload) {
   highlightPreset();
 
   memInputs = payload.memInputs || null;
-  appliedLoad = { ...L };
+  appliedLoad = { ...s.loadSettings };
+  appliedRequest = { ...s.requestSettings };
+  // The focused control kept its value. Unless it was edited, that is no change to send later.
+  const focused = (sameForm && (document.activeElement as HTMLElement | null)?.id) || '';
+  const focusedKeys = focused ? CONTROL_KEYS[focused] ?? [focused.replace(/Range$/, '')] : [];
+  if (focused) {
+    const [load, request] = [readLoad(), readRequest()];
+    for (const key of focusedKeys) {
+      if (key in load && !(key in loadEdits)) appliedLoad[key] = load[key];
+      if (key in request && !(key in requestEdits)) appliedRequest[key] = request[key];
+    }
+  }
   formReady = true;
   const splitDirty = applyDualGpuUi(L);
   applyCpuOnlyUi(!!payload.cpuOnly || payload.selectedUiBackend === 'cpu');
@@ -3556,6 +4075,13 @@ function applyState(payload) {
   renderHeader();
   if (splitDirty) scheduleSaveLoad();
   if (splitDirty || draftChoices.length) requestEstimate();
+  rebinding = false;
+  shownLoad = { ...readLoad(), ...Object.fromEntries(Object.keys(loadEdits).map(k => [k, s.loadSettings[k]])) };
+  shownRequest = { ...readRequest(), ...Object.fromEntries(Object.keys(requestEdits).map(k => [k, s.requestSettings[k]])) };
+  // Save them, even if an action stopped the timer. A control still being typed in saves itself.
+  const save = (edits: object) => Object.keys(edits).length > 0 && !focusedKeys.some(k => k in edits);
+  if (save(loadEdits)) scheduleSaveLoad();
+  if (save(requestEdits)) scheduleSaveRequest();
   if (!scrollRestored) {
     scrollRestored = true;
     if (savedUi.scrollY > 0) window.scrollTo(0, savedUi.scrollY);
@@ -3688,15 +4214,15 @@ if (modelCapsEl) {
 $('reasoningBudgetUnlimited').addEventListener('change', () => {
   $('reasoningBudget').disabled = $('reasoningBudgetUnlimited').checked;
 });
-function recommendedMaxDraftTokens(mode, current, sidecarMtp) {
-  const mtpDefault = sidecarMtp ? 4 : 2;
+function recommendedMaxDraftTokens(mode, current, assistantMtp) {
+  const mtpDefault = assistantMtp ? 4 : 2;
   const n = Number(current) || 0;
   const dflash = mode === 'dflash' || mode === 'ngram-dflash';
   const mtp = mode === 'mtp' || mode === 'ngram-mtp';
   if (dflash) return n <= 4 ? 15 : n;
   if (mtp) {
     if (n <= 0 || n >= 8) return mtpDefault;
-    if (sidecarMtp && n === 2) return 4;
+    if (assistantMtp && n === 2) return 4;
     return n;
   }
   return n;
@@ -3767,7 +4293,9 @@ function renderDraftFits(fits: DraftFits) {
 function selectedDflash() {
   const choice = draftChoices[Number($('dflashChoices').value)];
   if (!choice) return;
-  $('dflashSource').textContent = choice.source + ' · ' + choice.name + ' · ' + fmtBytes(choice.size) + ' on disk';
+  $('dflashSource').textContent = choice.source + ' · ' + choice.name + ' · ' + fmtBytes(choice.size) + ' on disk' +
+    (choice.madeFor ? ' · Made for ' + choice.madeFor + ', so it may predict this variant less well.' : '');
+  $('dflashSource').title = choice.folder || '';
   const fit = draftFits?.rows[Number($('dflashChoices').value)];
   $('moveDraftBtn').classList.toggle('hidden', !fit?.alternative);
   if (fit?.alternative) $('moveDraftBtn').textContent = 'Run draft on ' + fit.alternative.label;
@@ -3800,18 +4328,22 @@ $('useDflashBtn').addEventListener('click', () => {
   vscode.postMessage({ type: 'useDflash', requestId: draftRequestId, model: draftSearchModel,
     index: Number($('dflashChoices').value), payload: loadChanges() });
 });
+/** Settings that follow the drafting method. */
+function speculativeModeChanged() {
+  const maxEl = $('maxDraftTokens');
+  if (maxEl) {
+    maxEl.value = String(recommendedMaxDraftTokens(
+      $('speculativeMode').value,
+      Number(maxEl.value),
+      !!lastPayload?.mtpAssistant
+    ));
+  }
+  applySpecUi(!!(memInputs && memInputs.nextnPredictLayers > 0), sidecarMtpAvailable());
+}
 const speculativeModeEl = $('speculativeMode');
 if (speculativeModeEl) {
   speculativeModeEl.addEventListener('change', () => {
-    const maxEl = $('maxDraftTokens');
-    if (maxEl) {
-      maxEl.value = String(recommendedMaxDraftTokens(
-        speculativeModeEl.value,
-        Number(maxEl.value),
-        sidecarMtpAvailable()
-      ));
-    }
-    applySpecUi(!!(memInputs && memInputs.nextnPredictLayers > 0), sidecarMtpAvailable());
+    speculativeModeChanged();
     if (['dflash', 'ngram-dflash'].includes(speculativeModeEl.value) && !draftSearchModel) findDflash();
   });
 }
@@ -3833,14 +4365,14 @@ if (ngramVariantEl) {
 const pickDraftBtn = $('pickDraftModelBtn');
 if (pickDraftBtn) {
   pickDraftBtn.addEventListener('click', () => {
-    if (saveLoadTimer) clearTimeout(saveLoadTimer);
+    flushEdits();
     vscode.postMessage({ type: 'pickDraftModel' });
   });
 }
 const clearDraftBtn = $('clearDraftModelBtn');
 if (clearDraftBtn) {
   clearDraftBtn.addEventListener('click', () => {
-    if (saveLoadTimer) clearTimeout(saveLoadTimer);
+    flushEdits();
     setDraftModelHint('');
     vscode.postMessage({ type: 'clearDraftModel' });
   });
@@ -3956,30 +4488,30 @@ if (loraList) {
 }
 const pickLoraBtn = $('pickLoraBtn');
 if (pickLoraBtn) pickLoraBtn.addEventListener('click', () => {
-  if (saveLoadTimer) clearTimeout(saveLoadTimer);
+  flushEdits();
   vscode.postMessage({ type: 'pickLora' });
 });
 const pickMmprojBtn = $('pickMmprojBtn');
 const pickPleBtn = $('pickPleBtn');
 if (pickPleBtn) pickPleBtn.addEventListener('click', () => {
-  if (saveLoadTimer) clearTimeout(saveLoadTimer);
+  flushEdits();
   vscode.postMessage({ type: 'pickPle' });
 });
 const clearPleBtn = $('clearPleBtn');
 if (clearPleBtn) clearPleBtn.addEventListener('click', () => {
-  if (saveLoadTimer) clearTimeout(saveLoadTimer);
+  flushEdits();
   vscode.postMessage({ type: 'clearPle' });
 });
 if (pickMmprojBtn) {
   pickMmprojBtn.addEventListener('click', () => {
-    if (saveLoadTimer) clearTimeout(saveLoadTimer);
+    flushEdits();
     vscode.postMessage({ type: 'pickMmproj' });
   });
 }
 const clearMmprojBtn = $('clearMmprojBtn');
 if (clearMmprojBtn) {
   clearMmprojBtn.addEventListener('click', () => {
-    if (saveLoadTimer) clearTimeout(saveLoadTimer);
+    flushEdits();
     setMmprojHint('');
     vscode.postMessage({ type: 'clearMmproj' });
   });
@@ -3995,11 +4527,11 @@ if (viewResponseBtn) {
 }
 const resetAdvancedBtn = $('resetAdvancedBtn');
 if (resetAdvancedBtn) {
-  resetAdvancedBtn.addEventListener('click', () => vscode.postMessage({ type: 'resetAdvancedLoad' }));
+  resetAdvancedBtn.addEventListener('click', () => { flushEdits(); vscode.postMessage({ type: 'resetAdvancedLoad' }); });
 }
 const resetRequestBtn = $('resetRequestBtn');
 if (resetRequestBtn) {
-  resetRequestBtn.addEventListener('click', () => vscode.postMessage({ type: 'resetRequestDefaults' }));
+  resetRequestBtn.addEventListener('click', () => { flushEdits(); vscode.postMessage({ type: 'resetRequestDefaults' }); });
 }
 const prToggle = $('promptReplacementsEnabled');
 if (prToggle) {
@@ -4110,7 +4642,7 @@ function launch(action: string) {
     return;
   }
   vscode.postMessage({ type: action, payload: loadChanges() });
-  vscode.postMessage({ type: 'saveRequest', payload: readRequest() });
+  saveRequestNow();
 }
 $('primaryBtn').addEventListener('click', () => launch($('primaryBtn').dataset.action));
 $('reloadIconBtn').addEventListener('click', () => {
@@ -4121,14 +4653,13 @@ $('reloadIconBtn').addEventListener('click', () => {
   launch('reload');
 });
 function discardPendingChanges() {
-  if (saveLoadTimer) {
-    clearTimeout(saveLoadTimer);
-    saveLoadTimer = null;
-  }
+  // The edits go into the store first: Discard then replaces all of it, or the form would keep them.
+  flushEdits();
   vscode.postMessage({ type: 'discardChanges' });
 }
 $('discardBtn').addEventListener('click', discardPendingChanges);
 $('modelDiscardBtn').addEventListener('click', () => {
+  if ($('modelDiscardBtn').dataset.scope !== 'attachments') return discardPendingChanges();
   clearTimeout(saveLoadTimer);
   saveLoadTimer = null;
   vscode.postMessage({ type: 'discardAttachments', payload: formReady ? loadChanges() : undefined });
@@ -4143,7 +4674,9 @@ $('dirtyToggle').addEventListener('click', () => {
   toggle.classList.toggle('open', open);
 });
 $('stopBtn').addEventListener('click', () => vscode.postMessage({ type: 'stop' }));
-$('openAdvancedBtn').addEventListener('click', () => vscode.postMessage({ type: 'openAdvanced' }));
+for (const id of ['openAdvancedBtn', 'openRemoteAdvancedBtn']) {
+  $(id).addEventListener('click', () => vscode.postMessage({ type: 'openAdvanced' }));
+}
 if (VIEW === 'advanced') {
   // The tab is the Advanced section: always open, focus the search.
   const fold = $('advancedFold');
@@ -4359,15 +4892,27 @@ document.querySelectorAll<HTMLElement>('[data-model-reload]').forEach(function (
     launch('reload');
   });
 });
-document.querySelectorAll<HTMLElement>('#mmprojSeg .seg-btn').forEach(function (b) {
-  b.addEventListener('click', function () {
-    const el = $('mmprojOffloadToGpu');
-    const want = b.dataset.mm === 'gpu';
-    if (!el || el.disabled || el.checked === want) return;
-    el.checked = want;
-    el.dispatchEvent(new Event('change'));
-    syncMmprojOffloadUi(cpuOnlyLive());
+for (const [segId, menuId, deviceId, place] of [
+  ['mmprojSeg', 'mmprojMenu', 'mmprojDevice', placeProjector],
+  ['draftSeg', 'draftMenu', 'draftDevice', placeDraft],
+] as const) {
+  $(segId).addEventListener('click', function (e) {
+    const b = e.target.closest ? e.target.closest('.seg-btn') : null;
+    if (!b) return;
+    if (b.dataset.place === 'menu') return togglePlaceMenu(menuId, b, gpuMenuItems(b.classList.contains('active') ? $(deviceId).value : '', place));
+    closePlaceMenus();
+    if (!b.classList.contains('active')) place(b.dataset.place);
   });
+}
+for (const id of ['draftMethodBtn', 'addDraftBtn']) {
+  $(id).addEventListener('click', () => togglePlaceMenu('draftMenu', $(id), draftMethodItems()));
+}
+document.addEventListener('click', function (e) {
+  const target = e.target as Element | null;
+  if (placeMenuOpener && !placeMenuOpener.contains(target) && !target?.closest?.('.place-menu')) closePlaceMenus();
+});
+document.addEventListener('keydown', function (e) {
+  if (e.key === 'Escape' && placeMenuOpener) closePlaceMenus(true);
 });
 $('attachMmprojBtn').addEventListener('click', () => vscode.postMessage({ type: 'pickMmproj' }));
 $('libraryList').addEventListener('click', onLibraryClick);
@@ -4618,6 +5163,10 @@ window.addEventListener('message', (event: MessageEvent<ToWebviewMessage>) => {
     configDirty = starting ? false : !!p.configDirty;
     if (Array.isArray(p.localServers)) foundServers = p.localServers;
     pendingChanges = Array.isArray(p.changes) ? p.changes : [];
+    if (lastPayload && 'profiles' in p) {
+      lastPayload.profiles = p.profiles;
+      lastPayload.runningProfile = p.runningProfile;
+    }
     updatePrimaryAction();
     renderStatusUi({
       ready: httpUp,

@@ -408,8 +408,8 @@ export function buildServerArgs(
     args.push("--model-draft", settings.draftModelPath);
     args.push("--spec-draft-n-max", String(effectiveMaxDraftTokens(settings)));
     args.push("--spec-draft-ngl", String(settings.draftGpuOffload));
-    if (settings.draftProbability > 0) {
-      args.push("--spec-draft-p-min", String(settings.draftProbability));
+    if (settings.dflashProbability > 0) {
+      args.push("--spec-draft-p-min", String(settings.dflashProbability));
     }
     // Quantized draft KV collapses acceptance (llama.cpp#25725); keep f16.
     args.push("--cache-type-k-draft", "f16");
@@ -462,9 +462,10 @@ export function effectiveMoeCacheMiB(settings: LlamaLoadSettings, caps?: ModelCa
 }
 
 export function effectiveDraftSampling(settings: LlamaLoadSettings): "greedy" | "probabilistic" | undefined {
-  // Help advertises this flag on engines predating DFlash2 probabilistic
-  // support. Do not infer technique support from the shared flag alone.
-  if (!speculativeUsesMtp(settings.speculativeMode)) return undefined;
+  // Safe for every DFlash draft: only DFlash2 (llama.cpp b11834, #30663) and some
+  // DSpark drafts sample. Others leave the draft distribution empty, and the
+  // server then verifies greedily as before.
+  if (!speculativeUsesMtp(settings.speculativeMode) && !speculativeUsesDflash(settings.speculativeMode)) return undefined;
   if (settings.draftSampling === "greedy" || settings.draftSampling === "probabilistic") return settings.draftSampling;
   return "probabilistic";
 }
@@ -531,9 +532,6 @@ export function performanceFeatureNotes(settings: LlamaLoadSettings, features: L
   }
   if (neuralDraft && settings.draftBatchSize > 0 && !features.draftUbatch) {
     notes.push("Draft batch override is inactive: this llama.cpp binary does not advertise --spec-draft-n-ubatch.");
-  }
-  if (speculativeUsesDflash(settings.speculativeMode) && settings.draftSampling === "probabilistic") {
-    notes.push("Draft sampling selection is inactive for DFlash: Llama AIO applies it to MTP only, because flag support alone cannot verify DFlash2 probabilistic support.");
   }
   return notes;
 }
@@ -614,8 +612,8 @@ export function serverConfigFingerprint(
     speculativeMode: spec,
     maxDraftTokens: spec === "off" ? 0 : effectiveMaxDraftTokens(settings),
     minDraftTokens: speculativeUsesMtp(spec) ? settings.minDraftTokens : 0,
-    draftProbability:
-      speculativeUsesMtp(spec) || speculativeUsesDflash(spec) ? settings.draftProbability : 0,
+    draftProbability: speculativeUsesMtp(spec) ? settings.draftProbability
+      : speculativeUsesDflash(spec) ? settings.dflashProbability : 0,
     draftSampling: speculativeUsesMtp(spec) || speculativeUsesDflash(spec) ? settings.draftSampling : "auto",
     draftBatchSize: speculativeUsesMtp(spec) || speculativeUsesDflash(spec) ? settings.draftBatchSize : 0,
     draftModelPath:

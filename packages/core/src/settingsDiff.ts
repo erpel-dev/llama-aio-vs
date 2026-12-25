@@ -40,6 +40,7 @@ const LABELS: Partial<Record<keyof LlamaLoadSettings, string>> = {
   maxDraftTokens: "draft max",
   minDraftTokens: "draft min",
   draftProbability: "draft p",
+  dflashProbability: "DFlash draft p",
   draftSampling: "draft sampling",
   draftBatchSize: "draft ubatch",
   draftModelPath: "draft model",
