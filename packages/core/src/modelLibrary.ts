@@ -5,7 +5,7 @@ import type { ConfigAccessor } from "./config";
 import { getModelsDir } from "./paths";
 import { dflashModelName, isDflashFileName, matchesDflashName } from "./dflash";
 import { speculativeUsesDflash, speculativeUsesMtp } from "./types";
-import { isLoraAdapterGguf, isPleOnlyGguf, shardFileNames } from "./ggufMetadata";
+import { isLoraAdapterGguf, isMtpDraftArchitecture, isPleOnlyGguf, readModelCapabilities, shardFileNames } from "./ggufMetadata";
 
 export interface LocalModelEntry {
   path: string;
@@ -632,6 +632,20 @@ function nearbyGgufs(modelPath: string): string[] {
     }
   });
   return files;
+}
+
+/**
+ * A separately trained MTP drafter such as `gemma4-assistant`. Other `mtp-*.gguf`
+ * files hold the model's own next-n head and carry the model's architecture.
+ */
+export function isAssistantMtpDraft(file: string | undefined): boolean {
+  const p = (file || "").trim();
+  if (!p) return false;
+  let architecture: string | undefined;
+  try {
+    architecture = readModelCapabilities(p).architecture;
+  } catch { /* Not readable (yet): go by the name. */ }
+  return architecture ? isMtpDraftArchitecture(architecture) : isMtpSidecarFile({ path: p }) && /gemma/i.test(listingBaseName(p));
 }
 
 /** Cheap check before reading a header: the file or its folder says it is a draft. */

@@ -71,7 +71,8 @@ describe("guarded performance flags", () => {
     assert.equal(argValue(args, "--spec-draft-sampling"), "probabilistic");
     assert.ok(!args.includes("--spec-draft-p-min"), "llama.cpp's default of 0");
     assert.equal(argValue(build({ ...base, dflashProbability: 0.3 }), "--spec-draft-p-min"), "0.3");
-    assert.equal(argValue(build({ speculativeMode: "mtp", dflashProbability: 0.3 }), "--spec-draft-p-min"), "0.75");
+    assert.ok(!build({ speculativeMode: "mtp", dflashProbability: 0.3 }).includes("--spec-draft-p-min"));
+    assert.equal(argValue(build({ speculativeMode: "mtp", draftProbability: 0.6 }), "--spec-draft-p-min"), "0.6");
     assert.equal(argValue(args, "--spec-draft-n-ubatch"), "64");
     assert.equal(argValue(args, "--cache-type-k-draft"), "f16");
     assert.equal(argValue(build({ ...base, draftSampling: "greedy" }), "--spec-draft-sampling"), "greedy");

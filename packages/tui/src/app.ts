@@ -46,7 +46,7 @@ import {
   mainWeightShareFromSplit,
   isLegacyGpu0FirstSplit,
   alignTensorSplitToMainGpu,
-  isMtpSidecarFile,
+  isAssistantMtpDraft,
   recommendedMaxDraftTokens,
   recommendedNgramSizes,
   speculativeUsesDflash,
@@ -1406,7 +1406,7 @@ export async function runApp(services: AppServices): Promise<void> {
       const load = services.store.getState().loadSettings;
       await services.store.updateLoadSettings({
         speculativeMode: mode,
-        maxDraftTokens: recommendedMaxDraftTokens(mode, load.maxDraftTokens, isMtpSidecarFile({ path: load.draftModelPath })),
+        maxDraftTokens: recommendedMaxDraftTokens(mode, load.maxDraftTokens, isAssistantMtpDraft(load.draftModelPath)),
       });
       return;
     }

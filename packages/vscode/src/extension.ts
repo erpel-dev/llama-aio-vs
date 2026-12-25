@@ -41,6 +41,7 @@ import {
   localEndpoint,
   readLocalApiKey,
   chatTemplateFileProblem,
+  isAssistantMtpDraft,
   recommendedMaxDraftTokens,
   speculativeUsesMtp,
   speculativeUsesNgram,
@@ -202,7 +203,7 @@ export function activate(context: vscode.ExtensionContext): void {
         await store.updateLoadSettings({
           draftModelPath: selected,
           speculativeMode: mode,
-          maxDraftTokens: recommendedMaxDraftTokens(mode, cur.maxDraftTokens, true),
+          maxDraftTokens: recommendedMaxDraftTokens(mode, cur.maxDraftTokens, isAssistantMtpDraft(selected)),
         });
         settingsView.postDraftModelSelected(selected);
         settingsView.syncSpeculativeMode();

@@ -17,6 +17,7 @@ import { formatBytes } from "./memoryEstimate";
 import {
   classifyGgufFile,
   invalidateModelLibraryCache,
+  isAssistantMtpDraft,
   isMmprojFileName,
   languageRejectsSidecarMtp,
   listLocalModelEntries,
@@ -113,7 +114,7 @@ export async function attachDownloadedCompanion(
     await store.updateLoadSettings({
       draftModelPath: dest,
       speculativeMode: mode,
-      maxDraftTokens: recommendedMaxDraftTokens(mode, cur.maxDraftTokens, true),
+      maxDraftTokens: recommendedMaxDraftTokens(mode, cur.maxDraftTokens, isAssistantMtpDraft(dest)),
     });
     return "mtp-sidecar";
   }

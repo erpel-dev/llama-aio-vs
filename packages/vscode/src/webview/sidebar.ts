@@ -3894,15 +3894,15 @@ if (modelCapsEl) {
 $('reasoningBudgetUnlimited').addEventListener('change', () => {
   $('reasoningBudget').disabled = $('reasoningBudgetUnlimited').checked;
 });
-function recommendedMaxDraftTokens(mode, current, sidecarMtp) {
-  const mtpDefault = sidecarMtp ? 4 : 2;
+function recommendedMaxDraftTokens(mode, current, assistantMtp) {
+  const mtpDefault = assistantMtp ? 4 : 2;
   const n = Number(current) || 0;
   const dflash = mode === 'dflash' || mode === 'ngram-dflash';
   const mtp = mode === 'mtp' || mode === 'ngram-mtp';
   if (dflash) return n <= 4 ? 15 : n;
   if (mtp) {
     if (n <= 0 || n >= 8) return mtpDefault;
-    if (sidecarMtp && n === 2) return 4;
+    if (assistantMtp && n === 2) return 4;
     return n;
   }
   return n;
@@ -4015,7 +4015,7 @@ function speculativeModeChanged() {
     maxEl.value = String(recommendedMaxDraftTokens(
       $('speculativeMode').value,
       Number(maxEl.value),
-      sidecarMtpAvailable()
+      !!lastPayload?.mtpAssistant
     ));
   }
   applySpecUi(!!(memInputs && memInputs.nextnPredictLayers > 0), sidecarMtpAvailable());

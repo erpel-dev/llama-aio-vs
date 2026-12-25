@@ -256,19 +256,23 @@ describe("normalizeLoadSettings", () => {
   });
 });
 
-describe("DFlash draft probability", () => {
+describe("draft probability", () => {
   const both = (raw: object) => {
     const s = normalizeLoadSettings(raw);
     return [s.draftProbability, s.dflashProbability];
   };
-  it("replaces the inherited MTP default with 0 but keeps a value the user set", () => {
+  it("replaces the old default of 0.75 with 0 but keeps a value the user set", () => {
     for (const speculativeMode of ["dflash", "ngram-dflash"]) {
-      assert.deepEqual(both({ speculativeMode, draftProbability: 0.75 }), [0.75, 0]);
-      assert.deepEqual(both({ speculativeMode, draftProbability: 0.5 }), [0.75, 0.5]);
-      assert.deepEqual(both({ speculativeMode, draftProbability: 0 }), [0.75, 0]);
+      assert.deepEqual(both({ speculativeMode, draftProbability: 0.75 }), [0, 0]);
+      assert.deepEqual(both({ speculativeMode, draftProbability: 0.5 }), [0, 0.5]);
+      assert.deepEqual(both({ speculativeMode, draftProbability: 0 }), [0, 0]);
       assert.deepEqual(both({ speculativeMode, draftProbability: 0.5, dflashProbability: 0.75 }), [0.5, 0.75], "already separate");
     }
-    assert.deepEqual(both({ speculativeMode: "mtp", draftProbability: 0.5 }), [0.5, 0]);
+    for (const speculativeMode of ["mtp", "ngram-mtp", "off"]) {
+      assert.deepEqual(both({ speculativeMode, draftProbability: 0.75 }), [0, 0]);
+      assert.deepEqual(both({ speculativeMode, draftProbability: 0.5 }), [0.5, 0]);
+      assert.deepEqual(both({ speculativeMode, draftProbability: 0.75, dflashProbability: 0 }), [0.75, 0], "set after the update");
+    }
     const once = normalizeLoadSettings({ speculativeMode: "dflash", draftProbability: 0.5 });
     assert.deepEqual(normalizeLoadSettings(once), once);
   });
@@ -287,7 +291,7 @@ describe("recommendedMaxDraftTokens", () => {
     assert.equal(recommendedMaxDraftTokens("mtp", 3), 3);
   });
 
-  it("uses 4 for sidecar MTP instead of the stock 2", () => {
+  it("uses 4 for an assistant drafter instead of the stock 2", () => {
     assert.equal(recommendedMaxDraftTokens("mtp", 2, true), 4);
     assert.equal(recommendedMaxDraftTokens("mtp", 2, false), 2);
   });

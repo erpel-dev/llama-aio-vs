@@ -6,7 +6,7 @@ Available in both VS Code and the terminal UI. Changes take effect on the next l
 | --- | --- | --- |
 | `moeCacheMiB` | GPU expert cache (MiB), `--moe-cache-mib` | `0` (off) |
 | `draftSampling` | Draft sampling, `--spec-draft-sampling` | `auto` |
-| `draftProbability` | MTP draft probability, `--spec-draft-p-min` | `0.75` |
+| `draftProbability` | MTP draft probability, `--spec-draft-p-min` | `0` |
 | `dflashProbability` | DFlash draft probability, `--spec-draft-p-min` | `0` |
 | `draftBatchSize` | Draft batch size, `--spec-draft-n-ubatch` | `0` (inherit main physical batch) |
 | `plePath` | External PLE-only GGUF, `--shard` / `--ple` | Empty (built-in table) |
@@ -158,9 +158,15 @@ For DFlash, `auto` also passes the flag when the binary advertises it. Only DFla
 
 `--spec-draft-p-min` stops a draft at the first token below this probability. MTP and DFlash have separate values.
 
-DFlash defaults to 0, the llama.cpp default. A DFlash draft is computed as one block, so stopping early saves only verification work. In the [Glimmer 1.5 benchmark](../benchmarks/glimmer-1.5/Glimmer-1.5-benchmark.html), 0 decoded faster than 0.75 at every prompt length: 128 vs 113 tok/s at 4k and 80 vs 62 tok/s at 64k. Earlier versions applied the MTP default of 0.75 to DFlash. That value changes to 0 on update; any other value you set is kept.
+DFlash defaults to 0, the llama.cpp default. A DFlash draft is computed as one block, so stopping early saves only verification work. In the [Glimmer 1.5 benchmark](../benchmarks/glimmer-1.5/Glimmer-1.5-benchmark.html), 0 decoded faster than 0.75 at every prompt length: 128 vs 113 tok/s at 4k and 80 vs 62 tok/s at 64k.
 
-MTP defaults to 0.75.
+MTP also defaults to 0. llama.cpp itself changed its default from 0.75 to 0 [three days after adding MTP](https://github.com/ggml-org/llama.cpp/pull/23269) and warns that a threshold cuts probabilistic drafts short. With the short drafts Llama AIO uses, a published [35B MoE test](https://huggingface.co/peculiar-ragdoll/Tiel-Coder-35B-A3B-GGUF-MTP) measured 94 tok/s at 0 vs 85 at 0.8 with one draft token, and 90 vs 86 with three. A threshold helped with eight. Try one if you raise **Max draft tokens**.
+
+Earlier versions used 0.75 for both methods. That value changes to 0 on update; any other value you set is kept.
+
+## MTP draft length
+
+Llama AIO drafts 2 tokens for an MTP head that is part of the model's own architecture, whether it is built in or in a separate `mtp-*.gguf`, and 4 for a separately trained Gemma 4 assistant. Unsloth [recommends starting at 2](https://unsloth.ai/docs/models/mtp) and found 3 and 4 slower for Qwen4. The best value depends on the hardware, so compare 1 to 4 on yours.
 
 ## Draft batch size
 

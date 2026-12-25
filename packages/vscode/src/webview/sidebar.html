@@ -616,7 +616,7 @@
       <div class="label"><label for="minDraftTokens" class="name tip" id="specDraftMinName" data-flag="--spec-draft-n-min" data-help="Minimum number of draft tokens to use for speculative decoding (default: 0). MTP only.">Min draft tokens</label><input type="number" id="minDraftTokens" min="0" /></div>
     </div>
     <div class="row hidden" id="specDraftPRow">
-      <div class="label"><label for="draftProbability" class="name tip" data-flag="--spec-draft-p-min" data-help="Stop drafting when the next-token probability drops below this (default here: 0.75). Zero uses the server default. Used by MTP. DFlash has its own value.">MTP draft probability</label><input type="number" id="draftProbability" min="0" max="1" step="0.01" /></div>
+      <div class="label"><label for="draftProbability" class="name tip" data-flag="--spec-draft-p-min" data-help="Stop drafting when the next-token probability drops below this. 0 (default) never stops early, which is fastest with short drafts. Try 0.5 or more if you raise Max draft tokens. DFlash has its own value.">MTP draft probability</label><input type="number" id="draftProbability" min="0" max="1" step="0.01" /></div>
     </div>
     <div class="row hidden" id="specDflashPRow">
       <div class="label"><label for="dflashProbability" class="name tip" data-flag="--spec-draft-p-min" data-help="Cut the drafted block at the first token whose probability is below this. 0 (default) keeps the whole block, which was fastest in the Glimmer benchmark: the block is already computed, so cutting it saves little.">DFlash draft probability</label><input type="number" id="dflashProbability" min="0" max="1" step="0.01" /></div>

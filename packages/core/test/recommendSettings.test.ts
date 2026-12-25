@@ -133,7 +133,7 @@ describe("recommendLoadSettings", () => {
     );
     assert.equal(withDflash.speculativeMode, "dflash");
     assert.equal(withDflash.dflashProbability, 0.2);
-    assert.equal(withDflash.draftProbability, 0.75);
+    assert.equal(withDflash.draftProbability, 0);
     assert.equal(withDflash.draftModelPath, "/models/draft.gguf");
   });
 

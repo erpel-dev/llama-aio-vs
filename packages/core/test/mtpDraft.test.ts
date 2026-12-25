@@ -6,6 +6,7 @@ import { after, before, describe, it } from "node:test";
 import {
   classifyGgufFile,
   findSiblingMtpDraft,
+  isAssistantMtpDraft,
   isBakedInMtpNearCopy,
   languageRejectsSidecarMtp,
   isConfidentMtpSidecarPath,
@@ -26,7 +27,7 @@ import { clampLoadSettingsToModel, isMtpDraftArchitecture } from "../src/ggufMet
 import { buildServerArgs, serverConfigFingerprint } from "../src/serverArgs";
 import { estimateMemory } from "../src/memoryEstimate";
 import { recommendLoadSettings } from "../src/recommendSettings";
-import { denseCaps, GiB, loadSettings, argValue, moeCaps } from "./helpers";
+import { denseCaps, GiB, loadSettings, argValue, miniGguf, moeCaps } from "./helpers";
 
 describe("isMtpDraftFileName", () => {
   it("matches Unsloth sidecar names", () => {
@@ -399,6 +400,37 @@ describe("sidecar MTP load path", () => {
       { gpu: { totalBytes: 48 * GiB, usedBytes: 0, name: "test", source: "test" } }
     );
     assert.equal(fromZero.maxDraftTokens, 4);
+  });
+
+  it("drafts 4 tokens for a Gemma assistant and 2 for a next-n head in its own file", t => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "llama-aio-mtp-n-"));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const file = (name: string, architecture: string) => {
+      const p = path.join(dir, name);
+      fs.writeFileSync(p, miniGguf({ "general.architecture": { type: "string", value: architecture } }));
+      return p;
+    };
+    const tokens = (draftModelPath: string, maxDraftTokens: number, caps = denseCaps()) =>
+      recommendLoadSettings(loadSettings({ draftModelPath, maxDraftTokens }), caps,
+        { gpu: { totalBytes: 48 * GiB, usedBytes: 0, name: "test", source: "test" } }).maxDraftTokens;
+    const gemma = file("mtp-gemma-4-12b-it.gguf", "gemma4-assistant");
+    const qwen = file("mtp-Qwen3.8-27B-Q4_0.gguf", "qwen35");
+    assert.equal(isAssistantMtpDraft(gemma), true);
+    assert.equal(isAssistantMtpDraft(qwen), false);
+    assert.equal(isAssistantMtpDraft(file("mtp-gemma-lookalike.gguf", "qwen35")), false, "the header beats the name");
+    assert.equal(isAssistantMtpDraft("/missing/mtp-gemma-4-12B-it.gguf"), true, "the name decides without a header");
+    assert.equal(isAssistantMtpDraft("/missing/mtp-Qwen3.8-27B.gguf"), false);
+    assert.equal(isAssistantMtpDraft(""), false);
+    assert.deepEqual([0, 2, 4, 15].map(n => tokens(gemma, n)), [4, 4, 4, 4]);
+    assert.deepEqual([0, 2, 4, 15].map(n => tokens(qwen, n)), [2, 2, 2, 2]);
+    assert.deepEqual([1, 3].map(n => tokens(qwen, n)), [1, 3], "other values are the user's");
+    assert.equal(tokens("", 4, denseCaps({ nextnPredictLayers: 1 })), 2, "a built-in head after a Gemma model");
+  });
+
+  it("keeps an MTP draft probability of 0 when recommending", () => {
+    const p = (draftProbability: number) => recommendLoadSettings(loadSettings({ speculativeMode: "mtp", draftProbability }),
+      denseCaps({ nextnPredictLayers: 1 }), { gpu: { totalBytes: 48 * GiB, usedBytes: 0, name: "test", source: "test" } }).draftProbability;
+    assert.deepEqual([p(0), p(0.6)], [0, 0.6]);
   });
 
   it("emits --model-draft with --spec-type draft-mtp for a sidecar", () => {

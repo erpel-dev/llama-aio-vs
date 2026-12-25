@@ -697,12 +697,20 @@ describe("Model card placement rows", () => {
     assert.equal(p.el("dflashProbability").value, "0");
     assert.equal(p.el("draftSampling").disabled, false);
     await change("dflashProbability", "0.3");
-    assert.deepEqual(saved(), [0.3, 0.75]);
+    assert.deepEqual(saved(), [0.3, 0]);
     await change("speculativeMode", "mtp");
     assert.deepEqual(rows(), [true, false]);
-    assert.equal(p.el("draftProbability").value, "0.75");
+    assert.equal(p.el("draftProbability").value, "0");
     await change("draftProbability", "0.5");
     assert.deepEqual(saved(), [0.3, 0.5]);
+  });
+
+  it("sets 4 draft tokens for a Gemma assistant and 2 for a Qwen MTP file", async t => {
+    for (const [file, tokens] of [["/m/mtp-gemma-4-12b-it.gguf", 4], ["/m/mtp-Qwen3.8-27B-Q4_0.gguf", 2]]) {
+      const p = await page(t, { speculativeMode: "off", draftModelPath: file, maxDraftTokens: 15 });
+      await p.click("draftSeg", "Auto");
+      assert.deepEqual([p.load().speculativeMode, p.load().maxDraftTokens], ["mtp", tokens], file);
+    }
   });
 
   it("marks both cards when a split model takes the draft with it", async t => {

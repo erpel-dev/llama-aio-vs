@@ -51,6 +51,7 @@ import {
   splitGgufGroupKey,
   findSiblingMtpDraft,
   invalidateModelLibraryCache,
+  isAssistantMtpDraft,
   isMtpSidecarFile,
   readPickerCapabilities,
   removalPathsForQuant,
@@ -1506,6 +1507,9 @@ export class SettingsViewProvider implements vscode.WebviewViewProvider {
           findSiblingMtpDraft(state.selectedModelPath || "") ||
           (isMtpSidecarFile({ path: state.loadSettings.draftModelPath }) ? state.loadSettings.draftModelPath : "") ||
           "",
+        mtpAssistant: !remoteMode && isAssistantMtpDraft(
+          isMtpSidecarFile({ path: state.loadSettings.draftModelPath })
+            ? state.loadSettings.draftModelPath : findSiblingMtpDraft(state.selectedModelPath || "")),
         capabilities: caps
           ? {
               maxContextLength: caps.maxContextLength,

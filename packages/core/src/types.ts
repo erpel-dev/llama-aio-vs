@@ -322,16 +322,17 @@ export function speculativeUsesDflash(mode: string | undefined): boolean {
 }
 
 /**
- * MTP drafts a few extra tokens (baked heads ≈ 2, Gemma sidecar ≈ 4).
+ * MTP drafts a few extra tokens: 2 for a next-n head, built in or in its own file,
+ * and 4 for a Gemma assistant ({@link isAssistantMtpDraft}).
  * DFlash drafts a diffusion block (llama.cpp examples use 15).
  * Switching modes should not keep the other family's leftover.
  */
 export function recommendedMaxDraftTokens(
   mode: SpeculativeMode,
   current: number,
-  sidecarMtp = false
+  assistantMtp = false
 ): number {
-  const mtpDefault = sidecarMtp ? 4 : 2;
+  const mtpDefault = assistantMtp ? 4 : 2;
   const n = Number.isFinite(current) ? current : 0;
   if (speculativeUsesDflash(mode)) {
     if (n <= 4) return 15;
@@ -339,7 +340,7 @@ export function recommendedMaxDraftTokens(
   }
   if (speculativeUsesMtp(mode)) {
     if (n <= 0 || n >= 8) return mtpDefault;
-    if (sidecarMtp && n === 2) return 4;
+    if (assistantMtp && n === 2) return 4;
     return n;
   }
   return n;
@@ -467,11 +468,14 @@ export interface LlamaLoadSettings {
   ngramSizeM: number;
   /** Minimum hits before drafting (--spec-ngram-*-min-hits; llama.cpp default 1) */
   ngramMinHits: number;
-  /** Max draft tokens (--spec-draft-n-max). MTP ≈ 2 (sidecar ≈ 4); DFlash ≈ 15. */
+  /** Max draft tokens (--spec-draft-n-max). MTP ≈ 2 (Gemma assistant ≈ 4); DFlash ≈ 15. */
   maxDraftTokens: number;
   /** Min draft tokens (--spec-draft-n-min). llama.cpp default 0; MTP only. */
   minDraftTokens: number;
-  /** MTP draft probability (--spec-draft-p-min). llama.cpp CLI default is 0; we use 0.75. */
+  /**
+   * MTP draft probability (--spec-draft-p-min). 0 is llama.cpp's default and the
+   * fastest with short drafts; a threshold mostly pays off with long ones.
+   */
   draftProbability: number;
   /**
    * DFlash draft probability (same flag). The block is already computed when the
@@ -613,7 +617,7 @@ export const DEFAULT_LOAD_SETTINGS: LlamaLoadSettings = {
   maxDraftTokens: 2,
   minDraftTokens: 0,
   // General confidence gate. Glimmer DFlash was fastest with the gate disabled.
-  draftProbability: 0.75,
+  draftProbability: 0,
   dflashProbability: 0,
   draftSampling: "auto",
   draftBatchSize: 0,
@@ -700,10 +704,12 @@ export function normalizeLoadSettings(raw: Partial<LlamaLoadSettings> | undefine
   const d = DEFAULT_LOAD_SETTINGS;
   const s = raw || {};
   const evalBatchSize = int(s.evalBatchSize, 32, 1_048_576, d.evalBatchSize);
-  const draftProbability = float(s.draftProbability, 0, 1, d.draftProbability);
-  // Settings saved before DFlash had its own threshold: keep a value the user
-  // changed, but not the MTP default that DFlash used to inherit.
-  const sharedProbability = s.dflashProbability === undefined && speculativeUsesDflash(normalizeSpeculativeMode(s.speculativeMode));
+  // Settings saved before DFlash had its own threshold shared one value with an
+  // old default of 0.75. Replace that default; keep anything else for the active method.
+  const legacyProbability = s.dflashProbability === undefined;
+  const savedProbability = float(s.draftProbability, 0, 1, d.draftProbability);
+  const draftProbability = legacyProbability && savedProbability === 0.75 ? d.draftProbability : savedProbability;
+  const forDflash = legacyProbability && speculativeUsesDflash(normalizeSpeculativeMode(s.speculativeMode));
   return {
     contextLength: int(s.contextLength, 512, MAX_TOKENS_HARD_CAP, d.contextLength),
     gpuOffload: int(s.gpuOffload, 0, 999, d.gpuOffload),
@@ -741,9 +747,8 @@ export function normalizeLoadSettings(raw: Partial<LlamaLoadSettings> | undefine
     ngramMinHits: int(s.ngramMinHits, 1, 64, d.ngramMinHits),
     maxDraftTokens: int(s.maxDraftTokens, 0, 64, d.maxDraftTokens),
     minDraftTokens: int(s.minDraftTokens, 0, 64, d.minDraftTokens),
-    draftProbability: sharedProbability ? d.draftProbability : draftProbability,
-    dflashProbability: sharedProbability && draftProbability !== d.draftProbability
-      ? draftProbability : float(s.dflashProbability, 0, 1, d.dflashProbability),
+    draftProbability: forDflash ? d.draftProbability : draftProbability,
+    dflashProbability: forDflash ? draftProbability : float(s.dflashProbability, 0, 1, d.dflashProbability),
     draftSampling: s.draftSampling === "greedy" || s.draftSampling === "probabilistic"
       ? s.draftSampling : "auto",
     draftBatchSize: int(s.draftBatchSize, 0, 1_048_576, d.draftBatchSize),
