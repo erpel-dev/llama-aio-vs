@@ -29,6 +29,7 @@ export * from "./llamaTimings";
 export * from "./memoryEstimate";
 export * from "./memoryView";
 export * from "./settingsDiff";
+export * from "./settingsProfiles";
 export * from "./modelLibrary";
 export * from "./modelPickerInfo";
 export * from "./modelModes";

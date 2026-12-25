@@ -1058,7 +1058,7 @@ button.link-btn:hover { text-decoration: underline; }
 .model-closed-sum { display: none; flex: 1; min-width: 0; align-items: center; gap: 6px; font-weight: 400; }
 #modelFold:not([open]) > summary .model-closed-sum { display: flex; }
 .mc-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
-.mc-name .q, .model-title .q { color: var(--muted); font-weight: 500; }
+.mc-name .q, .model-title .q, .srv-model .q { color: var(--muted); font-weight: 500; }
 .model-closed-line { display: none; align-items: center; gap: 8px; margin: 2px 0 0 1.1em; font-size: 11px; color: var(--muted); }
 #modelFold:not([open]) ~ .model-closed-line.has-model { display: flex; }
 .model-closed-line .grow { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -1115,6 +1115,32 @@ button.link-btn:hover { text-decoration: underline; }
 .place-menu .menu-item.active { background: color-mix(in srgb, var(--accent) 35%, transparent); }
 .place-menu .menu-item span:first-child { flex: none; }
 .place-menu .menu-item .sub { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-weight: 400; }
+/* Settings profiles of the selected model */
+.cfg-profile { padding: 5px 8px 6px; margin: 0 0 4px; border: 1px solid var(--border); border-radius: 5px; background: color-mix(in srgb, var(--fg) 3%, transparent); font-size: 11px; }
+.cfg-row { display: flex; align-items: flex-start; gap: 8px; }
+.cfg-row .mm-label { color: var(--muted); flex: none; line-height: 20px; }
+.cfg-chips { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; flex: 1; }
+.cfg-chips .chip { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; box-sizing: border-box; height: 20px; padding: 0 8px; line-height: 1; border-radius: 4px; }
+.cfg-chips .chip > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 1.4; }
+.cfg-chips .chip > span + span { flex: none; }
+.cfg-chips .chip.active { background: color-mix(in srgb, var(--accent) 35%, transparent); }
+.cfg-chips .chip.add { border-style: dashed; color: var(--muted); }
+.cfg-chips .chip.gone { display: none; }
+.cfg-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--link); }
+.cfg-warn { color: var(--bad); }
+.cfg-line { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 8px; margin-top: 4px; color: var(--muted); }
+.cfg-line > span:first-child { min-width: 0; overflow-wrap: anywhere; }
+.cfg-line .link-btn { padding: 0; color: var(--link); }
+.cfg-speed { flex: none; font-variant-numeric: tabular-nums; }
+.cfg-line.cfg-bad { color: var(--bad); }
+.cfg-line.cfg-missing { color: var(--warn); }
+.cfg-line .cfg-acts { display: inline-flex; flex-wrap: wrap; gap: 0 10px; }
+.cfg-diff { margin: 4px 0 6px; color: var(--link); overflow-wrap: anywhere; }
+.cfg-profile .btn-row button { flex: 0 1 auto; padding: 3px 8px; }
+#cfgProfileForm { margin-top: 6px; }
+#cfgProfileName { width: 100%; box-sizing: border-box; }
+.cfg-problem { margin-top: 3px; color: var(--bad); }
+.cfg-request { display: flex; align-items: flex-start; gap: 6px; margin: 6px 0; }
 /* Per-card buttons need their own line in a narrow sidebar. */
 @media (max-width: 390px) {
   .mm-attach.cards { flex-wrap: wrap; }

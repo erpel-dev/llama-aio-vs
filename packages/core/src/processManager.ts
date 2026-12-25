@@ -44,6 +44,7 @@ import {
   localEndpoint,
   serverConfigFingerprint,
   SettingsStore,
+  type LaunchedProfile,
 } from "./settings";
 import {
   probeHealth,
@@ -112,6 +113,8 @@ interface LockFile {
   configFingerprint?: string;
   /** Running settings for "what changed" / Discard, including live LoRA strengths. */
   loadSettings?: LlamaLoadSettings;
+  /** Settings profile in use at start. */
+  profile?: LaunchedProfile;
   serverFeatures?: LlamaServerFeatures;
 }
 
@@ -130,6 +133,7 @@ function fileSize(file: string): number {
 export interface LaunchedConfig {
   modelPath: string;
   loadSettings?: LlamaLoadSettings;
+  profile?: LaunchedProfile;
   launchMode?: string;
   startedAt: string;
   cacheSettings?: ServerCacheSettings;
@@ -718,6 +722,7 @@ export class ProcessManager {
     return {
       modelPath: lock.modelPath,
       loadSettings: lock.loadSettings,
+      profile: lock.profile,
       launchMode: lock.launchMode,
       startedAt: lock.startedAt,
       cacheSettings: appliedCacheSettings(lock.args),
@@ -1094,6 +1099,7 @@ export class ProcessManager {
     }
 
     let loadSettings = state.loadSettings;
+    const profile = model === state.selectedModelPath ? this.store.getActiveProfile() : undefined;
     let caps = attachedCaps || state.modelCapabilities;
     try {
       caps = attachedCaps || (state.modelCapabilities?.path === model ? state.modelCapabilities : readModelCapabilities(model));
@@ -1222,6 +1228,7 @@ export class ProcessManager {
       launchMode,
       configFingerprint,
       loadSettings,
+      profile,
       serverFeatures: features,
     });
 
@@ -1273,6 +1280,7 @@ export class ProcessManager {
           launchMode,
           configFingerprint,
           loadSettings,
+          profile,
           serverFeatures: features,
         };
         this.writeLock(finalLock);

@@ -14,6 +14,7 @@ import {
   RequestSettings,
 } from "./types";
 import type { ModelCapabilities } from "./ggufMetadata";
+import { normalizeProfileData, type ProfileData } from "./settingsProfiles";
 
 export const CONFIG_VERSION = 1;
 
@@ -112,6 +113,11 @@ export interface AppConfig {
   version: number;
   app: AppPreferences;
   state: ModelState;
+  /**
+   * Saved profiles and remembered settings per model. Kept in its own file:
+   * older versions rewrite config.json with only the fields they know.
+   */
+  profiles: ProfileData;
 }
 
 export const DEFAULT_APP_PREFERENCES: AppPreferences = {
@@ -273,7 +279,14 @@ export function normalizeConfig(raw: Partial<AppConfig> | undefined): AppConfig 
       modelCapabilities: state.modelCapabilities,
       ...(typeof state.gpuOrderRevision === "number" ? { gpuOrderRevision: state.gpuOrderRevision } : {}),
     },
+    profiles: normalizeProfileData(src.profiles),
   };
+}
+
+/** `profiles.json` beside `config.json`. */
+export function profilesPath(configFile: string): string {
+  const name = path.basename(configFile);
+  return path.join(path.dirname(configFile), name === "config.json" ? "profiles.json" : `${name.replace(/\.json$/i, "")}.profiles.json`);
 }
 
 /**
@@ -288,6 +301,10 @@ export class ConfigFile {
   private cache: AppConfig;
   /** Exact text of our own last write, so the watcher can ignore the echo. */
   private lastWritten = "";
+  private readonly profilesFile: string;
+  private lastWrittenProfiles = "";
+  /** The file on disk could not be read: keep a copy before replacing it. */
+  private profilesUnreadable = false;
   private watcher: fs.FSWatcher | undefined;
   private debounce: NodeJS.Timeout | undefined;
 
@@ -301,7 +318,8 @@ export class ConfigFile {
 
   constructor(file = getConfigPath()) {
     this.file = file;
-    this.cache = this.readFromDisk();
+    this.profilesFile = profilesPath(file);
+    this.cache = { ...this.readFromDisk(), profiles: this.readProfiles() ?? normalizeProfileData(undefined) };
   }
 
   get path(): string {
@@ -325,8 +343,33 @@ export class ConfigFile {
     }
   }
 
+  /** Undefined when the file is missing, unreadable, or unchanged since the last read. */
+  private readProfiles(): ProfileData | undefined {
+    let text: string;
+    try {
+      text = fs.readFileSync(this.profilesFile, "utf8");
+    } catch {
+      return undefined;
+    }
+    if (text === this.lastWrittenProfiles) return undefined;
+    try {
+      const data = normalizeProfileData(JSON.parse(text));
+      this.lastWrittenProfiles = text;
+      this.profilesUnreadable = false;
+      return data;
+    } catch (err) {
+      this.profilesUnreadable = true;
+      console.warn(`Llama AIO: could not read ${this.profilesFile}:`, err instanceof Error ? err.message : err);
+      return undefined;
+    }
+  }
+
   get(): AppConfig {
     return this.cache;
+  }
+
+  getProfiles(): ProfileData {
+    return this.cache.profiles;
   }
 
   getPreferences(): AppPreferences {
@@ -363,6 +406,11 @@ export class ConfigFile {
         },
       };
     });
+  }
+
+  /** One read/modify/write across model state and profiles. Return `current` to change nothing. */
+  async transaction(update: (current: AppConfig) => AppConfig): Promise<AppConfig> {
+    return this.mutate(update);
   }
 
   private async mutate(update: (current: AppConfig) => AppConfig, createOnly = false): Promise<AppConfig> {
@@ -405,23 +453,37 @@ export class ConfigFile {
   }
 
   private write(next: AppConfig): AppConfig {
-    const normalized = normalizeConfig(next);
-    const text = `${JSON.stringify(normalized, null, 2)}\n`;
-    if (text !== this.lastWritten) {
-      fs.mkdirSync(path.dirname(this.file), { recursive: true });
-      const tmp = `${this.file}.tmp-${process.pid}-${Date.now()}`;
-      try {
-        fs.writeFileSync(tmp, text, { encoding: "utf8", mode: 0o600 });
-        fs.renameSync(tmp, this.file);
-        this.lastWritten = text;
-      } catch (err) {
-        fs.rmSync(tmp, { force: true });
-        throw err;
+    const { profiles, ...config } = normalizeConfig(next);
+    const profilesText = `${JSON.stringify({ version: CONFIG_VERSION, ...profiles }, null, 2)}\n`;
+    // No profiles file until there is something to keep in it.
+    if (profilesText !== this.lastWrittenProfiles && (this.lastWrittenProfiles || Object.keys(profiles.models).length)) {
+      if (this.profilesUnreadable) {
+        fs.copyFileSync(this.profilesFile, `${this.profilesFile}.bak`);
+        this.profilesUnreadable = false;
       }
+      this.replaceFile(this.profilesFile, profilesText);
+      this.lastWrittenProfiles = profilesText;
+    }
+    const text = `${JSON.stringify(config, null, 2)}\n`;
+    if (text !== this.lastWritten) {
+      this.replaceFile(this.file, text);
+      this.lastWritten = text;
     }
 
-    this.cache = normalized;
-    return normalized;
+    this.cache = { ...config, profiles };
+    return this.cache;
+  }
+
+  private replaceFile(file: string, text: string): void {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const tmp = `${file}.tmp-${process.pid}-${Date.now()}`;
+    try {
+      fs.writeFileSync(tmp, text, { encoding: "utf8", mode: 0o600 });
+      fs.renameSync(tmp, file);
+    } catch (err) {
+      fs.rmSync(tmp, { force: true });
+      throw err;
+    }
   }
 
   /** Create the file on disk if it is missing, so it is discoverable/editable. */
@@ -438,11 +500,11 @@ export class ConfigFile {
       return { dispose: () => this.unwatch() };
     }
     const dir = path.dirname(this.file);
-    const name = path.basename(this.file);
+    const names = [path.basename(this.file), path.basename(this.profilesFile)];
     try {
       fs.mkdirSync(dir, { recursive: true });
       this.watcher = fs.watch(dir, (_event, changed) => {
-        if (changed && changed !== name) {
+        if (changed && !names.includes(changed)) {
           return;
         }
         clearTimeout(this.debounce);
@@ -457,8 +519,14 @@ export class ConfigFile {
     return { dispose: () => this.unwatch() };
   }
 
-  /** Pull a newer on-disk config into the cache without firing events. */
+  /** Pull newer on-disk files into the cache without firing events. */
   private syncFromDisk(): boolean {
+    const profiles = this.readProfiles();
+    if (profiles) this.cache = { ...this.cache, profiles };
+    return this.syncConfigFromDisk() || !!profiles;
+  }
+
+  private syncConfigFromDisk(): boolean {
     let text: string;
     try {
       text = fs.readFileSync(this.file, "utf8");
@@ -469,7 +537,7 @@ export class ConfigFile {
       return false;
     }
     try {
-      this.cache = normalizeConfig(JSON.parse(text) as Partial<AppConfig>);
+      this.cache = { ...normalizeConfig(JSON.parse(text) as Partial<AppConfig>), profiles: this.cache.profiles };
       this.lastWritten = text;
       return true;
     } catch (err) {

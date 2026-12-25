@@ -132,7 +132,7 @@
   </div>
 
   <!-- Outside the sticky header, so opening it never pushes live request feedback away. -->
-  <div class="card profile-details hidden" id="profileDetails" role="region" aria-label="Model profile details"></div>
+  <div class="card profile-details hidden" id="profileDetails" role="region" aria-label="Model modes details"></div>
 
   <div class="card hidden" id="remoteModelCard">
     <div class="card-head">
@@ -208,6 +208,36 @@
           <button class="secondary small hidden" type="button" id="modelDiscardBtn" title="Go back to what the server runs. Other pending settings are kept.">Discard</button>
           <button class="primary small" type="button" id="modelReloadBtn" data-model-reload>Reload server</button>
         </div>
+      </div>
+      <div class="cfg-profile hidden" id="cfgProfile">
+        <div class="place-wrap">
+          <div class="cfg-row">
+            <span class="tip mm-label" data-help="Saved settings for this model: everything under Memory &amp; load, Advanced settings and, if you choose, Chat Requests. Auto is what Llama AIO recommends for this model and computer. Switching loads the settings; the running server keeps its own until you reload it.">Profile</span>
+            <span class="cfg-chips" id="cfgProfileChips" role="group" aria-label="Settings profile"></span>
+          </div>
+          <div class="menu-body place-menu hidden" id="cfgProfileMenu"></div>
+        </div>
+        <div class="cfg-line" id="cfgProfileInfo"><span id="cfgProfileDetail"></span><span class="cfg-speed" id="cfgProfileSpeed"></span></div>
+        <div class="hidden" id="cfgProfileEdited">
+          <div class="cfg-diff" id="cfgProfileDiff"></div>
+          <div class="btn-row">
+            <button class="primary small" type="button" id="cfgProfileUpdate"></button>
+            <button class="secondary small" type="button" id="cfgProfileSave"></button>
+            <button class="secondary small" type="button" id="cfgProfileRevert" title="Drop these edits">Revert</button>
+          </div>
+        </div>
+        <div class="hidden" id="cfgProfileForm">
+          <input type="text" id="cfgProfileName" maxlength="40" aria-label="Profile name" aria-describedby="cfgProfileProblem" spellcheck="false" autocomplete="off" />
+          <div class="cfg-problem hidden" id="cfgProfileProblem" role="alert"></div>
+          <label class="cfg-request" id="cfgProfileRequestRow"><input type="checkbox" id="cfgProfileRequest" checked /> <span id="cfgProfileRequestText"></span></label>
+          <div class="btn-row">
+            <button class="primary small" type="button" id="cfgProfileCommit">Save</button>
+            <button class="secondary small" type="button" id="cfgProfileCancel">Cancel</button>
+          </div>
+        </div>
+        <div class="cfg-line cfg-bad hidden" id="cfgProfileFit"><span id="cfgProfileFitText"></span><button class="link-btn" type="button" id="cfgProfileFitBtn">Make it fit</button></div>
+        <div id="cfgProfileNotices"></div>
+        <div class="cfg-line hidden" id="cfgProfileNote" role="status"><span id="cfgProfileNoteText"></span><button class="link-btn" type="button" id="cfgProfileUndo"></button></div>
       </div>
       <div class="place-wrap">
         <div class="mm-attach hidden" id="mmprojAttach">

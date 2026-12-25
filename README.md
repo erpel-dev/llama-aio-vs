@@ -27,6 +27,7 @@ The **Memory & load** card estimates VRAM and RAM at full context and gives one 
 - **Presets:** Coding agent, Max context (largest context that fits), Max quality.
 - **Main controls:** context length, GPU layers, multi-GPU split, CPU offload for MoE/FFN layers.
 - **Model card:** choose where the projector and a separate draft model run with one click: **Auto**, a specific GPU, or **RAM**. Turn drafting on or off in the same row; its method, draft model and placement are kept.
+- **Profiles:** save the settings that work for a model and switch between them in the Model card. See [Profiles](#profiles).
 - **Advanced:** threads, batch sizes, KV cache types, flash attention, reasoning, RoPE and speculative decoding (MTP, DFlash, n-gram). Filter by name or flag, or show only what you changed.
 
 When a Hugging Face repository includes a matching draft, expand **Optional DFlash draft** beneath the model in the library. **Model + draft** downloads the chosen draft alongside the model and its usual companions. Use **Draft only** if you already have the model. **Draft only** saves the file without changing the running model.
@@ -46,6 +47,20 @@ separate draft can run on CPU. Unsupported controls are inactive on older builds
 remote servers manage their own load settings. New llama.cpp servers can also
 advertise reasoning levels through `/props`, so an unfamiliar model name can
 still expose its reasoning picker without requiring a curated sampling profile.
+
+## Profiles
+
+Each model keeps its own load settings. Selecting another model and coming back restores them as you left them.
+
+- **Auto** is the recommendation for this model on this computer. It is worked out again each time you choose it.
+- **+ Save as profile** stores the current settings under a name: context, KV cache, GPU split, projector, drafting, LoRA adapters and the rest of the load settings. **Include Chat Requests** also stores temperature, top-p and the other request settings; without it, the profile uses your general ones.
+- **Switching** changes the settings, not the running server. **Reload** applies them, and the server status names the profile it was started with. A profile that differs only in Chat Requests needs no reload.
+- **Edits** never change a saved profile by themselves. A dot marks them, and you choose **Update**, **Save as new…** or **Revert**. If you switch away first, **Bring back** restores them.
+- **Rename, duplicate or delete** a profile by clicking its button while it is active.
+- **Different hardware or files:** GPUs are matched by name, so a profile survives a change from Vulkan to ROCm. If a GPU, projector or draft model is missing, the profile still loads without it and the card says so.
+- **Speed** is the median of the last replies of 32 tokens or more, measured with the profile unedited.
+
+**Llama AIO: Switch Profile…** in the Command Palette switches and reloads in one step. The terminal app has a **Profile** row at the top of **Load**: use ←/→ to switch, and save or discard edits below it. New profiles are named in VS Code. The sampling modes a model brings along (such as Think and No-Think) are separate from these profiles.
 
 ## See what's running
 
@@ -102,8 +117,8 @@ When enabled, VS Code sends 4,000 to about 5,500 characters before the cursor an
 - **Expert cache CPU share:** after enabling the GPU expert cache for a MoE model, set **Expert cache CPU share (%)** to control the share of misses computed on the CPU once the cache fills on supported builds.
 - **Vision:** attach an `mmproj` projector to send images (added automatically when one sits next to the model).
 - **PLE tables:** for a model with per-layer embeddings, use **PLE table → Choose…** to pick from the PLE-only GGUFs found in your model folders (fitting tables first) or browse for one, then **Reload**. **Clear** restores the built-in table; a PLE-less backbone needs an attachment. Requires llama.cpp b12233 or a compatible build with `--shard` / `--ple`. Use a table from the same checkpoint; its precision may differ from the backbone. Memory estimates include the replacement table once. See [PLE settings](docs/performance-settings.md#external-ple-tables).
-- **LoRA adapters:** under **Model → LoRA adapters**, **Add…** lists the LoRA adapter GGUFs found in your model folders and next to the model, best match first, and attaches the one you choose; **Browse for a file…** opens any other GGUF. Adding or removing a file needs **Reload**; strength and on/off apply to the running server at once. An adapter made for a different model family is refused, one that does not name its base model gets a warning, and llama-server makes the final check when it loads. Adapters are cleared when you switch models. Adapter files are kept out of the model list. Files in `.safetensors` format must be converted to GGUF with llama.cpp first. The Model card also notes adapters built into a model file, and the base model a file names for itself; a LoRA that was merged into a model's weights cannot be detected.
-- **Files:** everything lives under `~/.llama-aio-vs/` — binaries, models, `config.json`, and the server log.
+- **LoRA adapters:** under **Model → LoRA adapters**, **Add…** lists the LoRA adapter GGUFs found in your model folders and next to the model, best match first, and attaches the one you choose; **Browse for a file…** opens any other GGUF. Adding or removing a file needs **Reload**; strength and on/off apply to the running server at once. An adapter made for a different model family is refused, one that does not name its base model gets a warning, and llama-server makes the final check when it loads. Adapters belong to the model they were added to, and come back when you select it again. Adapter files are kept out of the model list. Files in `.safetensors` format must be converted to GGUF with llama.cpp first. The Model card also notes adapters built into a model file, and the base model a file names for itself; a LoRA that was merged into a model's weights cannot be detected.
+- **Files:** everything lives under `~/.llama-aio-vs/` — binaries, models, `config.json`, saved profiles (`profiles.json`), and the server log.
 
 ## Settings
 

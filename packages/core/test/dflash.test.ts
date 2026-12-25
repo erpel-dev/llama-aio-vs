@@ -74,8 +74,7 @@ describe("DFlash target identity", () => {
 
   it("keeps a renamed draft for another quant of its model, and drops it for a different model", async t => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dflash-switch-"));
-    const config = new ConfigFile(path.join(dir, "config.json"));
-    t.after(() => { config.dispose(); fs.rmSync(dir, { recursive: true, force: true }); });
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
     const write = (name: string, arch: string, blocks: number, extra = {}) => {
       const file = path.join(dir, name.replace(/\.gguf$/, ""), name);
       fs.mkdirSync(path.dirname(file));
@@ -87,13 +86,16 @@ describe("DFlash target identity", () => {
       }), Buffer.alloc(2 * 1024 * 1024)]));
       return file;
     };
-    const store = new SettingsStore(config);
     const first = write("Muse-Glimmer-1.5-30B-IQ3_M.gguf", "muse-glimmer", 52);
     const second = write("Muse-Glimmer-1.5-30B-Q5_K_M.gguf", "muse-glimmer", 52);
     const older = write("Muse-Glimmer-30B-Q4_K_M.gguf", "muse-glimmer", 52);
     const baseName = { "general.base_model.0.name": { type: "string", value: "Muse Glimmer 1.5 30B" } };
     for (const name of ["DFlash2-Muse-Glimmer-1.5-30B-LowVRAM-L1a.gguf", "small-one.gguf"]) {
       const draft = write(name, "dflash", 5, baseName);
+      // Each draft starts from a fresh config: a model otherwise comes back with its own last draft.
+      const config = new ConfigFile(path.join(dir, name + ".json"));
+      t.after(() => config.dispose());
+      const store = new SettingsStore(config);
       await store.applySelectedModel(first, { recommendDefaults: false });
       await store.updateLoadSettings({ speculativeMode: "dflash", draftModelPath: draft });
       await store.applySelectedModel(second, { recommendDefaults: false });

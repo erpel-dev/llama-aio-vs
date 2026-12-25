@@ -5,7 +5,7 @@
  */
 import { $, vscode } from "./api";
 import { normalizeServerUrl, originOf } from "@llama-aio/core/serverUrl";
-import type { ToWebviewMessage } from "./protocol";
+import type { ProfileAction, ToWebviewMessage } from "./protocol";
 import { escAttr, escText, fmtBytes, fmtEta, fmtNum, fmtParams, fmtRate, fmtServerRate, fmtTokK, fmtTokShort, fmtUptime, friendlyNetworkError, pickNum, promptEtaSeconds } from "./format";
 import {
   clampMainGpu,
@@ -93,7 +93,7 @@ const VIEW = document.body.classList.contains('view-advanced') ? 'advanced' : 's
  * page changed since then, so the sidebar and the Advanced tab can never
  * overwrite each other's edits with stale values.
  */
-let appliedLoad = {};
+let appliedLoad: Record<string, any> = {};
 function loadChanges() {
   const cur = readLoad();
   const out = {};
@@ -1040,9 +1040,9 @@ function applyLayout() {
 const PROFILE_VIA = {
   name: 'matched by model name',
   architecture: 'matched by GGUF architecture only',
-  excluded: 'draft / projector / base variant: no chat profile',
-  unverified: 'variant without a verified profile',
-  generic: 'no profile matched',
+  excluded: 'draft / projector / base variant: no chat modes',
+  unverified: 'variant without verified modes',
+  generic: 'no curated modes matched',
 };
 const PROFILE_FIELD = { alias: 'server alias', path: 'model path', checkpoint: 'served checkpoint', name: 'model name', id: 'model id', aliases: 'alias list' };
 
@@ -1074,9 +1074,9 @@ function renderProfile(p) {
   if (lastPerf && 'modelMode' in lastPerf) info.lastMode = lastPerf.modelMode || '';
   const chip = $('profileChip');
   const generic = !info.family;
-  chip.textContent = generic ? 'Generic defaults' : info.family + ' profile';
+  chip.textContent = generic ? 'Generic defaults' : info.family + ' modes';
   chip.classList.toggle('generic', generic);
-  chip.title = generic ? 'No curated profile: Chat Requests sampling applies' : 'Curated sampling and reasoning modes';
+  chip.title = generic ? 'No curated modes: Chat Requests sampling applies' : 'Curated sampling and reasoning modes';
   const mode = $('profileMode');
   const bits = [];
   if (info.lastMode) bits.push('last sent: ' + info.lastMode);
@@ -1087,7 +1087,7 @@ function renderProfile(p) {
     ['Recognition', profileRecognition(info)],
   ];
   if (!generic) {
-    rows.push(['Profile default', info.defaultMode || '—']);
+    rows.push(['Default mode', info.defaultMode || '—']);
     rows.push(['Last sent', info.lastMode ? info.lastMode : 'no request yet on this server']);
     if (info.modes && info.modes.length) rows.push(['Modes', info.modes.join(', ')]);
   } else {
@@ -1120,7 +1120,11 @@ function renderHeader() {
   // naming what the server actually runs; the Model card shows the selection.
   const modelPending = serverRunning && pendingChanges.some(function (c) { return c.key === 'model'; });
   const name = hasModel ? (p.modelName || 'model') : 'No model selected';
-  modelEl.innerHTML = modelPending ? modelTitleHtml(pendingModelChange().from || name) : modelTitleHtml(name);
+  const running = serverRunning && p.runningProfile;
+  // Without saved profiles there is only Auto, which needs no mention.
+  const ran = running && (running.id !== 'auto' || (p.profiles?.items.length || 0) > 1)
+    ? ' <span class="q">· running ' + escText(running.name + (running.edited ? ' (edited)' : '')) + '</span>' : '';
+  modelEl.innerHTML = modelTitleHtml(modelPending ? pendingModelChange().from || name : name) + ran;
   // Describe the running server; pending edits are listed in the pending bar.
   const L = (serverRunning && p.launchedSettings) || (p.state && p.state.loadSettings) || {};
   const caps = p.capabilities || {};
@@ -1152,6 +1156,7 @@ function renderHeader() {
   }
   modelEl.title = tip.join('\n');
   renderModelStatus();
+  renderProfiles();
 }
 
 /** "Name · QUANT" with the quant dimmed. */
@@ -1177,6 +1182,22 @@ function pendingAttachments(): string[] {
   return out;
 }
 
+/** The selected profile, once this model has saved ones: "Agent (edited)". */
+function profileLabel(): string {
+  const v = lastPayload?.profiles;
+  return v && v.items.length > 1 ? v.activeName + (v.changes.length ? ' (edited)' : '') : '';
+}
+
+/** Reload prompt when the server runs another profile, or older settings of this saved one. */
+function pendingProfile(): string {
+  const v = lastPayload?.profiles;
+  if (!v || !pendingChanges.length) return '';
+  const running = lastPayload.runningProfile;
+  if (v.active === 'auto' && (!running || running.id === 'auto')) return '';
+  return 'Reload to apply ' + v.activeName + (v.changes.length ? ' (edited)' : '') +
+    ' · ' + pendingChanges.length + (pendingChanges.length === 1 ? ' change' : ' changes');
+}
+
 /** Model card: running / not loaded pill, reload prompt, and the collapsed summary line. */
 function renderModelStatus() {
   const p = lastPayload;
@@ -1199,19 +1220,24 @@ function renderModelStatus() {
       (pendingModelChange().from || 'another model') + '.' : '';
   });
   const attachments = serverRunning && !serverStarting ? pendingAttachments() : [];
+  const profileText = serverRunning && !serverStarting && !modelPending ? pendingProfile() : '';
   const bar = $('modelReloadBar');
   if (bar) {
-    bar.classList.toggle('hidden', !modelPending && !attachments.length);
-    $('modelDiscardBtn').classList.toggle('hidden', modelPending || !attachments.length);
+    bar.classList.toggle('hidden', !modelPending && !profileText && !attachments.length);
+    const discard = $('modelDiscardBtn');
+    discard.dataset.scope = modelPending ? 'model' : profileText ? 'profile' : 'attachments';
+    discard.classList.toggle('hidden', modelPending ? serverStarting : !profileText && !attachments.length);
+    discard.title = modelPending ? 'Go back to the running model and its settings'
+      : profileText ? 'Go back to the settings the server runs' : 'Go back to what the server runs. Other pending settings are kept.';
     $('modelReloadBtn').disabled = serverStarting;
     const t = $('modelReloadText');
     if (t && modelPending) {
       const model = '<b>' + escText(pendingModelChange().from || 'another model') + '</b>';
       const prompt = serverStarting ? 'Server is loading ' + model + '. Reload when it is ready to switch to your selection.'
-        : 'Server runs ' + model + '. Switch to the selection?';
+        : 'Server runs ' + model + '. Reload to run ' + (profileLabel() ? 'your selection with <b>' + escText(profileLabel()) + '</b>.' : 'your selection.');
       if (t.innerHTML !== prompt) t.innerHTML = prompt;
     } else if (t) {
-      const prompt = attachments.length ? 'Reload to apply · ' + attachments.join(' · ') : '';
+      const prompt = profileText || (attachments.length ? 'Reload to apply · ' + attachments.join(' · ') : '');
       if (t.textContent !== prompt) t.textContent = prompt;
     }
   }
@@ -2181,15 +2207,14 @@ function flushLoad() {
 type PlaceMenuItem = { label: string; detail?: string; active?: boolean; pick: () => void };
 let placeMenuOpener: HTMLElement | null = null;
 function closePlaceMenus(refocus = false) {
-  $('mmprojMenu').classList.add('hidden');
-  $('draftMenu').classList.add('hidden');
+  for (const id of ['mmprojMenu', 'draftMenu', 'cfgProfileMenu']) $(id).classList.add('hidden');
   if (placeMenuOpener) {
     placeMenuOpener.setAttribute('aria-expanded', 'false');
     if (refocus) placeMenuOpener.focus();
   }
   placeMenuOpener = null;
 }
-function togglePlaceMenu(id: 'mmprojMenu' | 'draftMenu', opener: HTMLElement, items: PlaceMenuItem[]) {
+function togglePlaceMenu(id: 'mmprojMenu' | 'draftMenu' | 'cfgProfileMenu', opener: HTMLElement, items: PlaceMenuItem[]) {
   const reopen = placeMenuOpener !== opener;
   closePlaceMenus();
   if (!reopen) return;
@@ -2214,6 +2239,235 @@ function togglePlaceMenu(id: 'mmprojMenu' | 'draftMenu', opener: HTMLElement, it
   opener.setAttribute('aria-expanded', 'true');
   placeMenuOpener = opener;
 }
+// ---- Settings profiles of the selected model ----
+
+/** Name form in the profile box: closed, saving a new profile, or renaming the active one. */
+let profileForm: { kind: 'new' | 'rename'; model: string } | null = null;
+/** Chip that was clicked, until the host answers: picking may have to look for GPUs first. */
+let profilePick = '';
+
+/** Send a profile action together with edits that are not saved yet, so they arrive in order. */
+function profileAction(type: ProfileAction['type'], extra: Record<string, unknown> = {}) {
+  clearTimeout(saveLoadTimer);
+  clearTimeout(saveRequestTimer);
+  saveLoadTimer = saveRequestTimer = null;
+  vscode.postMessage({ type, model: lastPayload.profiles.model, ...extra, ...(formReady ? { payload: loadChanges(), request: requestChanges() } : {}) } as ProfileAction);
+}
+function pickProfile(id: string) {
+  profileForm = null;
+  profilePick = id;
+  renderProfiles();
+  profileAction('pickProfile', { id });
+}
+function openProfileForm(kind: 'new' | 'rename', name: string) {
+  const v = lastPayload?.profiles;
+  if (!v) return;
+  profileForm = { kind, model: v.model };
+  $('cfgProfileName').value = name;
+  $('cfgProfileRequest').checked = true;
+  renderProfiles();
+  $('cfgProfileName').focus();
+  $('cfgProfileName').select();
+}
+function closeProfileForm() {
+  profileForm = null;
+  renderProfiles();
+}
+function profileNameTaken(): string {
+  const v = lastPayload.profiles;
+  const name = $('cfgProfileName').value.replace(/\s+/g, ' ').trim().toLowerCase();
+  return v.items.some(i => i.name.toLowerCase() === name && !(profileForm?.kind === 'rename' && i.id === v.active))
+    ? 'This name is already used for this model.' : '';
+}
+function commitProfileForm() {
+  const name = $('cfgProfileName').value.trim();
+  if (!profileForm || !name || profileNameTaken()) return;
+  const rename = profileForm.kind === 'rename';
+  profileForm = null;
+  if (rename) profileAction('renameProfile', { id: lastPayload.profiles.active, name });
+  else profileAction('saveProfile', { name, includeRequest: $('cfgProfileRequest').checked });
+  renderProfiles();
+}
+function profileMenuItems(): PlaceMenuItem[] {
+  const v = lastPayload.profiles;
+  const names = v.items.map(i => i.name.toLowerCase());
+  let copy = v.activeName.slice(0, 33) + ' copy';
+  for (let i = 2; names.includes(copy.toLowerCase()); i++) copy = v.activeName.slice(0, 31) + ' copy ' + i;
+  return [
+    { label: 'Rename…', pick: () => openProfileForm('rename', v.activeName) },
+    { label: 'Duplicate…', pick: () => openProfileForm('new', copy) },
+    { label: 'Delete', pick: () => profileAction('deleteProfile', { id: v.active }) },
+  ];
+}
+const speedText = (speed?: number) => speed ? (speed < 10 ? speed.toFixed(1) : Math.round(speed)) + ' tok/s' : 'not measured';
+
+function renderProfiles() {
+  const v = lastPayload?.profiles;
+  $('cfgProfile').classList.toggle('hidden', !v || remoteMode);
+  if (!v || remoteMode) return;
+  if (profileForm && profileForm.model !== v.model) profileForm = null;
+  const shown = profilePick || v.active;
+  const own = v.active !== 'auto';
+  const edited = !profilePick && v.changes.length > 0;
+  const item = v.items.find(i => i.id === shown) || v.items[0];
+  const spill = !profilePick && lastMemoryView?.level === 'spill';
+
+  const chips = $('cfgProfileChips');
+  const want = [...v.items.map(i => i.id), 'more', 'add'];
+  if (Array.from(chips.children as HTMLCollectionOf<HTMLElement>, c => c.dataset.profile).join('|') !== want.join('|')) {
+    chips.textContent = '';
+    for (const id of want) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.dataset.profile = id;
+      chips.appendChild(b);
+    }
+  }
+  const part = (cls: string, text = '', title = '') => {
+    const span = document.createElement('span');
+    span.className = cls;
+    span.textContent = text;
+    span.title = title;
+    return span;
+  };
+  v.items.forEach((i, n) => {
+    const b = chips.children[n] as HTMLElement;
+    const on = i.id === shown;
+    b.className = 'chip' + (on ? ' active' : '');
+    b.setAttribute('aria-pressed', String(on));
+    if (on && own && !profilePick) b.setAttribute('aria-haspopup', 'true');
+    else b.removeAttribute('aria-haspopup');
+    const parts = [part('', i.name)];
+    if (on && spill) parts.push(part('cfg-warn', '⚠', 'Does not fit'));
+    if (on && edited) parts.push(part('cfg-dot', '', 'Edited'));
+    if (on && own && !profilePick) parts.push(part('', '▾'));
+    b.replaceChildren(...parts);
+    b.title = (i.detail ? i.detail + ' · ' : '') + speedText(i.speed);
+  });
+  const more = chips.children[v.items.length] as HTMLElement;
+  more.className = 'chip gone';
+  more.setAttribute('aria-haspopup', 'true');
+  const add = chips.lastElementChild as HTMLElement;
+  add.className = 'chip add';
+  add.replaceChildren(part('', v.items.length > 1 ? '+' : '+ Save as profile'));
+  add.title = 'Save the current settings as a profile for this model';
+  add.setAttribute('aria-label', add.title);
+
+  const form = !!profileForm;
+  $('cfgProfileInfo').classList.toggle('hidden', form || edited || !item.detail);
+  $('cfgProfileDetail').textContent = (item.id === 'auto' ? 'Recommended: ' : '') + item.detail;
+  $('cfgProfileSpeed').textContent = speedText(item.speed);
+  $('cfgProfileSpeed').title = 'Median generation speed of recent replies with exactly these settings';
+
+  $('cfgProfileEdited').classList.toggle('hidden', form || !edited);
+  if (edited) {
+    const files = ['draftModelPath', 'mmprojPath', 'plePath', 'chatTemplateFile', 'loraAdapters'];
+    const text = v.changes.map(c => c.label + ' ' + (files.includes(c.key) ? '' : c.from + ' ') + '→ ' + c.to);
+    $('cfgProfileDiff').textContent = 'Edited: ' + text.slice(0, 3).join(', ') + (text.length > 3 ? ', +' + (text.length - 3) + ' more' : '');
+    $('cfgProfileDiff').title = text.join('\n');
+    $('cfgProfileUpdate').textContent = 'Update ' + v.activeName;
+    $('cfgProfileUpdate').classList.toggle('hidden', !own);
+    $('cfgProfileSave').textContent = own ? 'Save as new…' : 'Save as profile…';
+    $('cfgProfileSave').className = (own ? 'secondary' : 'primary') + ' small';
+  }
+
+  $('cfgProfileForm').classList.toggle('hidden', !form);
+  if (form) {
+    const taken = profileNameTaken();
+    $('cfgProfileProblem').textContent = taken;
+    $('cfgProfileProblem').classList.toggle('hidden', !taken);
+    $('cfgProfileRequestRow').classList.toggle('hidden', profileForm.kind === 'rename');
+    const R = readRequest();
+    $('cfgProfileRequestText').textContent = 'Include Chat Requests (temperature ' + R.temperature + ', top-p ' + R.topP + ', …)';
+    $('cfgProfileCommit').textContent = profileForm.kind === 'rename' ? 'Rename' : 'Save';
+    $('cfgProfileCommit').disabled = !!taken || !$('cfgProfileName').value.trim();
+  }
+
+  $('cfgProfileFit').classList.toggle('hidden', !spill);
+  if (spill) {
+    $('cfgProfileFitText').textContent = '⚠ ' + lastMemoryView.headline;
+    const fix = (lastMemoryView.fixes || [])[0];
+    $('cfgProfileFitBtn').classList.toggle('hidden', !fix);
+    $('cfgProfileFitBtn').title = fix ? fix.label + ' → ' + fix.detail : '';
+  }
+
+  const picks = { draft: 'pickDraftModel', mmproj: 'pickMmproj', ple: 'pickPle', lora: 'pickLora', template: 'pickChatTemplate' };
+  $('cfgProfileNotices').replaceChildren(...(profilePick ? [] : v.notices).map(n => {
+    const line = document.createElement('div');
+    line.className = 'cfg-line cfg-missing';
+    const acts = part('cfg-acts');
+    const act = (label: string, go: () => void) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'link-btn';
+      b.textContent = label;
+      b.addEventListener('click', go);
+      acts.appendChild(b);
+    };
+    if (picks[n.kind]) act('Choose file…', () => { flushLoad(); vscode.postMessage({ type: picks[n.kind] }); });
+    act('Remove from profile', () => profileAction('forgetMissing', { kind: n.kind }));
+    line.replaceChildren(part('', n.text), acts);
+    return line;
+  }));
+
+  $('cfgProfileNote').classList.toggle('hidden', form || !v.note || !!profilePick);
+  $('cfgProfileNoteText').textContent = v.note?.text || '';
+  $('cfgProfileUndo').textContent = v.note?.action || '';
+  fitProfileChips();
+}
+
+/**
+ * At most two lines of chips. The first ones, the active one and "+" keep their
+ * place; the rest moves into "+N more".
+ */
+function fitProfileChips() {
+  const chips = $('cfgProfileChips');
+  const all = Array.from(chips.children as HTMLCollectionOf<HTMLElement>);
+  const more = all.find(b => b.dataset.profile === 'more');
+  const own = all.filter(b => b.dataset.profile !== 'more' && b.dataset.profile !== 'add');
+  if (!more || !chips.offsetWidth) return;
+  for (const b of own) b.classList.remove('gone');
+  more.classList.add('gone');
+  const lines = () => new Set(all.filter(b => !b.classList.contains('gone')).map(b => b.offsetTop)).size;
+  for (let i = own.length - 1; i > 0 && lines() > 2; i--) {
+    if (own[i].classList.contains('active')) continue;
+    own[i].classList.add('gone');
+    more.classList.remove('gone');
+    more.textContent = '+' + own.filter(b => b.classList.contains('gone')).length + ' more ▾';
+  }
+}
+if (typeof ResizeObserver === 'function') new ResizeObserver(fitProfileChips).observe($('cfgProfileChips'));
+
+$('cfgProfileChips').addEventListener('click', function (e) {
+  const b = e.target.closest ? e.target.closest('[data-profile]') : null;
+  const v = lastPayload?.profiles;
+  if (!b || !v) return;
+  const id = b.dataset.profile;
+  if (id === 'add') { closePlaceMenus(); return openProfileForm('new', v.suggestion); }
+  if (id === 'more') {
+    const gone = Array.from(b.parentElement.querySelectorAll('.chip.gone') as NodeListOf<HTMLElement>, c => c.dataset.profile);
+    return togglePlaceMenu('cfgProfileMenu', b, v.items.filter(i => gone.includes(i.id))
+      .map(i => ({ label: i.name, detail: i.detail + ' · ' + speedText(i.speed), pick: () => pickProfile(i.id) })));
+  }
+  if (id !== v.active) { closePlaceMenus(); return pickProfile(id); }
+  if (id !== 'auto') togglePlaceMenu('cfgProfileMenu', b, profileMenuItems());
+});
+$('cfgProfileUpdate').addEventListener('click', () => profileAction('updateProfile'));
+$('cfgProfileSave').addEventListener('click', () => openProfileForm('new', lastPayload.profiles.suggestion));
+$('cfgProfileRevert').addEventListener('click', () => profileAction('revertProfile'));
+$('cfgProfileUndo').addEventListener('click', () => profileAction('undoProfile'));
+$('cfgProfileFitBtn').addEventListener('click', () => {
+  const fix = (lastMemoryView?.fixes || [])[0];
+  if (fix) applyLoadPatch(fix.patch);
+});
+$('cfgProfileName').addEventListener('input', renderProfiles);
+$('cfgProfileName').addEventListener('keydown', function (e) {
+  if (e.key === 'Enter') commitProfileForm();
+  else if (e.key === 'Escape') closeProfileForm();
+});
+$('cfgProfileCommit').addEventListener('click', commitProfileForm);
+$('cfgProfileCancel').addEventListener('click', closeProfileForm);
+
 function gpuMenuItems(value: string, place: (to: string) => void): PlaceMenuItem[] {
   return (gpuInfos || []).map((g, i) => {
     // Estimate for cards the current settings use; what the driver reports for idle ones.
@@ -2855,13 +3109,17 @@ window.addEventListener('scroll', () => {
 let saveRequestTimer = null;
 /** Request settings as last received from the host. Like appliedLoad, so the sidebar and the Advanced tab save only their own edits. */
 let appliedRequest = {};
-function saveRequestNow() {
+function requestChanges() {
   const cur = readRequest();
   const changes = {};
   for (const k of Object.keys(cur)) {
     if (JSON.stringify(cur[k]) !== JSON.stringify(appliedRequest[k])) changes[k] = cur[k];
   }
   appliedRequest = { ...appliedRequest, ...changes };
+  return changes;
+}
+function saveRequestNow() {
+  const changes = requestChanges();
   if (Object.keys(changes).length) vscode.postMessage({ type: 'saveRequest', payload: changes });
 }
 function scheduleSaveRequest() {
@@ -2918,6 +3176,14 @@ document.querySelectorAll<HTMLElement>('#otStrengthSeg .seg-btn').forEach((b) =>
 const copilotDebugBtns = $('copilotDebugBtns');
 if (copilotDebugBtns) copilotDebugBtns.addEventListener('click', (e) => e.preventDefault());
 
+/** The slider ends at the model's layer count. That means "all", however it was saved, and is no change. */
+function readGpuLayers(): number {
+  const layers = Number($('gpuOffload').value);
+  const blocks = lastPayload?.capabilities?.blockCount || 0;
+  if (!blocks || layers < blocks) return layers;
+  return appliedLoad.gpuOffload >= blocks ? appliedLoad.gpuOffload : 99;
+}
+
 function readLoad() {
   const ropeBaseAuto = $('ropeBaseAuto').checked;
   const ropeScaleAuto = $('ropeScaleAuto').checked;
@@ -2933,7 +3199,7 @@ function readLoad() {
   }
   return {
     contextLength: Number($('contextLength').value),
-    gpuOffload: Number($('gpuOffload').value),
+    gpuOffload: readGpuLayers(),
     cpuThreads: Number($('cpuThreads').value),
     evalBatchSize: Number($('evalBatchSize').value),
     physicalBatchSize: Number($('physicalBatchSize').value),
@@ -3369,6 +3635,7 @@ function applyState(payload) {
   const caps = payload.capabilities;
   mtpSidecarPath = payload.mtpSidecarPath || '';
   lastPayload = payload;
+  profilePick = '';
   applyRemoteChrome(payload);
   pendingChanges = Array.isArray(payload.changes) ? payload.changes : [];
   loadDefaults = { ...payload.requestDefaults, ...payload.defaults };
@@ -4343,6 +4610,7 @@ $('discardBtn').addEventListener('click', discardPendingChanges);
 $('modelDiscardBtn').addEventListener('click', () => {
   clearTimeout(saveLoadTimer);
   saveLoadTimer = null;
+  if ($('modelDiscardBtn').dataset.scope !== 'attachments') return vscode.postMessage({ type: 'discardChanges' });
   vscode.postMessage({ type: 'discardAttachments', payload: formReady ? loadChanges() : undefined });
 });
 $('dirtyReloadBtn').addEventListener('click', () => launch('reload'));
@@ -4844,6 +5112,10 @@ window.addEventListener('message', (event: MessageEvent<ToWebviewMessage>) => {
     configDirty = starting ? false : !!p.configDirty;
     if (Array.isArray(p.localServers)) foundServers = p.localServers;
     pendingChanges = Array.isArray(p.changes) ? p.changes : [];
+    if (lastPayload && 'profiles' in p) {
+      lastPayload.profiles = p.profiles;
+      lastPayload.runningProfile = p.runningProfile;
+    }
     updatePrimaryAction();
     renderStatusUi({
       ready: httpUp,

@@ -167,7 +167,7 @@ it("restores general defaults for benchmark-only values when leaving Glimmer",
     assert.equal(glimmer.dflashProbability, 0);
     assert.equal(glimmer.draftProbability, DEFAULT_LOAD_SETTINGS.draftProbability, "the MTP threshold is not touched");
     assert.equal(glimmer.contextCheckpoints, 0);
-    // A deliberate edit on top of the profile is the user's and stays.
+    // A deliberate edit belongs to Glimmer: it stays there and is back with the model.
     await store.updateLoadSettings({ cacheReuse: 512 });
     const next = (await store.applySelectedModel(other)).loadSettings;
     assert.equal(next.speculativeMode, "off");
@@ -177,7 +177,10 @@ it("restores general defaults for benchmark-only values when leaving Glimmer",
     assert.equal(next.unifiedKvCache, DEFAULT_LOAD_SETTINGS.unifiedKvCache);
     assert.equal(next.mmprojOffloadToGpu, DEFAULT_LOAD_SETTINGS.mmprojOffloadToGpu);
     assert.equal(next.cacheRamMiB, DEFAULT_LOAD_SETTINGS.cacheRamMiB);
-    assert.equal(next.cacheReuse, 512);
+    assert.equal(next.cacheReuse, DEFAULT_LOAD_SETTINGS.cacheReuse);
+    const back = (await store.applySelectedModel(main)).loadSettings;
+    assert.equal(back.cacheReuse, 512);
+    assert.equal(back.draftModelPath, sibling);
   });
 
 it("re-reads stored capabilities that predate measured vocabulary and Glimmer shares", async t => {

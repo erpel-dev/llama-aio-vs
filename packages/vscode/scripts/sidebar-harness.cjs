@@ -208,6 +208,12 @@ const store = {
     config.set("recentModels", [...new Set([p, prev, ...(config.get("recentModels") || [])].filter(Boolean))].slice(0, 8));
     return state;
   },
+  // Without saved profiles: the profile tests use a real SettingsStore.
+  getProfilesView: () => undefined,
+  getActiveProfile: () => undefined,
+  getProfileName: (_model, launched) => launched.name,
+  ensureAutoProfile: async () => false,
+  restoreLaunched: async (load) => store.updateLoadSettings(load),
   isPromptReplacementsEnabled: () => true,
   isWikipediaLookupEnabled: () => false,
   isDuplicateToolCallGuardEnabled: () => false,

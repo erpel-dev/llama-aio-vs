@@ -21,6 +21,7 @@ import {
   type SelectOption,
 } from "@opentui/core";
 import {
+  AUTO_PROFILE,
   clampLoadSettingsToModel,
   estimateMemory,
   performanceFeatureNotes,
@@ -76,6 +77,7 @@ import {
   formatFieldValue,
   roundToStep,
 } from "./loadForm.js";
+import { switchProfile, type ParkedEdits } from "./profiles.js";
 
 type PaneId = "status" | "backend" | "model" | "load" | "chat";
 
@@ -844,11 +846,30 @@ export async function runApp(services: AppServices): Promise<void> {
     return parseTensorSplit(emitted).length >= 2 ? `% · ${emitted}` : "%";
   }
 
+  const parkedEdits: ParkedEdits = new Map();
+
+  function syncProfileOptions(): void {
+    const field = LOAD_FIELD_DEFS.find((f) => f.id === "profile");
+    if (field?.kind === "enum") {
+      field.options = (services.store.getProfilesView()?.items ?? []).map((p) => ({ value: p.id, name: p.name }));
+    }
+  }
+
   function visibleLoadFields(): typeof LOAD_FIELD_DEFS {
+    const profiles = services.store.getProfilesView(splitGpuInfos().length);
     const load = services.store.getState().loadSettings;
     const splitMode = load.splitMode || "layer";
     const spec = load.speculativeMode || "off";
     return LOAD_FIELD_DEFS.filter((f) => {
+      if (f.id === "profile") {
+        return !!profiles;
+      }
+      if (f.id === "action:updateProfile") {
+        return !!profiles?.changes.length && profiles.active !== AUTO_PROFILE;
+      }
+      if (f.id === "action:revertProfile") {
+        return !!profiles?.changes.length;
+      }
       if ((f.id === "tensorSplit" || f.id === "splitMode" || f.id === "mainGpu") && splitGpuInfos().length < 2) {
         return false;
       }
@@ -984,8 +1005,10 @@ export async function runApp(services: AppServices): Promise<void> {
   }
 
   function loadListOptions(override?: { id: string; name: string; description?: string }): SelectOption[] {
-    const fields = visibleLoadFields().filter((f) => f.kind !== "action");
-    const opts: SelectOption[] = fields.filter((f) => f.kind === "preset").map((f) => formatLoadOption(f));
+    const fields = visibleLoadFields().filter((f) => f.kind !== "action" || f.action !== "reload");
+    const opts: SelectOption[] = fields
+      .filter((f) => f.id === "profile" || f.kind === "action" || f.kind === "preset")
+      .map((f) => formatLoadOption(f));
     const byId = new Map(fields.map((f) => [f.id, f]));
     for (const section of LOAD_SECTIONS) {
       if (section.id === "gpu" && splitGpuInfos().length < 2) {
@@ -1092,10 +1115,16 @@ export async function runApp(services: AppServices): Promise<void> {
         : `${p.contextLength} · KV ${p.cacheTypeK}/${p.cacheTypeV}`;
     }
     if (field.kind === "action") {
+      if (field.action !== "reload") {
+        return (services.store.getProfilesView()?.changes ?? []).map((c) => `${c.label} ${c.from} → ${c.to}`).join(", ");
+      }
       return services.processManager.getStatus().configDirty ? "settings dirty" : "up to date";
     }
     if (field.kind === "enum") {
       const load = state.loadSettings;
+      if (field.key === "profile") {
+        return services.store.getProfilesView()?.active ?? AUTO_PROFILE;
+      }
       if (field.key === "overthinkingPenalty") {
         return state.requestSettings.overthinkingPenalty ? "on" : "off";
       }
@@ -1196,6 +1225,16 @@ export async function runApp(services: AppServices): Promise<void> {
       const cur = String(raw);
       const opt = field.options.find((o) => o.value === cur);
       const shown = opt?.name || cur;
+      if (field.key === "profile") {
+        const view = services.store.getProfilesView(splitGpuInfos().length);
+        const item = view?.items.find((p) => p.id === cur);
+        const speed = item?.speed ? ` · ${Math.round(item.speed)} tok/s` : "";
+        return {
+          name: `${label}  ·  ${shown}${view?.changes.length ? " (edited)" : ""}`,
+          description: item?.detail ? `${item.detail}${speed}` : field.help,
+          value: field.id,
+        };
+      }
       return {
         name: `${label}  ·  ${shown}`,
         description: opt?.name || field.help,
@@ -1271,7 +1310,7 @@ export async function runApp(services: AppServices): Promise<void> {
     } else if (field.kind === "enum") {
       const cur = String(readFieldRaw(field));
       const labels = field.options.map((o) => {
-        const label = field.key === "mainGpu" ? o.name : o.value;
+        const label = field.key === "mainGpu" || field.key === "profile" ? o.name : o.value;
         return o.value === cur ? `[${label}]` : label;
       });
       loadDetailFilled.content = "";
@@ -1290,7 +1329,7 @@ export async function runApp(services: AppServices): Promise<void> {
     } else {
       loadEditHint.content =
         field.kind === "preset" || field.kind === "action"
-          ? "Enter applies the preset"
+          ? field.kind === "preset" ? "Enter applies the preset" : "Enter to confirm"
           : "Enter to edit · ↑↓ move";
       loadEditHint.fg = theme.muted as never;
       if (!loadFieldSelect.focused) {
@@ -1377,6 +1416,11 @@ export async function runApp(services: AppServices): Promise<void> {
   }
 
   async function commitLoadEnum(field: Extract<(typeof LOAD_FIELD_DEFS)[number], { kind: "enum" }>, value: string): Promise<void> {
+    if (field.key === "profile") {
+      const message = await switchProfile(services.store, parkedEdits, value, services.installer.resolveActiveUiBackend() === "cpu");
+      if (message) setStatusMessage(message);
+      return;
+    }
     if (field.key === "overthinkingPenalty") {
       await services.store.updateRequestSettings({ overthinkingPenalty: value === "on" });
       return;
@@ -1514,6 +1558,17 @@ export async function runApp(services: AppServices): Promise<void> {
     renderer.requestRender();
   }
 
+  async function applyProfileEdits(action: "updateProfile" | "revertProfile"): Promise<void> {
+    await withBusy(action === "updateProfile" ? "Saving profile…" : "Discarding edits…", async () => {
+      await flushPendingLoadPatch();
+      const name = services.store.getProfilesView()?.activeName ?? "";
+      const done = await services.store[action]();
+      if (done) {
+        setStatusMessage(action === "updateProfile" ? `Saved to profile ${name}.` : `Back to profile ${name} as saved.`);
+      }
+    });
+  }
+
   function activateLoadField(): void {
     const selected = loadFieldSelect.getSelectedOption()?.value as string | undefined;
     if (selected === "section:gpu-hidden") {
@@ -1542,13 +1597,18 @@ export async function runApp(services: AppServices): Promise<void> {
     }
     if (field.kind === "action") {
       setLoadEditing(false);
-      void reloadServer();
+      if (field.action === "reload") {
+        void reloadServer();
+      } else {
+        void applyProfileEdits(field.action);
+      }
       return;
     }
     setLoadEditing(!loadEditing);
   }
 
   syncMainGpuOptions();
+  syncProfileOptions();
   const loadFieldSelect = mount(
     Select({
       width: "100%",
@@ -2403,6 +2463,7 @@ export async function runApp(services: AppServices): Promise<void> {
     const selectedId = loadFieldSelect.getSelectedOption()?.value as string | undefined;
 
     syncMainGpuOptions();
+    syncProfileOptions();
     maybeMigrateLegacySplit();
     refreshMemoryCharts();
     loadHint.content = [
@@ -2541,7 +2602,9 @@ export async function runApp(services: AppServices): Promise<void> {
     const name = path.basename(modelPath);
     await withBusy(`Reading ${name}…`, async () => {
       await services.store.applySelectedModel(modelPath, {
-        recommendDefaults: recommend,
+        // Enter on the model already selected recommends again, unless a saved profile is in use.
+        recommendDefaults: recommend && !(services.store.getState().selectedModelPath === modelPath &&
+          (services.store.getActiveProfile()?.id ?? AUTO_PROFILE) !== AUTO_PROFILE),
         cpuOnly: services.installer.resolveActiveUiBackend() === "cpu",
       });
       setStatusMessage(`Selected ${name}. Start/reload to load it.`);
@@ -2799,6 +2862,10 @@ export async function runApp(services: AppServices): Promise<void> {
     refreshAll();
     renderer.requestRender();
   });
+  // Settings from before profiles existed: work out Auto once, so edits show as such.
+  void services.store
+    .ensureAutoProfile({ cpuOnly: services.installer.resolveActiveUiBackend() === "cpu" })
+    .catch(() => undefined);
 
   renderer.keyInput.on("keypress", (key) => {
     if (key.name === "f12") {
