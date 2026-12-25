@@ -4,7 +4,7 @@ import * as path from "path";
 import * as vscode from "vscode";
 import {
   canonicalModelPath,
-  dflashFit,
+  dflashMatches,
   findSiblingMmproj,
   formatBytes,
   formatModelSize,
@@ -228,7 +228,7 @@ export async function pickDraftModelFromLibrary(
         try {
           const caps = readModelCapabilities(e.path);
           arch = caps.architecture || "";
-          matches = !!model && isDflashDraftArchitecture(arch) && !!dflashFit(model, caps);
+          matches = !!model && dflashMatches(model, caps);
         } catch {
           arch = "";
         }

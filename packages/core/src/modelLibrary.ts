@@ -557,7 +557,7 @@ export function resolveMtpDraftPath(
   speculativeMode?: string,
   /** `dflashTargets(caps)`, so a draft validated against the metadata name is kept. */
   dflashTargetName?: string | readonly string[],
-  /** What the draft's header says about this model; undefined when it names no target. */
+  /** What the draft's header says about this model; undefined when it cannot tell. */
   headerFits?: (draft: string) => boolean | undefined
 ): string {
   const existing = (current || "").trim();
@@ -579,7 +579,8 @@ export function resolveMtpDraftPath(
   if (speculativeUsesDflash(speculativeMode) && usableDraftPath(modelPath, existing) && !isMtpSidecarFile({ path: existing })) {
     const target = dflashTargetName ?? dflashModelName(modelPath);
     const identified = (typeof target === "string" ? [target] : target).some(t => /\d/.test(t));
-    const fits = identified ? headerFits?.(existing) ?? (!isDflashFileName(existing) || matchesDflashName(target, existing)) : true;
+    const fits = headerFits?.(existing) ??
+      (!identified || !isDflashFileName(existing) || matchesDflashName(target, existing));
     if (!fits) return "";
     return existing;
   }

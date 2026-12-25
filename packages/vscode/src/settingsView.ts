@@ -15,6 +15,8 @@ import { copyServerCommandLine, openServerLog, reportLaunchFailure } from "./ser
 import type { ProfileAction, ToHostMessage, ToWebviewMessage } from "./webview/protocol";
 import type { LaunchedProfile, ProfileNotice, ProfileSnapshot } from "@llama-aio/core";
 import {
+  applyProfileLora,
+  loraStrengthsApplied,
   connectionHint,
   detectGpusAsync,
   discoverLoopbackLlamaServersOnThisMachineAsync,
@@ -33,7 +35,7 @@ import {
 import { LlamaInstaller, UiBackend } from "@llama-aio/core";
 import { clampLoadSettingsToModel, computeMemoryView, diffLoadSettings, fittingContextLength, memoryEstimateInputs, mmprojFileSize, resolveDraftCapabilities, shortGpuName, type SettingChange } from "@llama-aio/core";
 import { effectiveServerCacheSettings, NO_SERVER_FEATURES, supportedPerformanceSettings, type LlamaServerFeatures } from "@llama-aio/core";
-import { normalizeLoadSettings, normalizeLoadSettingsForCpuBackend, pickCpuIgnoredFields } from "@llama-aio/core";
+import { normalizeLoadSettings, normalizeLoadSettingsForCpuBackend } from "@llama-aio/core";
 import { resolveLocalModelModes, resolveModelModes, resolveRemoteModelModes } from "@llama-aio/core";
 import {
   buildLibraryGroupsAsync,
@@ -1041,10 +1043,10 @@ export class SettingsViewProvider implements vscode.WebviewViewProvider {
           break;
         }
         case "saveProfile":
-          await this.store.saveProfile(msg.name, msg.includeRequest);
+          await this.store.saveProfile(msg.name, msg.includeRequest, options);
           break;
         case "updateProfile": {
-          const before = await this.store.updateProfile();
+          const before = await this.store.updateProfile(options);
           if (before) note = { text: `${name} updated.`, action: "Undo", before };
           break;
         }
@@ -1062,29 +1064,17 @@ export class SettingsViewProvider implements vscode.WebviewViewProvider {
           break;
         }
         case "forgetMissing":
-          await this.store.forgetMissing(msg.kind as ProfileNotice["kind"]);
+          await this.store.forgetMissing(msg.kind as ProfileNotice["kind"], options);
           break;
         case "undoProfile":
           if (this.profileNote) await this.store.restoreProfiles(this.profileNote.before);
           break;
       }
-      await this.applyLiveLora();
+      const failed = await applyProfileLora(this.store, this.processManager);
+      if (failed) vscode.window.showErrorMessage(failed);
     });
     this.profileNote = note && { ...note, after: this.profileNoteKey() };
     this.syncSpeculativeMode();
-  }
-
-  /** Adapter strengths need no reload: send them when a profile changed them. */
-  private async applyLiveLora(): Promise<void> {
-    const launched = this.processManager.getLaunchedConfig();
-    const state = this.store.getState();
-    if (!launched?.loadSettings?.loraAdapters?.length || !sameModelFile(launched.modelPath, state.selectedModelPath) ||
-        JSON.stringify(launched.loadSettings.loraAdapters) === JSON.stringify(state.loadSettings.loraAdapters)) return;
-    try {
-      await this.processManager.applyLoraScales();
-    } catch (e) {
-      vscode.window.showErrorMessage(`The running server did not take the LoRA strengths: ${e instanceof Error ? e.message : String(e)}`);
-    }
   }
 
   /** The profile the running server uses, under its current name. */
@@ -1092,7 +1082,8 @@ export class SettingsViewProvider implements vscode.WebviewViewProvider {
     const launched = this.store.isRemote() ? undefined : this.processManager.getLaunchedConfig();
     if (!launched?.profile) return undefined;
     // Same settings as the selection: then it runs the selected profile, whatever it was started as.
-    const active = changes.length ? undefined : this.store.getActiveProfile();
+    const same = !changes.length && loraStrengthsApplied(launched.loadSettings, this.store.getState().loadSettings);
+    const active = same ? this.store.getActiveProfile() : undefined;
     const profile = active ?? { ...launched.profile, name: this.store.getProfileName(launched.modelPath, launched.profile) };
     return { model: launched.modelPath, profile };
   }
@@ -1198,13 +1189,9 @@ export class SettingsViewProvider implements vscode.WebviewViewProvider {
       await this.store.applySelectedModel(launched.modelPath);
     }
     if (launched.loadSettings) {
-      // A CPU launch records zeroed GPU fields; keep the user's saved GPU
-      // preferences so a later backend switch still has them.
-      const restore = this.processManager.isCpuBackend()
-        ? { ...launched.loadSettings, ...pickCpuIgnoredFields(state.loadSettings) }
-        : launched.loadSettings;
+      const restore = launched.loadSettings;
       await this.store.restoreLaunched({ ...restore, plePath: restore.plePath || "", loraAdapters: restore.loraAdapters || [] },
-        launched.profile, { cpuOnly: this.cpuOnlyBackend() });
+        launched.profile, { cpuOnly: this.cpuOnlyBackend(), cpuBackend: this.processManager.isCpuBackend() });
     }
     const mode = this.processManager.effectiveLaunchMode();
     if (launched.launchMode && launched.launchMode !== mode) {

@@ -94,8 +94,37 @@ const VIEW = document.body.classList.contains('view-advanced') ? 'advanced' : 's
  * overwrite each other's edits with stale values.
  */
 let appliedLoad: Record<string, any> = {};
+/**
+ * What the form showed after the last refresh or save. A control that differs
+ * holds an edit that is not saved yet, which a refresh must not overwrite.
+ */
+let shownLoad: Record<string, any> = {};
+let shownRequest: Record<string, any> = {};
+/** Model and profile the form was filled for. Another one replaces every control, the focused one too. */
+let shownFor = '';
+let rebinding = false;
+function changedKeys(cur: Record<string, any>, before: Record<string, any>) {
+  return Object.fromEntries(Object.entries(cur).filter(([k, v]) => JSON.stringify(v) !== JSON.stringify(before[k])));
+}
+/** Settings a control writes, where that is not the one it is named after. */
+const CONTROL_KEYS: Record<string, string[]> = {
+  ropeBaseAuto: ['ropeFreqBase'], ropeScaleAuto: ['ropeFreqScale'], seedRandom: ['seed'],
+  reasoningBudgetUnlimited: ['reasoningBudget'], mainGpu: ['mainGpu', 'tensorSplit'],
+  cacheTypeK: ['cacheTypeK', 'cacheTypeV'], cacheTypeV: ['cacheTypeK', 'cacheTypeV'], kvTypesLinked: ['cacheTypeK', 'cacheTypeV'],
+};
+/** Send what is not saved yet, before an action that builds on it. */
+function flushEdits() {
+  clearTimeout(saveLoadTimer);
+  clearTimeout(saveRequestTimer);
+  saveLoadTimer = saveRequestTimer = null;
+  if (!formReady) return;
+  const changes = loadChanges();
+  if (Object.keys(changes).length) vscode.postMessage({ type: 'saveLoad', payload: changes, silent: true });
+  saveRequestNow();
+}
 function loadChanges() {
   const cur = readLoad();
+  shownLoad = cur;
   const out = {};
   for (const k of Object.keys(cur)) {
     if (JSON.stringify(cur[k]) !== JSON.stringify(appliedLoad[k])) out[k] = cur[k];
@@ -1687,7 +1716,7 @@ function syncNglMode() {
 
 function fillMainGpuSelect(selected) {
   const sel = $('mainGpu');
-  if (!sel || document.activeElement === sel) return;
+  if (!sel || fieldFocused('mainGpu')) return;
   const gpus = gpuInfos || [];
   const n = Math.max(gpus.length, 1);
   const want = clampMainGpu(selected, n);
@@ -2592,7 +2621,7 @@ function applyDualGpuUi(L) {
   );
   const pct = Math.min(90, Math.max(10, Math.round(share * 100)));
   const range = $('tensorSplitRange');
-  if (range && document.activeElement !== range) range.value = String(pct);
+  if (range && !fieldFocused('tensorSplitRange')) range.value = String(pct);
   syncTensorSplitEnabled();
   return isLegacyGpu0FirstSplit(L.tensorSplit) && clampMainGpu(L.mainGpu ?? 0, n) > 0;
 }
@@ -3111,6 +3140,7 @@ let saveRequestTimer = null;
 let appliedRequest = {};
 function requestChanges() {
   const cur = readRequest();
+  shownRequest = cur;
   const changes = {};
   for (const k of Object.keys(cur)) {
     if (JSON.stringify(cur[k]) !== JSON.stringify(appliedRequest[k])) changes[k] = cur[k];
@@ -3601,12 +3631,12 @@ function syncPerformanceFeatureUi() {
 
 function fieldFocused(id) {
   const el = $(id);
-  return !!(el && document.activeElement === el);
+  return !!(el && !rebinding && document.activeElement === el);
 }
 /** Leave the control the user is editing alone. Background pushes must not revert it. */
 function setField(id, value) {
   const el = $(id);
-  if (!el || document.activeElement === el) return;
+  if (!el || fieldFocused(id)) return;
   const next = value == null ? '' : String(value);
   if (el.value !== next) el.value = next;
 }
@@ -3617,19 +3647,25 @@ function setPair(id, rangeId, value) {
 }
 function setChecked(id, on) {
   const el = $(id);
-  if (!el || document.activeElement === el) return;
+  if (!el || fieldFocused(id)) return;
   el.checked = !!on;
 }
 function setDisabled(id, disabled) {
   const el = $(id);
-  if (!el || document.activeElement === el) return;
+  if (!el || fieldFocused(id)) return;
   el.disabled = !!disabled;
 }
 
 function applyState(payload) {
   const s = payload.state;
-  const L = s.loadSettings;
-  const R = s.requestSettings;
+  const filledFor = JSON.stringify([s.selectedModelPath, payload.profiles?.active]);
+  const sameForm = formReady && filledFor === shownFor;
+  const loadEdits = sameForm ? changedKeys(readLoad(), shownLoad) : {};
+  const requestEdits = sameForm ? changedKeys(readRequest(), shownRequest) : {};
+  const L = { ...s.loadSettings, ...loadEdits };
+  const R = { ...s.requestSettings, ...requestEdits };
+  rebinding = formReady && !sameForm;
+  shownFor = filledFor;
   const status = payload.status;
   const hasModel = !!(s.selectedModelPath);
   const caps = payload.capabilities;
@@ -4013,8 +4049,18 @@ function applyState(payload) {
   highlightPreset();
 
   memInputs = payload.memInputs || null;
-  appliedLoad = { ...L };
-  appliedRequest = { ...R };
+  appliedLoad = { ...s.loadSettings };
+  appliedRequest = { ...s.requestSettings };
+  // The focused control kept its value. Unless it was edited, that is no change to send later.
+  const focused = (sameForm && (document.activeElement as HTMLElement | null)?.id) || '';
+  const focusedKeys = focused ? CONTROL_KEYS[focused] ?? [focused.replace(/Range$/, '')] : [];
+  if (focused) {
+    const [load, request] = [readLoad(), readRequest()];
+    for (const key of focusedKeys) {
+      if (key in load && !(key in loadEdits)) appliedLoad[key] = load[key];
+      if (key in request && !(key in requestEdits)) appliedRequest[key] = request[key];
+    }
+  }
   formReady = true;
   const splitDirty = applyDualGpuUi(L);
   applyCpuOnlyUi(!!payload.cpuOnly || payload.selectedUiBackend === 'cpu');
@@ -4029,6 +4075,13 @@ function applyState(payload) {
   renderHeader();
   if (splitDirty) scheduleSaveLoad();
   if (splitDirty || draftChoices.length) requestEstimate();
+  rebinding = false;
+  shownLoad = { ...readLoad(), ...Object.fromEntries(Object.keys(loadEdits).map(k => [k, s.loadSettings[k]])) };
+  shownRequest = { ...readRequest(), ...Object.fromEntries(Object.keys(requestEdits).map(k => [k, s.requestSettings[k]])) };
+  // Save them, even if an action stopped the timer. A control still being typed in saves itself.
+  const save = (edits: object) => Object.keys(edits).length > 0 && !focusedKeys.some(k => k in edits);
+  if (save(loadEdits)) scheduleSaveLoad();
+  if (save(requestEdits)) scheduleSaveRequest();
   if (!scrollRestored) {
     scrollRestored = true;
     if (savedUi.scrollY > 0) window.scrollTo(0, savedUi.scrollY);
@@ -4312,14 +4365,14 @@ if (ngramVariantEl) {
 const pickDraftBtn = $('pickDraftModelBtn');
 if (pickDraftBtn) {
   pickDraftBtn.addEventListener('click', () => {
-    if (saveLoadTimer) clearTimeout(saveLoadTimer);
+    flushEdits();
     vscode.postMessage({ type: 'pickDraftModel' });
   });
 }
 const clearDraftBtn = $('clearDraftModelBtn');
 if (clearDraftBtn) {
   clearDraftBtn.addEventListener('click', () => {
-    if (saveLoadTimer) clearTimeout(saveLoadTimer);
+    flushEdits();
     setDraftModelHint('');
     vscode.postMessage({ type: 'clearDraftModel' });
   });
@@ -4435,30 +4488,30 @@ if (loraList) {
 }
 const pickLoraBtn = $('pickLoraBtn');
 if (pickLoraBtn) pickLoraBtn.addEventListener('click', () => {
-  if (saveLoadTimer) clearTimeout(saveLoadTimer);
+  flushEdits();
   vscode.postMessage({ type: 'pickLora' });
 });
 const pickMmprojBtn = $('pickMmprojBtn');
 const pickPleBtn = $('pickPleBtn');
 if (pickPleBtn) pickPleBtn.addEventListener('click', () => {
-  if (saveLoadTimer) clearTimeout(saveLoadTimer);
+  flushEdits();
   vscode.postMessage({ type: 'pickPle' });
 });
 const clearPleBtn = $('clearPleBtn');
 if (clearPleBtn) clearPleBtn.addEventListener('click', () => {
-  if (saveLoadTimer) clearTimeout(saveLoadTimer);
+  flushEdits();
   vscode.postMessage({ type: 'clearPle' });
 });
 if (pickMmprojBtn) {
   pickMmprojBtn.addEventListener('click', () => {
-    if (saveLoadTimer) clearTimeout(saveLoadTimer);
+    flushEdits();
     vscode.postMessage({ type: 'pickMmproj' });
   });
 }
 const clearMmprojBtn = $('clearMmprojBtn');
 if (clearMmprojBtn) {
   clearMmprojBtn.addEventListener('click', () => {
-    if (saveLoadTimer) clearTimeout(saveLoadTimer);
+    flushEdits();
     setMmprojHint('');
     vscode.postMessage({ type: 'clearMmproj' });
   });
@@ -4474,11 +4527,11 @@ if (viewResponseBtn) {
 }
 const resetAdvancedBtn = $('resetAdvancedBtn');
 if (resetAdvancedBtn) {
-  resetAdvancedBtn.addEventListener('click', () => vscode.postMessage({ type: 'resetAdvancedLoad' }));
+  resetAdvancedBtn.addEventListener('click', () => { flushEdits(); vscode.postMessage({ type: 'resetAdvancedLoad' }); });
 }
 const resetRequestBtn = $('resetRequestBtn');
 if (resetRequestBtn) {
-  resetRequestBtn.addEventListener('click', () => vscode.postMessage({ type: 'resetRequestDefaults' }));
+  resetRequestBtn.addEventListener('click', () => { flushEdits(); vscode.postMessage({ type: 'resetRequestDefaults' }); });
 }
 const prToggle = $('promptReplacementsEnabled');
 if (prToggle) {
@@ -4600,17 +4653,15 @@ $('reloadIconBtn').addEventListener('click', () => {
   launch('reload');
 });
 function discardPendingChanges() {
-  if (saveLoadTimer) {
-    clearTimeout(saveLoadTimer);
-    saveLoadTimer = null;
-  }
+  // The edits go into the store first: Discard then replaces all of it, or the form would keep them.
+  flushEdits();
   vscode.postMessage({ type: 'discardChanges' });
 }
 $('discardBtn').addEventListener('click', discardPendingChanges);
 $('modelDiscardBtn').addEventListener('click', () => {
+  if ($('modelDiscardBtn').dataset.scope !== 'attachments') return discardPendingChanges();
   clearTimeout(saveLoadTimer);
   saveLoadTimer = null;
-  if ($('modelDiscardBtn').dataset.scope !== 'attachments') return vscode.postMessage({ type: 'discardChanges' });
   vscode.postMessage({ type: 'discardAttachments', payload: formReady ? loadChanges() : undefined });
 });
 $('dirtyReloadBtn').addEventListener('click', () => launch('reload'));

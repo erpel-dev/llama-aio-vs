@@ -12,7 +12,8 @@ import {
 import { isLoopbackHost, isWildcardHost, urlHostname } from "./serverHttp";
 import { Event } from "./events";
 import { checkLoraAdapter } from "./loraAdapter";
-import { dflashFit, dflashTargets, validateDflashDraft } from "./dflash";
+import { pickCpuIgnoredFields } from "./serverArgs";
+import { dflashMatches, dflashShapeProblem, dflashTargets, validateDflashDraft } from "./dflash";
 import { clampLoadSettingsToModel, isDflashDraftArchitecture, isLoraAdapterGguf, isPleOnlyGguf, isQwen4expArchitecture, readEffectiveModelCapabilities, readModelCapabilities, totalModelBytes, type ModelCapabilities } from "./ggufMetadata";
 import { detectGpusAsync, preferredMainGpu, type GpuMemoryInfo } from "./gpuInfo";
 import { normalizeTensorSplit, parseTensorSplit, remapLegacyGpuOrder } from "./gpuSplit";
@@ -313,6 +314,9 @@ export class SettingsStore {
       profileChanges(known.base, known.last, caps.blockCount).length > 0) ? known.last : undefined;
     const recommend = !last && (options?.recommendDefaults ?? pathChanged);
     const attachCompanions = options?.attachMmproj || pathChanged;
+    // Before looking at the new model: device settings of the old one refer to these.
+    const leavingCards = pathChanged && prev.selectedModelPath
+      ? await this.knownCards(prev.loadSettings, options?.cpuOnly) : [];
 
     let loadSettings: LlamaLoadSettings;
     let request: RequestSettings | undefined;
@@ -336,6 +340,12 @@ export class SettingsStore {
       }
     } else {
       loadSettings = this.withCompanions(prev.loadSettings, modelPath, caps, attachCompanions);
+      // The draft this model used before comes ahead of one that happens to fit it.
+      if (recommend && known?.draft) {
+        const own = this.withCompanions(
+          { ...prev.loadSettings, draftModelPath: known.draft, speculativeMode: "dflash" }, modelPath, caps, attachCompanions);
+        if (own.draftModelPath === known.draft) loadSettings = own;
+      }
       if (pathChanged) {
         loadSettings.plePath = "";
         // An adapter belongs to the model it was trained on.
@@ -362,7 +372,7 @@ export class SettingsStore {
         const leaving = modelMemoryKey(cfg.state.selectedModelPath);
         models[leaving] = {
           ...this.rememberDraft(models[leaving] ?? newModelMemory(), cfg.state.loadSettings),
-          last: this.currentSettings(cfg),
+          last: this.currentSettings(cfg, leavingCards),
           usedAt: Date.now(),
         };
       }
@@ -413,7 +423,10 @@ export class SettingsStore {
           try {
             const draft = readModelCapabilities(file);
             if (!isDflashDraftArchitecture(draft.architecture)) return undefined;
-            return dflashFit(caps, draft) ? true : draft.baseModelName ? false : undefined;
+            if (dflashMatches(caps, draft)) return true;
+            // Sizes that differ rule a draft out. A different name only does when both sides have one.
+            return dflashShapeProblem(caps, draft) || (draft.baseModelName && dflashTargets(caps).some(t => /\d/.test(t)))
+              ? false : undefined;
           } catch {
             return undefined;
           }
@@ -463,7 +476,7 @@ export class SettingsStore {
         () => listLocalModelEntries(this.getConfig()).map(e => e.path));
       if (!draft) return undefined;
       const gpus = await detectGpusAsync(false, binary);
-      this.cards = toSavedCards(gpus);
+      if (gpus.length) this.cards = toSavedCards(gpus);
       return glimmerProfile(caps, draft, load, gpus);
     }
     if (configured === "rocm" && /^mmproj-Muse-Glimmer-1\.5-/i.test(path.basename(load.mmprojPath))) {
@@ -482,7 +495,7 @@ export class SettingsStore {
       ? findLlamaServerOnPath()
       : getLlamaServerBinary(installer.getActiveInstallDir(active));
     const gpus = await detectGpusAsync(false, binary);
-    this.cards = toSavedCards(gpus);
+    if (gpus.length) this.cards = toSavedCards(gpus);
     return { cpuOnly, gpus };
   }
 
@@ -490,11 +503,25 @@ export class SettingsStore {
     return toSavedCards((await this.detectCards(cpuOnly)).gpus);
   }
 
-  private currentSettings(cfg: AppConfig): SavedSettings {
+  /**
+   * The cards that `load` refers to, to store with it. That is the current
+   * list, unless `load` still names a device of the backend used before. On a
+   * CPU backend it is what was known earlier.
+   */
+  private async knownCards(load: LlamaLoadSettings, cpuOnly?: boolean): Promise<SavedCard[]> {
+    const memory = this.memoryOf();
+    const before = this.cards.length ? this.cards
+      : memory?.profiles.find(p => p.id === memory.active)?.cards ?? [];
+    const now = await this.currentCards(cpuOnly);
+    const names = (cards: SavedCard[]) => [load.draftDevice, load.mmprojDevice].every(id => !id || id === "none" || cards.some(c => c.id === id));
+    return now.length && (names(now) || !names(before)) ? now : before;
+  }
+
+  private currentSettings(cfg: AppConfig, cards: SavedCard[]): SavedSettings {
     return {
       load: this.savedLoad(cfg),
       ...(cfg.profiles.generalRequest ? { request: cfg.state.requestSettings } : {}),
-      ...(this.cards.length ? { cards: this.cards } : {}),
+      ...(cards.length ? { cards } : {}),
     };
   }
 
@@ -713,8 +740,9 @@ export class SettingsStore {
   }
 
   /** Save the current settings under a new name and make that profile active. */
-  async saveProfile(name: string, includeRequest: boolean): Promise<SettingsProfile> {
-    const model = this.config.getState().selectedModelPath;
+  async saveProfile(name: string, includeRequest: boolean, options?: { cpuOnly?: boolean }): Promise<SettingsProfile> {
+    const { selectedModelPath: model, loadSettings } = this.getState();
+    const cards = model ? await this.knownCards(loadSettings, options?.cpuOnly) : [];
     let saved: SettingsProfile | undefined;
     await this.editProfiles(model, (memory, cfg) => {
       const problem = profileNameProblem(name, memory.profiles);
@@ -726,7 +754,7 @@ export class SettingsStore {
       const request = includeRequest ? cfg.state.requestSettings : undefined;
       saved = {
         id, name: cleanProfileName(name), load, ...(request ? { request } : {}),
-        ...(this.cards.length ? { cards: this.cards } : {}), rev: now, speeds: [],
+        ...(cards.length ? { cards } : {}), rev: now, speeds: [],
       };
       return {
         memory: { ...this.rememberDraft(memory, load), active: id, notices: [], base: { load, request }, profiles: [...memory.profiles, saved] },
@@ -738,9 +766,10 @@ export class SettingsStore {
   }
 
   /** Overwrite the active profile with the current settings. */
-  async updateProfile(): Promise<ProfileSnapshot | undefined> {
+  async updateProfile(options?: { cpuOnly?: boolean }): Promise<ProfileSnapshot | undefined> {
     const before = this.snapshot();
     if (before.memory.active === AUTO_PROFILE) return undefined;
+    const cards = await this.knownCards(before.load, options?.cpuOnly);
     const done = await this.editProfiles(before.model, (memory, cfg) => {
       const load = this.savedLoad(cfg);
       return {
@@ -751,7 +780,7 @@ export class SettingsStore {
             ...p,
             load: updatedProfileLoad(p, memory.base?.load, load),
             ...(p.request ? { request: cfg.state.requestSettings } : {}),
-            ...(this.cards.length ? { cards: this.cards } : {}),
+            ...(cards.length ? { cards } : {}),
             rev: Date.now(),
             speeds: [],
           }),
@@ -762,11 +791,12 @@ export class SettingsStore {
   }
 
   /** Take a missing part, as reported in a notice, out of the active profile. */
-  async forgetMissing(kind: ProfileNotice["kind"]): Promise<void> {
+  async forgetMissing(kind: ProfileNotice["kind"], options?: { cpuOnly?: boolean }): Promise<void> {
+    const cards = kind === "device" ? await this.currentCards(options?.cpuOnly) : [];
     await this.editProfiles(this.config.getState().selectedModelPath, (memory) => ({ memory: memory.base ? {
       ...memory,
       notices: memory.notices.filter(n => n.kind !== kind),
-      profiles: memory.profiles.map(p => p.id === memory.active ? withoutMissing(p, memory.base!.load, kind, this.cards) : p),
+      profiles: memory.profiles.map(p => p.id === memory.active ? withoutMissing(p, memory.base!.load, kind, cards) : p),
     } : memory }));
   }
 
@@ -794,12 +824,17 @@ export class SettingsStore {
   }
 
   /** Make the settings and profile of a running server current again. */
-  async restoreLaunched(load: LlamaLoadSettings, launched?: LaunchedProfile, options?: { cpuOnly?: boolean }): Promise<void> {
+  async restoreLaunched(
+    launchedLoad: LlamaLoadSettings, launched?: LaunchedProfile, options?: { cpuOnly?: boolean; cpuBackend?: boolean }
+  ): Promise<void> {
+    // A CPU start records zeroed GPU fields. Keep the saved ones, so a later backend switch still has them.
+    const load = () => options?.cpuBackend
+      ? { ...launchedLoad, ...pickCpuIgnoredFields(this.getState().loadSettings) } : launchedLoad;
     const before = this.snapshot();
     const profile = before.memory.profiles.find(p => p.id === launched?.id);
     const switched = launched && before.memory.active !== launched.id && (profile || launched.id === AUTO_PROFILE);
     if (!switched) {
-      await this.updateLoadSettings(load);
+      await this.updateLoadSettings(load());
       return;
     }
     const applied = await this.applyProfile(before.model, profile, options?.cpuOnly);
@@ -807,7 +842,7 @@ export class SettingsStore {
       const target = applied(memory);
       return { memory: target.memory, load: target.base.load, request: target.base.request ?? null };
     });
-    await this.updateLoadSettings(load);
+    await this.updateLoadSettings(load());
   }
 
   /** Count a finished reply towards the speed of the profile that produced it. */

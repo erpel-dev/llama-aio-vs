@@ -88,22 +88,39 @@ export function dflashFit(
   return fits.includes("exact") ? "exact" : fits.find(Boolean);
 }
 
+/** Why a draft cannot run with this model, whatever it is called. */
+export function dflashShapeProblem(model: ModelCapabilities, draft: ModelCapabilities): string | undefined {
+  if (draft.shardsFound !== draft.shardCount) return "The DFlash draft is missing shards.";
+  if (model.embeddingLength && draft.embeddingLength && model.embeddingLength !== draft.embeddingLength) {
+    return "The DFlash draft has a different embedding width.";
+  }
+  if (draft.dflashTargetLayers?.some(i => !Number.isInteger(i) || i < 0 || i >= model.blockCount)) {
+    return "The DFlash draft requires layers missing from this model.";
+  }
+  return undefined;
+}
+
 /** Filename matches are candidates only. Check the actual downloaded GGUF before use. */
 export function validateDflashDraft(model: ModelCapabilities, draft: ModelCapabilities): void {
   if (draft.architecture !== "dflash" || draft.path === model.path) {
     throw new Error("The selected GGUF is not a DFlash draft.");
   }
-  if (draft.shardsFound !== draft.shardCount) throw new Error("The DFlash draft is missing shards.");
+  const problem = dflashShapeProblem(model, draft);
+  if (problem) throw new Error(problem);
   const fit = dflashFit(model, draft);
   if (!fit) throw new Error("The DFlash draft names a different target model.");
   // A shared base name is weaker evidence than the exact name, so the sizes must be known and agree.
   if (fit === "base" && !(model.embeddingLength && draft.embeddingLength)) {
     throw new Error("The DFlash draft names a different target model.");
   }
-  if (model.embeddingLength && draft.embeddingLength && model.embeddingLength !== draft.embeddingLength) {
-    throw new Error("The DFlash draft has a different embedding width.");
-  }
-  if (draft.dflashTargetLayers?.some(i => !Number.isInteger(i) || i < 0 || i >= model.blockCount)) {
-    throw new Error("The DFlash draft requires layers missing from this model.");
+}
+
+/** Whether a draft names this model and fits it. */
+export function dflashMatches(model: ModelCapabilities, draft: ModelCapabilities): boolean {
+  try {
+    validateDflashDraft(model, draft);
+    return true;
+  } catch {
+    return false;
   }
 }

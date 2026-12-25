@@ -16,6 +16,7 @@ export * from "./externalTerminal";
 export * from "./ggufMetadata";
 export * from "./llamaBuildRequirements";
 export * from "./loraAdapter";
+export * from "./loraLive";
 export * from "./attachmentCandidates";
 export * from "./gpuInfo";
 export * from "./hfLicense";

@@ -319,7 +319,8 @@ function setup(loadOverrides = {}, remoteInfo, serverFeatures = core.NO_SERVER_F
     getActiveProfile: () => undefined,
     getProfileName: (_model, launched) => launched.name,
     ensureAutoProfile: async () => false,
-    restoreLaunched: async (load) => store.updateLoadSettings(load),
+    restoreLaunched: async (load, _profile, options) => store.updateLoadSettings(
+      options?.cpuBackend ? { ...load, ...core.pickCpuIgnoredFields(state.loadSettings) } : load),
     isPromptReplacementsEnabled: () => false,
     isWikipediaLookupEnabled: () => false,
     isDuplicateToolCallGuardEnabled: () => false,
@@ -400,7 +401,7 @@ function setup(loadOverrides = {}, remoteInfo, serverFeatures = core.NO_SERVER_F
     {},
     {}
   );
-  return { send: (m) => handler(m), posted, getState: () => store.getState(), launched, perf, provider, loraApplied };
+  return { send: (m) => handler(m), posted, getState: () => store.getState(), launched, perf, opts, provider, loraApplied };
 }
 
 describe("PLE attachment controls", () => {
@@ -990,6 +991,114 @@ describe("Model card profiles", () => {
     await reply(35);
     const speeds = p.store.getProfilesView().items.map(i => i.speed);
     assert.deepEqual(speeds, [undefined, 34.1]);
+  });
+
+  /** Two profiles that differ only in the strength of one adapter; Light (0.25) is saved last, Full is running. */
+  async function loraProfiles(t, other = {}) {
+    const p = await profilePage(t, async store => {
+      const file = path.join(path.dirname(store.configPath), "style.gguf");
+      const text = v => { const n = Buffer.alloc(8); n.writeBigUInt64LE(BigInt(v.length)); return Buffer.concat([n, Buffer.from(v)]); };
+      const u32 = n => { const b = Buffer.alloc(4); b.writeUInt32LE(n); return b; };
+      const kv = { "general.architecture": "llama", "general.type": "adapter", "adapter.type": "lora" };
+      fs.writeFileSync(file, Buffer.concat([Buffer.from("GGUF"), u32(3), Buffer.alloc(8), Buffer.from([3, 0, 0, 0, 0, 0, 0, 0]),
+        ...Object.entries(kv).flatMap(([k, v]) => [text(k), u32(8), text(v)])]));
+      await store.updateLoadSettings({ loraAdapters: [{ path: file, scale: 0.25, enabled: true }], ...other });
+      await store.saveProfile("Light", false);
+      await store.updateLoadSettings({ loraAdapters: [{ path: file, scale: 1, enabled: true }], contextLength: 65536 });
+      await store.saveProfile("Full", false);
+    });
+    const errors = [];
+    t.mock.method(require("vscode").window, "showErrorMessage", async message => { errors.push(message); });
+    return { ...p, errors, scale: () => p.load().loraAdapters[0].scale, live: () => p.ui.launched.loadSettings.loraAdapters[0].scale };
+  }
+
+  it("does not call a profile running when the server refused its LoRA strengths", async t => {
+    const p = await loraProfiles(t);
+    p.ui.opts.loraFails = true;
+    await p.pick("Light");
+    assert.match(p.errors.join("\n"), /did not take the LoRA strengths, so the old ones stay: server said no/);
+    assert.deepEqual([p.live(), p.scale()], [1, 1]);
+    assert.equal(p.text("cfgProfileDiff"), "Edited: LoRA strength → changed");
+    assert.match(p.el("srvModel").textContent, /running Light \(edited\)$/);
+    p.ui.opts.loraFails = false;
+    await p.press("cfgProfileRevert");
+    assert.deepEqual([p.live(), p.scale()], [0.25, 0.25]);
+    assert.match(p.el("srvModel").textContent, /running Light$/);
+  });
+
+  it("leaves refused LoRA strengths to the reload when one is needed anyway", async t => {
+    const p = await loraProfiles(t, { contextLength: 32768 });
+    p.ui.opts.loraFails = true;
+    await p.pick("Light");
+    assert.match(p.errors.join("\n"), /Reload applies them: server said no/);
+    assert.deepEqual([p.live(), p.scale()], [1, 0.25]);
+    assert.match(p.el("srvModel").textContent, /running Full$/);
+    await p.set("contextLength", "65536");
+    assert.match(p.el("srvModel").textContent, /running Full$/, "the strengths still differ");
+  });
+
+  it("discards on a CPU backend to the GPU settings of the running profile", async t => {
+    const p = await profilePage(t, async store => {
+      await store.updateLoadSettings({ gpuOffload: 5, draftDevice: "Vulkan0", contextLength: 32768 });
+      await store.saveProfile("Fast", false);
+      await store.updateLoadSettings({ gpuOffload: 15, draftDevice: "Vulkan1", contextLength: 98304 });
+      await store.saveProfile("Long", false);
+    });
+    p.ui.opts.cpu = true;
+    p.ui.launched.loadSettings = core.normalizeLoadSettingsForCpuBackend(p.load());
+    await p.pick("Fast");
+    await p.press("modelDiscardBtn");
+    assert.deepEqual([p.load().gpuOffload, p.load().draftDevice, p.load().contextLength], [15, "Vulkan1", 98304]);
+    assert.equal(p.names(), "Auto | Fast | Long* | +");
+  });
+
+  it("fills the focused control when the profile changes, and does not send its old value later", async t => {
+    const p = await profilePage(t, async store => {
+      await store.updateRequestSettings({ temperature: 0.2 });
+      await store.updateLoadSettings({ contextLength: 98304 });
+      await store.saveProfile("Cool", true);
+      await store.selectProfile("auto", { cpuOnly: false });
+      await store.updateRequestSettings({ temperature: 0.8 });
+    });
+    const cool = p.store.getProfilesView().items[1].id;
+    for (const [field, value] of [["temperature", "0.2"], ["contextLength", "98304"]]) {
+      p.el(field).focus();
+      await p.store.selectProfile(cool, { cpuOnly: false });
+      await p.host({ type: "ready" });
+      assert.equal(p.el(field).value, value);
+      await p.set("topP", field === "temperature" ? "0.7" : "0.6");
+      await p.set("cpuThreads", "3");
+      assert.deepEqual([p.ui.getState().requestSettings.temperature, p.load().contextLength], [0.2, 98304]);
+      await p.store.selectProfile("auto", { cpuOnly: false });
+      await p.host({ type: "ready" });
+    }
+  });
+
+  it("keeps edits that are not saved yet through a refresh, and saves them", async t => {
+    const p = await profilePage(t);
+    const fire = (id, type) => p.el(id).dispatchEvent(new (p.el(id).ownerDocument.defaultView.Event)(type));
+    p.el("overthinkingPenalty").checked = true;
+    fire("overthinkingPenalty", "change");
+    p.el("evalBatchSize").value = "4096";
+    fire("evalBatchSize", "change");
+    p.el("topP").focus();
+    // Another page saves within the debounce.
+    await p.store.updateRequestSettings({ temperature: 0.3, topP: 0.5 });
+    await p.host({ type: "ready" });
+    assert.equal(p.el("overthinkingPenalty").checked, true);
+    const { overthinkingPenalty, temperature, topP } = p.ui.getState().requestSettings;
+    assert.deepEqual([overthinkingPenalty, temperature, topP, p.load().evalBatchSize], [true, 0.3, 0.5, 4096], "the untouched focused field is not sent");
+
+    // Discard and Reset still win over an edit of the last moment.
+    p.el("contextLength").value = "131072";
+    fire("contextLength", "change");
+    await p.press("discardBtn");
+    assert.deepEqual([p.load().contextLength, p.el("contextLength").value], [65536, "65536"]);
+    p.el("temperature").value = "0.9";
+    fire("temperature", "change");
+    await p.press("resetRequestBtn");
+    assert.equal(p.ui.getState().requestSettings.temperature, core.DEFAULT_REQUEST_SETTINGS.temperature);
+    assert.equal(Number(p.el("temperature").value), core.DEFAULT_REQUEST_SETTINGS.temperature);
   });
 
   it("ignores an action for a model that is no longer selected, and has no row for remote servers", async t => {

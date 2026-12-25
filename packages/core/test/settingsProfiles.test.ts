@@ -5,7 +5,7 @@ import * as path from "node:path";
 import { describe, it, type TestContext } from "node:test";
 import { ConfigFile, profilesPath } from "../src/config";
 import type { GpuMemoryInfo } from "../src/gpuInfo";
-import { SettingsStore } from "../src/settings";
+import { normalizeLoadSettingsForCpuBackend, SettingsStore } from "../src/settings";
 import {
   describeLoadSettings, normalizeProfileData, profileChanges, profileNameProblem, profileSpeed, resolveSavedSettings,
   suggestProfileName, type SavedCard,
@@ -263,6 +263,159 @@ describe("saved profiles", () => {
 });
 
 describe("profiles.json", () => {
+  it("records the cards when saving after a restart, so the profile follows them to another backend", async (t) => {
+    const { config, store, found, a, opts } = await setup(t);
+    await store.applySelectedModel(a, opts);
+    // The same calls as at the start of VS Code, for a model that has its Auto.
+    const reopen = async () => {
+      const next = new SettingsStore(config);
+      await next.applySelectedModel(a);
+      await next.ensureAutoProfile(opts);
+      return next;
+    };
+    let next = await reopen();
+    await next.updateLoadSettings({ mmprojDevice: "Vulkan1", splitMode: "layer", tensorSplit: "70,30", mainGpu: 0 });
+    const saved = await next.saveProfile("Split", false, opts);
+    assert.deepEqual(saved.cards, [{ id: "Vulkan0", name: "RX 9060 XT" }, { id: "Vulkan1", name: "RX 9070 XT" }]);
+    next = await reopen();
+    await next.updateLoadSettings({ contextLength: 98304 });
+    await next.updateProfile(opts);
+
+    // The other backend lists the same cards in reverse.
+    found.gpus = [gpu("ROCm0", "RX 9070 XT"), gpu("ROCm1", "RX 9060 XT")];
+    next = await reopen();
+    await next.selectProfile(saved.id, opts);
+    const { mmprojDevice, tensorSplit, mainGpu } = current(next);
+    assert.deepEqual([mmprojDevice, tensorSplit, mainGpu], ["ROCm0", "30,70", 1]);
+    assert.deepEqual(view(next).notices, []);
+  });
+
+  it("keeps the old card list while a device of the previous backend is still set, and on a CPU backend", async (t) => {
+    const { store, found, a, opts } = await setup(t);
+    await store.applySelectedModel(a, opts);
+    await store.updateLoadSettings({ mmprojDevice: "Vulkan1" });
+    found.gpus = [gpu("ROCm0", "RX 9070 XT"), gpu("ROCm1", "RX 9060 XT")];
+    const old = await store.saveProfile("Old", false, opts);
+    assert.deepEqual(old.cards?.map(c => c.id), ["Vulkan0", "Vulkan1"]);
+    const cpu = await store.saveProfile("On CPU", false, { cpuOnly: true });
+    assert.ok(cpu.cards?.length);
+    await store.selectProfile(old.id, opts);
+    assert.equal(current(store).mmprojDevice, "ROCm0");
+  });
+
+  it("does not carry a draft to a model with other sizes, whatever the names say", async (t) => {
+    const { dir, store, opts } = await setup(t);
+    const write = (name: string, arch: string, width: number, layers: number, extra = {}) => {
+      const file = path.join(dir, name.replace(/\.gguf$/, ""), name);
+      fs.mkdirSync(path.dirname(file));
+      fs.writeFileSync(file, miniGguf({
+        "general.architecture": { type: "string", value: arch },
+        [arch + ".block_count"]: { type: "u32", value: layers },
+        [arch + ".context_length"]: { type: "u32", value: 262144 },
+        [arch + ".embedding_length"]: { type: "u32", value: width },
+        ...extra,
+      }));
+      return file;
+    };
+    const drafts = [
+      write("dflash-Example-8B.gguf", "dflash", 4096, 2, { "dflash.target_layers": { type: "u32[]", value: [2, 30] } }),
+      write("small.gguf", "dflash", 4096, 2, { "dflash.target_layers": { type: "u32[]", value: [2, 30] } }),
+    ];
+    for (const [i, draft] of drafts.entries()) {
+      const first = write(`Example-8B-v${i}.gguf`.replace("-v0", ""), "llama", 4096, 32);
+      const same = write(`Example-8B-Tuned${i}.gguf`, "llama", 4096, 32);
+      for (const [next, kept] of [[same, true], [write(`Example-8B-Narrow${i}.gguf`, "llama", 3072, 32), false],
+        [write(`Example-8B-Short${i}.gguf`, "llama", 4096, 24), false], [write(`Untitled${"x".repeat(i)}.gguf`, "llama", 3072, 32), false]] as const) {
+        await store.applySelectedModel(first, opts);
+        await store.updateLoadSettings({ speculativeMode: "dflash", draftModelPath: draft });
+        await store.applySelectedModel(next, opts);
+        assert.deepEqual([current(store).draftModelPath, current(store).speculativeMode], kept ? [draft, "dflash"] : ["", "off"],
+          `${path.basename(draft)} on ${path.basename(next)}`);
+      }
+    }
+  });
+
+  it("recommends a model's own draft again after another model was in between", async (t) => {
+    const { dir, store, a, b, opts } = await setup(t);
+    const draft = path.join(dir, "dflash-a.gguf");
+    fs.writeFileSync(draft, miniGguf({ "general.architecture": { type: "string", value: "dflash" }, "dflash.block_count": { type: "u32", value: 2 },
+      "dflash.embedding_length": { type: "u32", value: 4096 }, "dflash.target_layers": { type: "u32[]", value: [2, 30] } }));
+    await store.applySelectedModel(a, opts);
+    await store.updateLoadSettings({ speculativeMode: "dflash", draftModelPath: draft });
+    await store.selectProfile("auto", opts);
+    assert.deepEqual([current(store).draftModelPath, view(store).changes], [draft, []]);
+    await store.applySelectedModel(b, opts);
+    await store.updateLoadSettings({ speculativeMode: "off", draftModelPath: "" });
+    await store.applySelectedModel(a, opts);
+    assert.deepEqual([current(store).draftModelPath, current(store).speculativeMode, view(store).changes], [draft, "dflash", []]);
+  });
+
+  it("keeps missing adapters and a missing chat template in the profile on Update", async (t) => {
+    const { dir, store, a, opts } = await setup(t);
+    const lora = path.join(dir, "style.gguf");
+    const other = path.join(dir, "other.gguf");
+    const template = path.join(dir, "tools.jinja");
+    const adapter = miniGguf({ "general.architecture": { type: "string", value: "llama" }, "general.type": { type: "string", value: "adapter" }, "adapter.type": { type: "string", value: "lora" } });
+    fs.writeFileSync(lora, adapter);
+    fs.writeFileSync(other, adapter);
+    fs.writeFileSync(template, "{{ x }}");
+    await store.applySelectedModel(a, opts);
+    const saved = { loraAdapters: [{ path: lora, scale: 0.3, enabled: false }], chatTemplateSource: "file" as const, chatTemplateFile: template };
+    await store.updateLoadSettings(saved);
+    const p = await store.saveProfile("Style", false, opts);
+    const away = () => { fs.renameSync(lora, lora + ".away"); fs.renameSync(template, template + ".away"); };
+    const back = () => { fs.renameSync(lora + ".away", lora); fs.renameSync(template + ".away", template); };
+    away();
+    await store.selectProfile(p.id, opts);
+    assert.deepEqual(view(store).notices.map(n => n.kind), ["lora", "template"]);
+    await store.updateLoadSettings({ contextLength: 98304 });
+    await store.updateProfile(opts);
+    await store.updateLoadSettings({ loraAdapters: [{ path: other, scale: 1, enabled: true }] });
+    await store.updateProfile(opts);
+    back();
+    await store.selectProfile(p.id, opts);
+    assert.deepEqual(current(store).loraAdapters, [{ path: other, scale: 1, enabled: true }, saved.loraAdapters[0]]);
+    assert.deepEqual([current(store).chatTemplateSource, current(store).chatTemplateFile, current(store).contextLength], ["file", template, 98304]);
+
+    // Removed or replaced on purpose, they stay away.
+    await store.updateLoadSettings({ loraAdapters: [], chatTemplateSource: "model", chatTemplateFile: "" });
+    await store.updateProfile(opts);
+    await store.selectProfile("auto", opts);
+    await store.selectProfile(p.id, opts);
+    assert.deepEqual([current(store).loraAdapters, current(store).chatTemplateSource], [[], "model"]);
+    await store.updateLoadSettings(saved);
+    await store.updateProfile(opts);
+    away();
+    await store.selectProfile(p.id, opts);
+    await store.forgetMissing("lora", opts);
+    await store.forgetMissing("template", opts);
+    await store.updateProfile(opts);
+    back();
+    await store.selectProfile(p.id, opts);
+    assert.deepEqual([current(store).loraAdapters, current(store).chatTemplateSource], [[], "model"]);
+  });
+
+  it("restores the GPU settings of the profile a CPU server was started with", async (t) => {
+    const { store, a, opts } = await setup(t);
+    await store.applySelectedModel(a, opts);
+    await store.updateLoadSettings({ gpuOffload: 15, draftDevice: "Vulkan1", contextLength: 98304 });
+    await store.saveProfile("Long", false, opts);
+    const launched = store.getActiveProfile();
+    const ran = normalizeLoadSettingsForCpuBackend(current(store));
+    await store.updateLoadSettings({ gpuOffload: 5, draftDevice: "Vulkan0", contextLength: 32768 });
+    const fast = await store.saveProfile("Fast", false, opts);
+    const cpu = { cpuOnly: true, cpuBackend: true };
+    await store.restoreLaunched(ran, launched, cpu);
+    const { gpuOffload, draftDevice, contextLength } = current(store);
+    assert.deepEqual([gpuOffload, draftDevice, contextLength], [15, "Vulkan1", 98304]);
+    assert.deepEqual([view(store).activeName, view(store).changes], ["Long", []]);
+    // Staying on the profile, its unsaved GPU edits are kept.
+    await store.updateLoadSettings({ gpuOffload: 9, contextLength: 8192 });
+    await store.restoreLaunched(ran, launched, cpu);
+    assert.deepEqual([current(store).gpuOffload, current(store).contextLength], [9, 98304]);
+    assert.ok(fast);
+  });
+
   it("survives an older version that rewrites config.json, and reaches other windows", async (t) => {
     const { file, store, config, a, opts } = await setup(t);
     assert.equal(fs.existsSync(profilesPath(file)), false);

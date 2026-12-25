@@ -22,6 +22,7 @@ import {
 } from "@opentui/core";
 import {
   AUTO_PROFILE,
+  applyProfileLora,
   clampLoadSettingsToModel,
   estimateMemory,
   performanceFeatureNotes,
@@ -1418,7 +1419,7 @@ export async function runApp(services: AppServices): Promise<void> {
   async function commitLoadEnum(field: Extract<(typeof LOAD_FIELD_DEFS)[number], { kind: "enum" }>, value: string): Promise<void> {
     if (field.key === "profile") {
       const message = await switchProfile(services.store, parkedEdits, value, services.installer.resolveActiveUiBackend() === "cpu");
-      if (message) setStatusMessage(message);
+      if (message) setStatusMessage((await applyProfileLora(services.store, services.processManager)) ?? message);
       return;
     }
     if (field.key === "overthinkingPenalty") {
@@ -1562,9 +1563,12 @@ export async function runApp(services: AppServices): Promise<void> {
     await withBusy(action === "updateProfile" ? "Saving profile…" : "Discarding edits…", async () => {
       await flushPendingLoadPatch();
       const name = services.store.getProfilesView()?.activeName ?? "";
-      const done = await services.store[action]();
+      const done = action === "updateProfile"
+        ? await services.store.updateProfile({ cpuOnly: services.installer.resolveActiveUiBackend() === "cpu" })
+        : await services.store.revertProfile();
       if (done) {
-        setStatusMessage(action === "updateProfile" ? `Saved to profile ${name}.` : `Back to profile ${name} as saved.`);
+        const failed = await applyProfileLora(services.store, services.processManager);
+        setStatusMessage(failed ?? (action === "updateProfile" ? `Saved to profile ${name}.` : `Back to profile ${name} as saved.`));
       }
     });
   }

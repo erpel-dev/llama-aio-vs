@@ -182,6 +182,7 @@ export function resolveSavedSettings(
 }
 
 const FILE_KEYS = ["draftModelPath", "mmprojPath", "plePath"] as const;
+const TEMPLATE_KEYS = ["chatTemplateSource", "chatTemplateName", "chatTemplateFile", "chatTemplateJinja"] as const;
 
 /** Settings to store on Update. A file that was only missing stays part of the profile. */
 export function updatedProfileLoad(
@@ -192,6 +193,13 @@ export function updatedProfileLoad(
   const next = { ...current };
   for (const key of FILE_KEYS) {
     if (resolved && !resolved[key] && !current[key] && profile.load[key]) next[key] = profile.load[key];
+  }
+  if (!resolved) return next;
+  const leftOut = profile.load.loraAdapters.filter(saved =>
+    ![...resolved.loraAdapters, ...current.loraAdapters].some(a => a.path === saved.path));
+  if (leftOut.length) next.loraAdapters = [...current.loraAdapters, ...leftOut];
+  if (TEMPLATE_KEYS.every(key => current[key] === resolved[key])) {
+    Object.assign(next, Object.fromEntries(TEMPLATE_KEYS.map(key => [key, profile.load[key]])));
   }
   return next;
 }
@@ -205,7 +213,7 @@ export function withoutMissing<T extends SavedSettings>(
     mmproj: ["mmprojPath"],
     ple: ["plePath"],
     lora: ["loraAdapters"],
-    template: ["chatTemplateSource", "chatTemplateName", "chatTemplateFile", "chatTemplateJinja"],
+    template: [...TEMPLATE_KEYS],
     device: ["draftDevice", "mmprojDevice", "mainGpu", "tensorSplit"],
   };
   const load = { ...profile.load, ...Object.fromEntries(keys[kind].map(key => [key, resolved[key]])) };
