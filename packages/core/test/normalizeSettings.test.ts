@@ -256,6 +256,24 @@ describe("normalizeLoadSettings", () => {
   });
 });
 
+describe("DFlash draft probability", () => {
+  const both = (raw: object) => {
+    const s = normalizeLoadSettings(raw);
+    return [s.draftProbability, s.dflashProbability];
+  };
+  it("replaces the inherited MTP default with 0 but keeps a value the user set", () => {
+    for (const speculativeMode of ["dflash", "ngram-dflash"]) {
+      assert.deepEqual(both({ speculativeMode, draftProbability: 0.75 }), [0.75, 0]);
+      assert.deepEqual(both({ speculativeMode, draftProbability: 0.5 }), [0.75, 0.5]);
+      assert.deepEqual(both({ speculativeMode, draftProbability: 0 }), [0.75, 0]);
+      assert.deepEqual(both({ speculativeMode, draftProbability: 0.5, dflashProbability: 0.75 }), [0.5, 0.75], "already separate");
+    }
+    assert.deepEqual(both({ speculativeMode: "mtp", draftProbability: 0.5 }), [0.5, 0]);
+    const once = normalizeLoadSettings({ speculativeMode: "dflash", draftProbability: 0.5 });
+    assert.deepEqual(normalizeLoadSettings(once), once);
+  });
+});
+
 describe("recommendedMaxDraftTokens", () => {
   it("bumps MTP leftovers to 15 for DFlash", () => {
     assert.equal(recommendedMaxDraftTokens("dflash", 2), 15);

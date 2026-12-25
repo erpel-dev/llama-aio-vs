@@ -6,6 +6,8 @@ Available in both VS Code and the terminal UI. Changes take effect on the next l
 | --- | --- | --- |
 | `moeCacheMiB` | GPU expert cache (MiB), `--moe-cache-mib` | `0` (off) |
 | `draftSampling` | Draft sampling, `--spec-draft-sampling` | `auto` |
+| `draftProbability` | MTP draft probability, `--spec-draft-p-min` | `0.75` |
+| `dflashProbability` | DFlash draft probability, `--spec-draft-p-min` | `0` |
 | `draftBatchSize` | Draft batch size, `--spec-draft-n-ubatch` | `0` (inherit main physical batch) |
 | `plePath` | External PLE-only GGUF, `--shard` / `--ple` | Empty (built-in table) |
 
@@ -150,7 +152,15 @@ Leave this off until you have spare VRAM. Choose a modest explicit budget, then 
 
 Probabilistic drafting can improve acceptance at nonzero temperature. The target verifies drafts with rejection sampling, preserving its sampling distribution. Gains vary by model, temperature, hardware, and draft length; Auto does not enable speculation for a model that does not already use MTP.
 
-This control applies to MTP only. DFlash keeps the upstream default even if a saved MTP selection says `probabilistic`. Upstream added DFlash2 probabilistic drafting in [the October 23 extension](https://github.com/ggml-org/llama.cpp/pull/30663), but the shared flag was available before that extension. Help detection alone cannot establish DFlash2 support, so Llama AIO does not activate it for DFlash.
+For DFlash, `auto` also passes the flag when the binary advertises it. Only DFlash2 drafts use it, starting with b11834 ([#30663](https://github.com/ggml-org/llama.cpp/pull/30663)), along with some DSpark drafts. Plain DFlash drafts and older builds ignore it and stay greedy. At temperature 0, drafting is greedy in every case.
+
+## Draft probability
+
+`--spec-draft-p-min` stops a draft at the first token below this probability. MTP and DFlash have separate values.
+
+DFlash defaults to 0, the llama.cpp default. A DFlash draft is computed as one block, so stopping early saves only verification work. In the [Glimmer 1.5 benchmark](../benchmarks/glimmer-1.5/Glimmer-1.5-benchmark.html), 0 decoded faster than 0.75 at every prompt length: 128 vs 113 tok/s at 4k and 80 vs 62 tok/s at 64k. Earlier versions applied the MTP default of 0.75 to DFlash. That value changes to 0 on update; any other value you set is kept.
+
+MTP defaults to 0.75.
 
 ## Draft batch size
 

@@ -257,7 +257,7 @@ describe("buildServerArgs", () => {
     assert.equal(argValue(args, "--model-draft"), draft);
     assert.equal(argValue(args, "--spec-draft-n-max"), "15");
     assert.equal(argValue(args, "--spec-draft-ngl"), "99");
-    assert.equal(argValue(args, "--spec-draft-p-min"), "0.75");
+    assert.ok(!args.includes("--spec-draft-p-min"), "0 is the llama.cpp default");
     assert.equal(argValue(args, "--cache-type-k-draft"), "f16");
     assert.equal(argValue(args, "--cache-type-v-draft"), "f16");
     assert.equal(argValue(args, "--fit"), "off");

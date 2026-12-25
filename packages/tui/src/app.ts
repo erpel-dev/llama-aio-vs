@@ -874,7 +874,6 @@ export async function runApp(services: AppServices): Promise<void> {
       if (["draftGpuOffload", "draftSampling", "draftBatchSize"].includes(f.id) && !speculativeUsesMtp(spec) && !speculativeUsesDflash(spec)) {
         return false;
       }
-      if (f.id === "draftSampling" && !speculativeUsesMtp(spec)) return false;
       return true;
     });
   }

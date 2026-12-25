@@ -270,7 +270,7 @@ export class SettingsStore {
       // The next model cannot use Glimmer's drafter or its ROCm device binding.
       loadSettings.speculativeMode = "off";
       loadSettings.draftDevice = "";
-      // Nor its benchmark-only values (no draft gate, no prompt cache, CPU vision).
+      // Nor its benchmark-only values (no prompt cache, CPU vision).
       const restore: Partial<LlamaLoadSettings> = {};
       for (const key of Object.keys(GLIMMER_PROFILE_ONLY) as (keyof typeof GLIMMER_PROFILE_ONLY)[]) {
         if (loadSettings[key] === GLIMMER_PROFILE_ONLY[key]) Object.assign(restore, { [key]: DEFAULT_LOAD_SETTINGS[key] });

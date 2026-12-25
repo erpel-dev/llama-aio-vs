@@ -65,15 +65,23 @@ describe("guarded performance flags", () => {
     assert.equal(argValue(args, "--spec-draft-sampling"), "greedy");
     assert.equal(argValue(args, "--spec-draft-n-ubatch"), "96");
   });
-  it("leaves DFlash sampling unchanged even on builds advertising the shared sampling flag", () => {
-    const base = { speculativeMode: "ngram-dflash", draftModelPath: "draft.gguf", draftBatchSize: 64 };
+  it("samples DFlash drafts on Auto, with its own threshold", () => {
+    const base = { speculativeMode: "ngram-dflash" as const, draftModelPath: "draft.gguf", draftBatchSize: 64 };
     const args = build(base);
-    assert.ok(!args.includes("--spec-draft-sampling"));
+    assert.equal(argValue(args, "--spec-draft-sampling"), "probabilistic");
+    assert.ok(!args.includes("--spec-draft-p-min"), "llama.cpp's default of 0");
+    assert.equal(argValue(build({ ...base, dflashProbability: 0.3 }), "--spec-draft-p-min"), "0.3");
+    assert.equal(argValue(build({ speculativeMode: "mtp", dflashProbability: 0.3 }), "--spec-draft-p-min"), "0.75");
     assert.equal(argValue(args, "--spec-draft-n-ubatch"), "64");
     assert.equal(argValue(args, "--cache-type-k-draft"), "f16");
-    assert.ok(!build({ ...base, draftSampling: "probabilistic" }).includes("--spec-draft-sampling"));
+    assert.equal(argValue(build({ ...base, draftSampling: "greedy" }), "--spec-draft-sampling"), "greedy");
+    assert.ok(!build(base, { ...features, draftSampling: false }).includes("--spec-draft-sampling"));
     const missing = build({ ...base, draftModelPath: "" });
     assert.ok(!missing.includes("--spec-draft-n-ubatch"));
+    assert.ok(!missing.includes("--spec-draft-sampling"));
+    const print = (over: object) => serverConfigFingerprint("m", loadSettings({ ...base, ...over }));
+    assert.notEqual(print({}), print({ dflashProbability: 0.3 }));
+    assert.equal(print({}), print({ draftProbability: 0.3 }), "the MTP threshold does not require a reload");
   });
   for (const [name, over, model] of [
     ["dense model", { nCpuMoe: 48 }, denseCaps()],

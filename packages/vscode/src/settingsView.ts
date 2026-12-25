@@ -402,6 +402,7 @@ export class SettingsViewProvider implements vscode.WebviewViewProvider {
               maxDraftTokens: d.maxDraftTokens,
               minDraftTokens: d.minDraftTokens,
               draftProbability: d.draftProbability,
+              dflashProbability: d.dflashProbability,
               draftSampling: d.draftSampling,
               draftBatchSize: d.draftBatchSize,
               ngramVariant: d.ngramVariant,

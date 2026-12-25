@@ -37,7 +37,7 @@ Select **DFlash** or **N-gram + DFlash** to find drafts for your local model. Th
 
 To keep the main model on one GPU, set **Split mode** to **None**, choose the main GPU, and set **Draft device** to the other card. When memory is tight, the picker checks this placement first on supported two-GPU systems. **Run draft on …** changes only the draft device. Check the updated estimate before attaching the draft.
 
-Newer llama.cpp builds also support a **GPU expert cache**, **draft sampling**, and a separate **draft batch size**. Llama AIO checks the active binary before using these flags. Expert caching defaults to off because it needs extra VRAM; draft batch size defaults to inheriting the main batch. Draft sampling defaults to Auto, which enables probabilistic MTP when supported and keeps DFlash's existing behavior. See [performance settings](docs/performance-settings.md) for compatibility and tuning details.
+Newer llama.cpp builds also support a **GPU expert cache**, **draft sampling**, and a separate **draft batch size**. Llama AIO checks the active binary before using these flags. Expert caching defaults to off because it needs extra VRAM; draft batch size defaults to inheriting the main batch. Draft sampling defaults to Auto, which enables probabilistic drafting for MTP and DFlash2 when supported. See [performance settings](docs/performance-settings.md) for compatibility and tuning details.
 
 Advanced settings also offer a **prompt-cache RAM limit** (blank inherits the server default,
 0 disables it, -1 is unlimited) and independent **projector and draft devices**.

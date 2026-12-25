@@ -683,6 +683,28 @@ describe("Model card placement rows", () => {
     assert.equal(p.row("draftSeg"), "Off | Auto* | 9070~ | 9060 XT | RAM");
   });
 
+  it("shows and saves the draft probability of the active method only", async t => {
+    const p = await page(t, { speculativeMode: "dflash", draftModelPath: "/m/dflash-Test-27B.gguf" },
+      { ...devices, draftSampling: true }, { ...caps, nextnPredictLayers: 1 });
+    const change = async (id, value) => {
+      p.el(id).value = value;
+      p.el(id).dispatchEvent(new (p.el(id).ownerDocument.defaultView.Event)("change"));
+      await p.settle();
+    };
+    const rows = () => ["specDflashPRow", "specDraftPRow"].map(p.hidden);
+    const saved = () => [p.load().dflashProbability, p.load().draftProbability];
+    assert.deepEqual(rows(), [false, true]);
+    assert.equal(p.el("dflashProbability").value, "0");
+    assert.equal(p.el("draftSampling").disabled, false);
+    await change("dflashProbability", "0.3");
+    assert.deepEqual(saved(), [0.3, 0.75]);
+    await change("speculativeMode", "mtp");
+    assert.deepEqual(rows(), [true, false]);
+    assert.equal(p.el("draftProbability").value, "0.75");
+    await change("draftProbability", "0.5");
+    assert.deepEqual(saved(), [0.3, 0.5]);
+  });
+
   it("marks both cards when a split model takes the draft with it", async t => {
     const p = await page(t, { splitMode: "layer", tensorSplit: "1,1", speculativeMode: "dflash", draftModelPath: "/m/dflash-Test-27B.gguf" });
     assert.equal(p.row("draftSeg"), "Off | Auto* | 9070~ | 9060 XT~ | RAM");

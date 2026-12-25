@@ -52,7 +52,7 @@ export function glimmerDraft(
  * benchmarked setup. Leaving Glimmer restores the defaults for any still unchanged.
  */
 export const GLIMMER_PROFILE_ONLY = {
-  draftProbability: 0, cacheRamMiB: 0, cacheReuse: 0, contextCheckpoints: 0,
+  cacheRamMiB: 0, cacheReuse: 0, contextCheckpoints: 0,
   unifiedKvCache: false, mmprojOffloadToGpu: false,
 } as const satisfies Partial<LlamaLoadSettings>;
 
@@ -61,6 +61,8 @@ export const GLIMMER_PROFILE_ONLY = {
  * Benchmarked with ROCm0 = 9060 XT, ROCm1 = 9070 XT. In the reverse order the
  * split is mirrored, but llama.cpp then puts the output layer and its logits
  * buffer on the 9060 XT: the memory estimate still gates it, the speed is untested.
+ * The benchmark used temperature 0. Draft sampling "auto" is the same there and
+ * samples the draft at the higher temperatures chats use.
  */
 export function glimmerProfile(
   model: ModelCapabilities, draft: ModelCapabilities, current: LlamaLoadSettings, gpus: GpuMemoryInfo[]
@@ -77,7 +79,7 @@ export function glimmerProfile(
     evalBatchSize: 4096, physicalBatchSize: 512, flashAttention: "on",
     ...GLIMMER_PROFILE_ONLY,
     speculativeMode: "dflash", draftModelPath: draft.path, maxDraftTokens: 15,
-    minDraftTokens: 0, draftDevice: gpus[mainGpu].llamaDeviceId!,
+    minDraftTokens: 0, dflashProbability: 0, draftDevice: gpus[mainGpu].llamaDeviceId!,
     draftGpuOffload: 99, draftBatchSize: 0, draftSampling: "auto",
     mmprojDevice: "", keepModelInMemory: false,
   };

@@ -2740,7 +2740,7 @@ const loadFieldIds = [
   'chatTemplateName', 'chatTemplateJinja',
   'ropeBaseAuto', 'ropeFreqBase', 'ropeScaleAuto', 'ropeFreqScale',
   'seedRandom', 'seed', 'speculativeMode', 'maxDraftTokens', 'minDraftTokens',
-  'draftProbability', 'draftGpuOffload', 'draftSampling', 'draftBatchSize', 'moeCacheMiB', 'moeCacheCpuPercent',
+  'draftProbability', 'dflashProbability', 'draftGpuOffload', 'draftSampling', 'draftBatchSize', 'moeCacheMiB', 'moeCacheCpuPercent',
   'ngramVariant', 'ngramSizeN', 'ngramSizeNRange', 'ngramSizeM', 'ngramMinHits',
   'tensorSplitRange', 'splitMode', 'mainGpu'
 ];
@@ -2758,7 +2758,7 @@ const ADV_KEYS = new Set([
   'unifiedKvCache', 'contextCheckpoints', 'cacheReuse', 'cacheRamMiB', 'mmprojDevice', 'draftDevice', 'reasoningFormat', 'reasoningBudget',
   'chatTemplateSource', 'chatTemplateName', 'chatTemplateFile', 'chatTemplateJinja',
   'ropeFreqBase', 'ropeFreqScale', 'seed', 'speculativeMode', 'ngramVariant', 'ngramSizeN',
-  'ngramSizeM', 'ngramMinHits', 'maxDraftTokens', 'minDraftTokens', 'draftProbability', 'draftGpuOffload', 'draftSampling', 'draftBatchSize',
+  'ngramSizeM', 'ngramMinHits', 'maxDraftTokens', 'minDraftTokens', 'draftProbability', 'dflashProbability', 'draftGpuOffload', 'draftSampling', 'draftBatchSize',
   'overthinkingPenalty', 'overthinkingPenaltyStrength',
 ]);
 const ADV_ALIAS = {
@@ -2971,6 +2971,7 @@ function readLoad() {
     maxDraftTokens: Number($('maxDraftTokens').value),
     minDraftTokens: Number($('minDraftTokens').value),
     draftProbability: Number($('draftProbability').value),
+    dflashProbability: Number($('dflashProbability').value),
     draftSampling: $('draftSampling').value || 'auto',
     draftBatchSize: Number($('draftBatchSize').value),
     ngramVariant: ($('ngramVariant') && $('ngramVariant').value) || 'simple',
@@ -3160,8 +3161,6 @@ function applySpecUi(bakedMtp, sidecarMtp) {
   if (maxName) maxName.textContent = isMtp ? 'MTP max draft tokens' : 'DFlash max draft tokens';
   const minName = $('specDraftMinName');
   if (minName) minName.textContent = 'MTP min draft tokens';
-  const pName = $('specDraftPName');
-  if (pName) pName.textContent = isMtp ? 'MTP draft probability' : 'DFlash draft probability';
   const modelName = $('specDraftModelName');
   if (modelName) modelName.textContent = isMtp ? 'MTP draft model' : 'DFlash draft model';
   const nglName = $('specDraftNglName');
@@ -3177,16 +3176,18 @@ function applySpecUi(bakedMtp, sidecarMtp) {
   }
   for (const id of ['draftProbability']) {
     const el = $(id);
-    if (el) el.disabled = !showDraftKnobs;
+    if (el) el.disabled = !showMtpKnobs;
   }
-  for (const id of ['specDraftMaxRow', 'specDraftPRow']) {
+  $('dflashProbability').disabled = !isDflash;
+  $('specDflashPRow').classList.toggle('hidden', !isDflash);
+  for (const id of ['specDraftMaxRow']) {
     const row = $(id);
     if (row) {
       row.style.opacity = showDraftKnobs ? '1' : '0.55';
       row.classList.toggle('hidden', !showDraftKnobs);
     }
   }
-  for (const id of ['specDraftMinRow']) {
+  for (const id of ['specDraftMinRow', 'specDraftPRow']) {
     const row = $(id);
     if (row) {
       row.style.opacity = showMtpKnobs ? '1' : '0.55';
@@ -3320,15 +3321,13 @@ function syncPerformanceFeatureUi() {
     ? 'Inactive: requires CPU MoE experts in GPU-assigned layers; Tensor split is unsupported.'
     : '0 = off. On Vulkan this measured slower than giving the same VRAM to fewer CPU MoE layers; prefer lowering CPU MoE first.';
   for (const [id, feature, hintId, help] of [
-    ['draftSampling', 'draftSampling', 'draftSamplingHint', 'Auto: probabilistic for MTP when supported; DFlash keeps its default.'],
+    ['draftSampling', 'draftSampling', 'draftSamplingHint', 'Auto: probabilistic when supported. Plain DFlash drafts stay greedy; DFlash2 drafts need llama.cpp b11834.'],
     ['draftBatchSize', 'draftUbatch', 'draftBatchHint', '0 = inherit the main physical batch size. Smaller can save draft VRAM.'],
   ]) {
     const el = $(id);
-    const mtpOnly = id === 'draftSampling' && !['mtp', 'ngram-mtp'].includes($('speculativeMode').value);
-    if (el) el.disabled = remote || !f[feature] || mtpOnly;
+    if (el) el.disabled = remote || !f[feature];
     const hint = $(hintId);
-    if (hint) hint.textContent = remote || !f[feature] ? suffix : mtpOnly
-      ? 'Applies to MTP only. DFlash keeps its default; flag support alone cannot verify DFlash2 compatibility.' : help;
+    if (hint) hint.textContent = remote || !f[feature] ? suffix : help;
   }
   syncPlacementUi();
   renderModelStatus();
@@ -3712,6 +3711,7 @@ function applyState(payload) {
   setField('maxDraftTokens', L.maxDraftTokens);
   setField('minDraftTokens', L.minDraftTokens);
   setField('draftProbability', L.draftProbability);
+  setField('dflashProbability', L.dflashProbability);
   setField('draftSampling', L.draftSampling || 'auto');
   setField('draftBatchSize', L.draftBatchSize ?? 0);
   setField('cacheRamMiB', L.cacheRamMiB ?? '');

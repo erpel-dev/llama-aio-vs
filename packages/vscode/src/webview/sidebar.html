@@ -616,13 +616,16 @@
       <div class="label"><label for="minDraftTokens" class="name tip" id="specDraftMinName" data-flag="--spec-draft-n-min" data-help="Minimum number of draft tokens to use for speculative decoding (default: 0). MTP only.">Min draft tokens</label><input type="number" id="minDraftTokens" min="0" /></div>
     </div>
     <div class="row hidden" id="specDraftPRow">
-      <div class="label"><label for="draftProbability" class="name tip" id="specDraftPName" data-flag="--spec-draft-p-min" data-help="Stop drafting when the next-token probability drops below this (default here: 0.75). Zero uses the server default, as benchmarked for Glimmer DFlash. Used by MTP and DFlash.">Draft probability</label><input type="number" id="draftProbability" min="0" max="1" step="0.01" /></div>
+      <div class="label"><label for="draftProbability" class="name tip" data-flag="--spec-draft-p-min" data-help="Stop drafting when the next-token probability drops below this (default here: 0.75). Zero uses the server default. Used by MTP. DFlash has its own value.">MTP draft probability</label><input type="number" id="draftProbability" min="0" max="1" step="0.01" /></div>
+    </div>
+    <div class="row hidden" id="specDflashPRow">
+      <div class="label"><label for="dflashProbability" class="name tip" data-flag="--spec-draft-p-min" data-help="Cut the drafted block at the first token whose probability is below this. 0 (default) keeps the whole block, which was fastest in the Glimmer benchmark: the block is already computed, so cutting it saves little.">DFlash draft probability</label><input type="number" id="dflashProbability" min="0" max="1" step="0.01" /></div>
     </div>
     <div class="row" id="specDraftSamplingRow">
-      <div class="label"><label for="draftSampling" class="name tip" data-flag="--spec-draft-sampling" data-help="Auto uses probabilistic sampling for MTP on supporting llama.cpp builds. Probabilistic can improve acceptance above temperature zero. This control applies to MTP only; DFlash keeps its default because the shared flag does not establish DFlash2 support.">Draft sampling</label>
+      <div class="label"><label for="draftSampling" class="name tip" data-flag="--spec-draft-sampling" data-help="Auto uses probabilistic sampling on supporting llama.cpp builds. It can improve acceptance above temperature zero and does not change the output distribution. For DFlash it needs a DFlash2 draft and llama.cpp b11834 or newer; otherwise the draft stays greedy.">Draft sampling</label>
         <select id="draftSampling"><option value="auto">Auto (recommended)</option><option value="greedy">Greedy</option><option value="probabilistic">Probabilistic</option></select>
       </div>
-      <div class="hint" id="draftSamplingHint">Auto enables probabilistic drafting for MTP when supported.</div>
+      <div class="hint" id="draftSamplingHint">Auto enables probabilistic drafting when supported.</div>
     </div>
     <div class="row"><div class="label"><label for="draftDevice" class="name tip" data-flag="--spec-draft-device" data-help="Choose a device for a separate MTP or DFlash draft model. Auto follows the target's device selection. Embedded MTP heads stay with the main model.">Draft device</label><select id="draftDevice"><option value="">Auto</option></select></div><div class="hint" id="draftDeviceHint"></div></div>
     <div class="row" id="specDraftBatchRow">

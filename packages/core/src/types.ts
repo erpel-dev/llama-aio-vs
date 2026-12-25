@@ -471,9 +471,14 @@ export interface LlamaLoadSettings {
   maxDraftTokens: number;
   /** Min draft tokens (--spec-draft-n-min). llama.cpp default 0; MTP only. */
   minDraftTokens: number;
-  /** Draft probability (--spec-draft-p-min). llama.cpp CLI default is 0; we use 0.75. */
+  /** MTP draft probability (--spec-draft-p-min). llama.cpp CLI default is 0; we use 0.75. */
   draftProbability: number;
-  /** Auto enables probabilistic drafting for MTP on supporting binaries; DFlash stays greedy. */
+  /**
+   * DFlash draft probability (same flag). The block is already computed when the
+   * threshold applies, so 0 (llama.cpp's default) decodes faster than an early stop.
+   */
+  dflashProbability: number;
+  /** Auto enables probabilistic drafting for MTP and DFlash on supporting binaries. */
   draftSampling: "auto" | "greedy" | "probabilistic";
   /** Draft physical batch (--spec-draft-n-ubatch); 0 inherits the main physical batch. */
   draftBatchSize: number;
@@ -609,6 +614,7 @@ export const DEFAULT_LOAD_SETTINGS: LlamaLoadSettings = {
   minDraftTokens: 0,
   // General confidence gate. Glimmer DFlash was fastest with the gate disabled.
   draftProbability: 0.75,
+  dflashProbability: 0,
   draftSampling: "auto",
   draftBatchSize: 0,
   draftModelPath: "",
@@ -694,6 +700,10 @@ export function normalizeLoadSettings(raw: Partial<LlamaLoadSettings> | undefine
   const d = DEFAULT_LOAD_SETTINGS;
   const s = raw || {};
   const evalBatchSize = int(s.evalBatchSize, 32, 1_048_576, d.evalBatchSize);
+  const draftProbability = float(s.draftProbability, 0, 1, d.draftProbability);
+  // Settings saved before DFlash had its own threshold: keep a value the user
+  // changed, but not the MTP default that DFlash used to inherit.
+  const sharedProbability = s.dflashProbability === undefined && speculativeUsesDflash(normalizeSpeculativeMode(s.speculativeMode));
   return {
     contextLength: int(s.contextLength, 512, MAX_TOKENS_HARD_CAP, d.contextLength),
     gpuOffload: int(s.gpuOffload, 0, 999, d.gpuOffload),
@@ -731,7 +741,9 @@ export function normalizeLoadSettings(raw: Partial<LlamaLoadSettings> | undefine
     ngramMinHits: int(s.ngramMinHits, 1, 64, d.ngramMinHits),
     maxDraftTokens: int(s.maxDraftTokens, 0, 64, d.maxDraftTokens),
     minDraftTokens: int(s.minDraftTokens, 0, 64, d.minDraftTokens),
-    draftProbability: float(s.draftProbability, 0, 1, d.draftProbability),
+    draftProbability: sharedProbability ? d.draftProbability : draftProbability,
+    dflashProbability: sharedProbability && draftProbability !== d.draftProbability
+      ? draftProbability : float(s.dflashProbability, 0, 1, d.dflashProbability),
     draftSampling: s.draftSampling === "greedy" || s.draftSampling === "probabilistic"
       ? s.draftSampling : "auto",
     draftBatchSize: int(s.draftBatchSize, 0, 1_048_576, d.draftBatchSize),

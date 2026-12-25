@@ -388,7 +388,7 @@ export const LOAD_FIELD_DEFS: LoadFieldDef[] = [
     id: "draftSampling",
     kind: "enum",
     label: "Draft Sampling",
-    help: "--spec-draft-sampling: Auto enables probabilistic MTP on supporting binaries. Applies to MTP only; DFlash keeps its default. Older builds ignore this setting.",
+    help: "--spec-draft-sampling: Auto enables probabilistic drafting for MTP and DFlash2 on supporting binaries. Plain DFlash drafts and older builds stay greedy.",
     store: "load",
     key: "draftSampling",
     options: [{ value: "auto", name: "Auto (recommended)" }, { value: "greedy", name: "Greedy" },

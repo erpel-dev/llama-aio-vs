@@ -42,7 +42,7 @@ describe("Glimmer 1.5 30B INT4 profile", () => {
       assert.equal(s.mmprojOffloadToGpu, false);
       assert.deepEqual([s.contextLength, s.maxConcurrentPredictions, s.evalBatchSize, s.physicalBatchSize],
         [131072, 1, 4096, 512]);
-      assert.deepEqual([s.speculativeMode, s.draftModelPath, s.maxDraftTokens, s.draftProbability],
+      assert.deepEqual([s.speculativeMode, s.draftModelPath, s.maxDraftTokens, s.dflashProbability],
         ["dflash", draft.path, 15, 0]);
     }
   });
@@ -164,7 +164,8 @@ it("restores general defaults for benchmark-only values when leaving Glimmer",
         ? denseCaps({ path: file, name: "Qwen3 8B", fileSizeBytes: 5 * GiB, shardsFound: 1, shardCount: 1 })
         : { ...(file === main ? model : draft), path: file, shardsFound: 1, shardCount: 1 });
     const glimmer = (await store.applySelectedModel(main)).loadSettings;
-    assert.equal(glimmer.draftProbability, 0);
+    assert.equal(glimmer.dflashProbability, 0);
+    assert.equal(glimmer.draftProbability, DEFAULT_LOAD_SETTINGS.draftProbability, "the MTP threshold is not touched");
     assert.equal(glimmer.contextCheckpoints, 0);
     // A deliberate edit on top of the profile is the user's and stays.
     await store.updateLoadSettings({ cacheReuse: 512 });
