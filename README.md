@@ -26,6 +26,7 @@ The **Memory & load** card estimates VRAM and RAM at full context and gives one 
 
 - **Presets:** Coding agent, Max context (largest context that fits), Max quality.
 - **Main controls:** context length, GPU layers, multi-GPU split, CPU offload for MoE/FFN layers.
+- **Model card:** choose where the projector and a separate draft model run with one click: **Auto**, a specific GPU, or **RAM**. Turn drafting on or off in the same row; its method, draft model and placement are kept.
 - **Advanced:** threads, batch sizes, KV cache types, flash attention, reasoning, RoPE and speculative decoding (MTP, DFlash, n-gram). Filter by name or flag, or show only what you changed.
 
 When a Hugging Face repository includes a matching draft, expand **Optional DFlash draft** beneath the model in the library. **Model + draft** downloads the chosen draft alongside the model and its usual companions. Use **Draft only** if you already have the model. **Draft only** saves the file without changing the running model.

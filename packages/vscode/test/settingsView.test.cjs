@@ -531,6 +531,139 @@ describe("DFlash draft download", () => {
   });
 });
 
+describe("Model card placement rows", () => {
+  const devices = { ...core.NO_SERVER_FEATURES, probed: true, mmprojDevice: true, draftDevice: true };
+  /** The real page, connected to the provider in both directions. */
+  async function page(t, load, features = devices, modelCaps = caps, cards = gpus) {
+    const { JSDOM } = require("jsdom");
+    const html = fs.readFileSync(path.join(__dirname, "../src/webview/sidebar.html"), "utf8").replace(/\{\{\w+\}\}/g, "");
+    const dom = new JSDOM(html, { runScripts: "outside-only", pretendToBeVisual: true, url: "https://preview.invalid" });
+    t.after(() => dom.window.close());
+    const ui = setup(load, undefined, features, modelCaps);
+    ui.provider.detectGpusForEstimate = () => cards;
+    const sent = [];
+    let saved = null, work = Promise.resolve(), delivered = 0;
+    const deliver = () => {
+      for (; delivered < ui.posted.length; delivered++) {
+        dom.window.dispatchEvent(new dom.window.MessageEvent("message", { data: JSON.parse(JSON.stringify(ui.posted[delivered])) }));
+      }
+    };
+    dom.window.acquireVsCodeApi = () => ({
+      postMessage: m => { sent.push(m); if (!/^pick|openAdvanced/.test(m.type)) work = work.then(() => ui.send(JSON.parse(JSON.stringify(m)))).then(deliver); },
+      getState: () => saved, setState: v => { saved = v; },
+    });
+    dom.window.eval(fs.readFileSync(path.join(__dirname, "../out/webview/sidebar.js"), "utf8"));
+    const el = id => dom.window.document.getElementById(id);
+    // Saves are debounced by 280 ms.
+    const settle = async () => { await work; await new Promise(r => setTimeout(r, 320)); await work; };
+    await work;
+    return {
+      ui, sent, el, settle,
+      load: () => ui.getState().loadSettings,
+      row: id => [...el(id).children].map(b => b.textContent + (b.classList.contains("active") ? "*" : b.classList.contains("auto-hit") ? "~" : "")).join(" | "),
+      click: async (id, label) => { [...el(id).children].find(b => b.textContent === label).click(); await settle(); },
+      menu: async label => { [...el("draftMenu").children].find(b => b.firstChild.textContent === label).click(); await settle(); },
+      hidden: id => el(id).classList.contains("hidden"),
+    };
+  }
+
+  it("moves the projector between Auto, a card and RAM, and keeps Advanced in step", async t => {
+    const p = await page(t, { mmprojPath: "/m/mmproj-Test.gguf" });
+    assert.equal(p.row("mmprojSeg"), "Auto* | 9070~ | 9060 XT | RAM");
+    await p.click("mmprojSeg", "9060 XT");
+    assert.equal(p.load().mmprojDevice, "Vulkan1");
+    assert.equal(p.el("mmprojDevice").value, "Vulkan1");
+    assert.equal(p.row("mmprojSeg"), "Auto | 9070 | 9060 XT* | RAM");
+    assert.equal(p.el("modelReloadText").textContent, "Reload to apply · projector → 9060 XT");
+    await p.click("mmprojSeg", "RAM");
+    assert.equal(p.load().mmprojOffloadToGpu, false);
+    assert.equal(p.el("modelReloadText").textContent, "Reload to apply · projector → RAM");
+    await p.click("mmprojSeg", "Auto");
+    assert.deepEqual([p.load().mmprojOffloadToGpu, p.load().mmprojDevice], [true, ""]);
+    assert.equal(p.hidden("modelReloadBar"), true);
+    p.el("mmprojDevice").value = "Vulkan0";
+    p.el("mmprojDevice").dispatchEvent(new (p.el("mmprojDevice").ownerDocument.defaultView.Event)("change"));
+    assert.equal(p.row("mmprojSeg"), "Auto | 9070* | 9060 XT | RAM");
+  });
+
+  it("turns a DFlash draft off and on without losing its method, model or card", async t => {
+    const draft = "/m/dflash-Test-27B.gguf";
+    const p = await page(t, { speculativeMode: "ngram-dflash", draftModelPath: draft, maxDraftTokens: 15 });
+    assert.equal(p.el("draftMethodName").textContent, "N-gram + DFlash");
+    assert.equal(p.row("draftSeg"), "Off | Auto* | 9070~ | 9060 XT | RAM");
+    await p.click("draftSeg", "9060 XT");
+    assert.equal(p.load().draftDevice, "Vulkan1");
+    await p.click("draftSeg", "Off");
+    assert.equal(p.load().speculativeMode, "off");
+    assert.equal(p.load().draftModelPath, draft);
+    assert.equal(p.row("draftSeg"), "Off* | Auto | 9070 | 9060 XT | RAM");
+    assert.equal(p.el("draftMethodName").textContent, "N-gram + DFlash");
+    assert.equal(p.el("modelReloadText").textContent, "Reload to apply · drafting → Off");
+    await p.click("draftSeg", "RAM");
+    assert.deepEqual([p.load().speculativeMode, p.load().draftDevice], ["ngram-dflash", "none"]);
+    assert.match(p.el("modelReloadText").textContent, /drafting → N-gram \+ DFlash on RAM/);
+    p.el("modelDiscardBtn").click();
+    await p.settle();
+    assert.deepEqual([p.load().speculativeMode, p.load().draftDevice], ["ngram-dflash", ""]);
+    assert.equal(p.row("draftSeg"), "Off | Auto* | 9070~ | 9060 XT | RAM");
+  });
+
+  it("marks both cards when a split model takes the draft with it", async t => {
+    const p = await page(t, { splitMode: "layer", tensorSplit: "1,1", speculativeMode: "dflash", draftModelPath: "/m/dflash-Test-27B.gguf" });
+    assert.equal(p.row("draftSeg"), "Off | Auto* | 9070~ | 9060 XT~ | RAM");
+  });
+
+  it("offers only On and Off for built-in MTP and n-gram", async t => {
+    const p = await page(t, { speculativeMode: "mtp" }, devices, { ...caps, nextnPredictLayers: 1 });
+    assert.equal(p.row("draftSeg"), "Off | On*");
+    assert.equal(p.el("draftMethodName").textContent, "MTP · runs with the model");
+    p.el("draftMethodBtn").click();
+    await p.menu("N-gram");
+    assert.equal(p.load().speculativeMode, "ngram");
+    assert.equal(p.el("draftMethodName").textContent, "N-gram · no draft model needed");
+    assert.equal(p.row("draftSeg"), "Off | On*");
+    assert.equal(p.hidden("draftMenu"), true);
+  });
+
+  it("starts from + Add drafting, which asks for a draft model before DFlash", async t => {
+    const p = await page(t, { speculativeMode: "off" });
+    assert.equal(p.hidden("draftAttach"), true);
+    assert.equal(p.hidden("addDraftBtn"), false);
+    p.el("addDraftBtn").click();
+    await p.menu("DFlash");
+    assert.equal(p.sent.at(-1).type, "pickDraftModel");
+    assert.equal(p.load().speculativeMode, "off");
+    p.el("addDraftBtn").click();
+    await p.menu("N-gram");
+    assert.equal(p.load().speculativeMode, "ngram");
+    assert.equal(p.hidden("draftAttach"), false);
+  });
+
+  it("falls back to GPU and RAM on builds without device flags, and keeps the saved card", async t => {
+    const p = await page(t, { mmprojPath: "/m/mmproj-Test.gguf", mmprojDevice: "Vulkan1", speculativeMode: "dflash",
+      draftModelPath: "/m/dflash-Test-27B.gguf", draftDevice: "Vulkan1" }, { ...core.NO_SERVER_FEATURES, probed: true });
+    assert.equal(p.row("mmprojSeg"), "GPU* | RAM");
+    assert.equal(p.row("draftSeg"), "Off | GPU* | RAM");
+    await p.click("draftSeg", "RAM");
+    assert.deepEqual([p.load().draftGpuOffload, p.load().draftDevice], [0, "Vulkan1"]);
+    assert.equal(p.load().mmprojDevice, "Vulkan1");
+  });
+
+  it("lists three or more cards in a menu", async t => {
+    const cards = [...gpus, { ...gpus[0], name: "AMD Radeon RX 9070 XT", index: 2, llamaDeviceId: "Vulkan2" }];
+    const p = await page(t, { mmprojPath: "/m/mmproj-Test.gguf" }, devices, caps, cards);
+    assert.equal(p.row("mmprojSeg"), "Auto* | 9070 ▾~ | RAM");
+    [...p.el("mmprojSeg").children][1].click();
+    const items = [...p.el("mmprojMenu").children];
+    assert.deepEqual(items.map(b => b.firstChild.textContent), ["RX 9070", "RX 9060 XT", "RX 9070 XT"]);
+    assert.equal(items[1].lastChild.textContent, "~16.0 GiB free");
+    items[2].click();
+    await p.settle();
+    assert.equal(p.load().mmprojDevice, "Vulkan2");
+    assert.equal(p.row("mmprojSeg"), "Auto | 9070 XT ▾* | RAM");
+  });
+});
+
 describe("SettingsViewProvider memory path", () => {
   for (const fail of [false, true]) {
     it(`finishes a library rescan and restores the refresh control (failure=${fail})`, async () => {

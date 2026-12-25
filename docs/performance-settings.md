@@ -173,6 +173,15 @@ Advanced settings expose three capability-checked controls:
   select one GPU or CPU for a separate MTP/DFlash draft. Embedded MTP heads
   remain attached to the target model and cannot be moved by this selector.
 
+The **Projector** and **Drafting** rows of the Model card set the same options.
+**Auto** is marked together with the GPUs it currently uses, so a draft that
+follows a split model marks every card. With three or more GPUs, the cards fold
+into a menu. **RAM** sets `--no-mmproj-offload` for the projector and the CPU
+device for a draft. **Off** keeps the drafting method, draft model and placement
+for the next time you turn it on. Embedded MTP and n-gram drafting only have
+**Off** and **On**. Builds that do not advertise a device flag offer **GPU** and
+**RAM**; there, a draft goes to RAM with 0 draft GPU layers.
+
 The active executable's help must advertise each flag. Older binaries keep
 saved choices but omit unsupported overrides. CPU builds ignore saved GPU
 placement, and remote servers manage their own load settings. Saved GPU IDs

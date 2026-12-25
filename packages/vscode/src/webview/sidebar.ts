@@ -19,6 +19,19 @@ import {
   tensorSplitForTargetWeightShareLive,
   tensorSplitShares,
 } from "./gpuSplit";
+import {
+  draftAutoTargets,
+  draftingButtons,
+  draftModeLabel,
+  draftPlacement,
+  draftPlacementSettings,
+  modeUsesDflash,
+  modeUsesMtp,
+  placementButtons,
+  projectorPlacement,
+  resumeDraftMode,
+  type PlaceButton,
+} from "./devicePicker";
 import { sparklineSvg } from "./perfChart";
 import {
   lib,
@@ -1148,6 +1161,22 @@ function modelTitleHtml(name) {
   return escText(name.slice(0, i)) + ' <span class="q">· ' + escText(name.slice(i + 3)) + '</span>';
 }
 
+/** What the Model card's rows changed since the server started, in the words the rows use. */
+function pendingAttachments(): string[] {
+  const has = (...keys: string[]) => pendingChanges.some(c => keys.includes(c.key));
+  const active = (id: string) => document.querySelector('#' + id + ' .seg-btn.active')?.textContent || '';
+  const out = pendingChanges.filter(c => ['loraAdapters', 'mmprojPath', 'plePath'].includes(c.key)).map(c => c.label);
+  if ($('mmprojAttach').dataset.path && active('mmprojSeg') &&
+      (has('mmprojOffloadToGpu') || (has('mmprojDevice') && $('mmprojOffloadToGpu').checked))) {
+    out.push('projector → ' + active('mmprojSeg'));
+  }
+  const mode = $('speculativeMode').value;
+  if (has('speculativeMode') || (mode !== 'off' && has('draftModelPath', 'draftDevice', 'draftGpuOffload'))) {
+    out.push('drafting → ' + (mode === 'off' ? 'Off' : draftModeLabel(mode) + (draftIsPlaced(mode) ? ' on ' + active('draftSeg') : '')));
+  }
+  return out;
+}
+
 /** Model card: running / not loaded pill, reload prompt, and the collapsed summary line. */
 function renderModelStatus() {
   const p = lastPayload;
@@ -1169,9 +1198,7 @@ function renderModelStatus() {
     el.title = modelPending ? (serverStarting ? 'The server is loading ' : 'The server is still running ') +
       (pendingModelChange().from || 'another model') + '.' : '';
   });
-  const attachments = serverRunning && !serverStarting
-    ? pendingChanges.filter(c => ['loraAdapters', 'mmprojPath', 'plePath'].includes(c.key))
-    : [];
+  const attachments = serverRunning && !serverStarting ? pendingAttachments() : [];
   const bar = $('modelReloadBar');
   if (bar) {
     bar.classList.toggle('hidden', !modelPending && !attachments.length);
@@ -1184,7 +1211,7 @@ function renderModelStatus() {
         : 'Server runs ' + model + '. Switch to the selection?';
       if (t.innerHTML !== prompt) t.innerHTML = prompt;
     } else if (t) {
-      const prompt = attachments.length ? 'Reload to apply attachment changes · ' + attachments.map(c => c.label).join(', ') : '';
+      const prompt = attachments.length ? 'Reload to apply · ' + attachments.join(' · ') : '';
       if (t.textContent !== prompt) t.textContent = prompt;
     }
   }
@@ -2033,11 +2060,196 @@ function syncMmprojOffloadUi(cpuOnly) {
   const row = $('mmprojAttach');
   const projPath = (row && (row.dataset.path || '').trim()) || '';
   el.disabled = !!cpuOnly || !projPath;
-  const onGpu = el.checked && !cpuOnly;
-  document.querySelectorAll<HTMLButtonElement>('#mmprojSeg .seg-btn').forEach(function (b) {
-    b.classList.toggle('active', (b.dataset.mm === 'gpu') === onGpu);
-    b.disabled = !!cpuOnly;
+  syncPlacementUi();
+}
+
+const placementSupported = (feature: 'mmprojDevice' | 'draftDevice') => !!lastPayload?.serverFeatures?.[feature];
+const draftPath = (): string => $('draftModelPathHint').dataset.path || '';
+const hasDflashDraft = () => !!draftPath() && draftPath() !== mtpSidecarPath && !isMtpDraftName(draftPath());
+const hasBakedMtp = () => !!(memInputs && memInputs.nextnPredictLayers > 0);
+/** A separate draft GGUF can be placed; built-in MTP layers and n-gram lookup cannot. */
+const draftIsPlaced = (mode: string) => modeUsesDflash(mode) ? hasDflashDraft()
+  : modeUsesMtp(mode) && (isMtpDraftName(draftPath()) || (!hasBakedMtp() && sidecarMtpAvailable()));
+/** Drafting method last used per model, so Off can be undone. */
+const draftModeUsed: { model: string; mode: string } = { model: '', mode: '' };
+const resumeMode = () => resumeDraftMode(
+  draftModeUsed.model === (lastPayload?.state?.selectedModelPath || '') ? draftModeUsed.mode : '',
+  { mtp: hasBakedMtp() || sidecarMtpAvailable(), dflash: hasDflashDraft() });
+
+/** Update the buttons in place; rebuilding them would drop keyboard focus on every status poll. */
+function renderPlaceButtons(id: string, buttons: PlaceButton[]) {
+  const seg = $(id);
+  if (Array.from(seg.children as HTMLCollectionOf<HTMLElement>, b => b.dataset.place).join('|') !== buttons.map(b => b.value).join('|')) {
+    seg.textContent = '';
+    for (const b of buttons) {
+      const el = document.createElement('button');
+      el.type = 'button';
+      el.dataset.place = b.value;
+      seg.appendChild(el);
+    }
+  }
+  buttons.forEach((b, i) => {
+    const el = seg.children[i] as HTMLElement;
+    el.className = 'seg-btn' + (b.state === 'on' ? ' active' : b.state === 'auto' ? ' auto-hit' : '');
+    el.setAttribute('aria-pressed', String(b.state === 'on'));
+    if (b.value === 'menu') el.setAttribute('aria-haspopup', 'true');
+    el.textContent = b.label;
+    el.title = b.title;
   });
+  seg.parentElement.classList.toggle('cards', buttons.some(b => b.value === 'auto' && b.label === 'Auto'));
+}
+
+/** Projector and Drafting rows of the Model card, from the Advanced controls that hold the settings. */
+function syncPlacementUi() {
+  if (!lastPayload) return;
+  const gpus = gpuInfos || [];
+  const mainGpu = readMainGpuIndex();
+  renderPlaceButtons('mmprojSeg', placementButtons({
+    gpus,
+    value: projectorPlacement($('mmprojOffloadToGpu').checked, $('mmprojDevice').value, placementSupported('mmprojDevice')),
+    supported: placementSupported('mmprojDevice'),
+    autoTargets: [mainGpu],
+    autoTitle: 'Auto: runs on the main GPU',
+  }));
+
+  const model = lastPayload.state?.selectedModelPath || '';
+  const current = $('speculativeMode').value || 'off';
+  const on = current !== 'off';
+  if (on && (draftModeUsed.model !== model || draftModeUsed.mode !== current)) {
+    draftModeUsed.model = model;
+    draftModeUsed.mode = current;
+    saveUiState();
+  }
+  const mode = on ? current : resumeMode();
+  $('draftAttach').classList.toggle('hidden', !model || !mode);
+  $('draftAttach').classList.toggle('off', !on);
+  $('addDraftBtn').classList.toggle('hidden', !model || !!mode);
+  if (!mode) return;
+  const placed = draftIsPlaced(mode);
+  $('draftMethodName').textContent = draftModeLabel(mode) + (placed ? ''
+    : modeUsesDflash(mode) ? ' · no draft model'
+      : modeUsesMtp(mode) ? ' · runs with the model' : ' · no draft model needed');
+  $('draftMethodBtn').title = (placed ? (modeUsesDflash(mode) ? draftPath() : mtpSidecarPath || draftPath()) + '\n' : '') + 'Choose the drafting method or draft model';
+  const supported = placementSupported('draftDevice');
+  renderPlaceButtons('draftSeg', draftingButtons(on, placed && !cpuOnlyLive() ? placementButtons({
+    gpus,
+    value: on ? draftPlacement(Number($('draftGpuOffload').value), $('draftDevice').value, supported) : '',
+    supported,
+    autoTargets: draftAutoTargets(gpus, $('splitMode').value || 'layer', mainGpu, readTensorSplitFromUi()),
+    autoTitle: 'Auto: runs wherever the main model runs',
+  }) : undefined));
+}
+
+/** After a placement button changed the Advanced controls. */
+function placementChanged() {
+  scheduleSaveLoad();
+  refreshMemoryLive();
+  syncPerformanceFeatureUi();
+}
+function placeProjector(to: string) {
+  const offload = $('mmprojOffloadToGpu');
+  if (offload.disabled) return;
+  offload.checked = to !== 'ram';
+  if (to !== 'ram' && placementSupported('mmprojDevice')) $('mmprojDevice').value = to === 'auto' ? '' : to;
+  placementChanged();
+}
+function placeDraft(to: string) {
+  if (to === 'off') return setDraftMode('off');
+  const wasOff = $('speculativeMode').value === 'off';
+  if (wasOff) setDraftMode(resumeMode() || 'off');
+  if (to !== 'on') {
+    const next = draftPlacementSettings(to, Number($('draftGpuOffload').value), $('draftDevice').value, placementSupported('draftDevice'));
+    $('draftGpuOffload').value = String(next.gpuLayers);
+    $('draftDevice').value = next.device;
+  }
+  placementChanged();
+  if (wasOff) flushLoad();
+}
+function setDraftMode(mode: string) {
+  $('speculativeMode').value = mode;
+  speculativeModeChanged();
+  placementChanged();
+}
+/** Save pending edits now, and read back what the host made of them (it may attach an MTP sidecar). */
+function flushLoad() {
+  if (saveLoadTimer) clearTimeout(saveLoadTimer);
+  saveLoadTimer = null;
+  const changes = loadChanges();
+  if (Object.keys(changes).length) vscode.postMessage({ type: 'saveLoad', payload: changes });
+}
+
+type PlaceMenuItem = { label: string; detail?: string; active?: boolean; pick: () => void };
+let placeMenuOpener: HTMLElement | null = null;
+function closePlaceMenus(refocus = false) {
+  $('mmprojMenu').classList.add('hidden');
+  $('draftMenu').classList.add('hidden');
+  if (placeMenuOpener) {
+    placeMenuOpener.setAttribute('aria-expanded', 'false');
+    if (refocus) placeMenuOpener.focus();
+  }
+  placeMenuOpener = null;
+}
+function togglePlaceMenu(id: 'mmprojMenu' | 'draftMenu', opener: HTMLElement, items: PlaceMenuItem[]) {
+  const reopen = placeMenuOpener !== opener;
+  closePlaceMenus();
+  if (!reopen) return;
+  const menu = $(id);
+  menu.textContent = '';
+  for (const item of items) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'menu-item' + (item.active ? ' active' : '');
+    b.setAttribute('aria-pressed', String(!!item.active));
+    for (const [cls, text] of [['', item.label], ['sub', item.detail || '']]) {
+      const span = document.createElement('span');
+      span.className = cls;
+      span.textContent = text;
+      b.appendChild(span);
+    }
+    b.title = item.detail || '';
+    b.addEventListener('click', () => { closePlaceMenus(true); item.pick(); });
+    menu.appendChild(b);
+  }
+  menu.classList.remove('hidden');
+  opener.setAttribute('aria-expanded', 'true');
+  placeMenuOpener = opener;
+}
+function gpuMenuItems(value: string, place: (to: string) => void): PlaceMenuItem[] {
+  return (gpuInfos || []).map((g, i) => {
+    // Estimate for cards the current settings use; what the driver reports for idle ones.
+    const used = (lastMemoryView?.devices || []).find(d => d.gpuIndex === i)?.usedBytes ?? g.usedBytes ?? 0;
+    const free = g.totalBytes - used;
+    return {
+      label: gpuLabel(g, i),
+      detail: free > 0 ? '~' + fmtBytes(free) + ' free' : 'full',
+      active: g.llamaDeviceId === value,
+      pick: () => place(g.llamaDeviceId),
+    };
+  });
+}
+function draftMethodItems(): PlaceMenuItem[] {
+  const current = $('speculativeMode').value;
+  const mtp = hasBakedMtp() || sidecarMtpAvailable();
+  const dflash = hasDflashDraft();
+  const mtpDetail = hasBakedMtp() ? 'built into this model' : 'separate draft model';
+  const pickDraft = () => { flushLoad(); vscode.postMessage({ type: 'pickDraftModel' }); };
+  const use = (mode: string) => () => { setDraftMode(mode); flushLoad(); };
+  const item = (mode: string, detail: string, pick = use(mode)): PlaceMenuItem =>
+    ({ label: draftModeLabel(mode), detail, active: current === mode, pick });
+  return [
+    ...(mtp ? [item('mtp', mtpDetail)] : []),
+    // Without a draft model DFlash cannot run, so its entry asks for one.
+    dflash ? item('dflash', baseFileName(draftPath())) : item('dflash', 'choose a draft model…', pickDraft),
+    item('ngram', 'no draft model needed'),
+    ...(mtp ? [item('ngram-mtp', mtpDetail)] : []),
+    ...(dflash ? [item('ngram-dflash', baseFileName(draftPath()))] : []),
+    { label: 'Choose draft GGUF…', pick: pickDraft },
+    { label: 'Find matching drafts…', detail: 'in Advanced settings', pick: () => {
+      if (!modeUsesDflash(current)) setDraftMode(current.startsWith('ngram') ? 'ngram-dflash' : 'dflash');
+      flushLoad();
+      vscode.postMessage({ type: 'openAdvanced' });
+    } },
+  ];
 }
 
 function applyCpuOnlyUi(cpuOnly) {
@@ -2617,8 +2829,9 @@ function saveUiState() {
   const open = folds.filter((d) => d.open).map((d) => d.id);
   // Folds that start open are remembered by being closed instead.
   const closed = folds.filter((d) => !d.open && d.hasAttribute('data-default-open')).map((d) => d.id);
-  vscode.setState({ open: open, closed: closed, scrollY: window.scrollY, librarySort: lib.sort });
+  vscode.setState({ open: open, closed: closed, scrollY: window.scrollY, librarySort: lib.sort, draftMode: { ...draftModeUsed } });
 }
+if (savedUi.draftMode) Object.assign(draftModeUsed, savedUi.draftMode);
 for (const id of Array.isArray(savedUi.open) ? savedUi.open : []) {
   const d = $(id);
   if (d && d.tagName === 'DETAILS') d.open = true;
@@ -2808,11 +3021,9 @@ function setMmprojHint(mmprojPath) {
     const base = p ? (p.split(/[/\\]/).pop() || p).replace(/\.gguf$/i, '') : '';
     const inputs = lastPayload && lastPayload.memInputs;
     const sameFile = !!(lastPayload && lastPayload.state && lastPayload.state.loadSettings.mmprojPath === p);
-    const size = p && sameFile && inputs && inputs.mmprojFileSizeBytes
-      ? ' <span class="sub">· ' + escText(fmtBytes(inputs.mmprojFileSizeBytes)) + '</span>'
-      : '';
-    name.innerHTML = escText(base) + size;
-    name.title = p ? p + '\nReload the server to apply changes. Input support depends on the projector and client.' : '';
+    const size = p && sameFile && inputs && inputs.mmprojFileSizeBytes ? fmtBytes(inputs.mmprojFileSizeBytes) : '';
+    name.textContent = base.replace(/^mmproj[-_.]?(?=.)/i, '');
+    $('pickMmprojBtn').title = p ? p + (size ? ' · ' + size : '') + '\nClick to choose another projector. Reload the server to apply changes. Input support depends on the projector and client.' : '';
   }
   syncMmprojOffloadUi(cpuOnlyLive());
 }
@@ -3127,6 +3338,8 @@ function syncPerformanceFeatureUi() {
     if (hint) hint.textContent = remote || !f[feature] ? suffix : mtpOnly
       ? 'Applies to MTP only. DFlash keeps its default; flag support alone cannot verify DFlash2 compatibility.' : help;
   }
+  syncPlacementUi();
+  renderModelStatus();
 }
 
 function fieldFocused(id) {
@@ -3800,18 +4013,22 @@ $('useDflashBtn').addEventListener('click', () => {
   vscode.postMessage({ type: 'useDflash', requestId: draftRequestId, model: draftSearchModel,
     index: Number($('dflashChoices').value), payload: loadChanges() });
 });
+/** Settings that follow the drafting method. */
+function speculativeModeChanged() {
+  const maxEl = $('maxDraftTokens');
+  if (maxEl) {
+    maxEl.value = String(recommendedMaxDraftTokens(
+      $('speculativeMode').value,
+      Number(maxEl.value),
+      sidecarMtpAvailable()
+    ));
+  }
+  applySpecUi(!!(memInputs && memInputs.nextnPredictLayers > 0), sidecarMtpAvailable());
+}
 const speculativeModeEl = $('speculativeMode');
 if (speculativeModeEl) {
   speculativeModeEl.addEventListener('change', () => {
-    const maxEl = $('maxDraftTokens');
-    if (maxEl) {
-      maxEl.value = String(recommendedMaxDraftTokens(
-        speculativeModeEl.value,
-        Number(maxEl.value),
-        sidecarMtpAvailable()
-      ));
-    }
-    applySpecUi(!!(memInputs && memInputs.nextnPredictLayers > 0), sidecarMtpAvailable());
+    speculativeModeChanged();
     if (['dflash', 'ngram-dflash'].includes(speculativeModeEl.value) && !draftSearchModel) findDflash();
   });
 }
@@ -4359,15 +4576,27 @@ document.querySelectorAll<HTMLElement>('[data-model-reload]').forEach(function (
     launch('reload');
   });
 });
-document.querySelectorAll<HTMLElement>('#mmprojSeg .seg-btn').forEach(function (b) {
-  b.addEventListener('click', function () {
-    const el = $('mmprojOffloadToGpu');
-    const want = b.dataset.mm === 'gpu';
-    if (!el || el.disabled || el.checked === want) return;
-    el.checked = want;
-    el.dispatchEvent(new Event('change'));
-    syncMmprojOffloadUi(cpuOnlyLive());
+for (const [segId, menuId, deviceId, place] of [
+  ['mmprojSeg', 'mmprojMenu', 'mmprojDevice', placeProjector],
+  ['draftSeg', 'draftMenu', 'draftDevice', placeDraft],
+] as const) {
+  $(segId).addEventListener('click', function (e) {
+    const b = e.target.closest ? e.target.closest('.seg-btn') : null;
+    if (!b) return;
+    if (b.dataset.place === 'menu') return togglePlaceMenu(menuId, b, gpuMenuItems(b.classList.contains('active') ? $(deviceId).value : '', place));
+    closePlaceMenus();
+    if (!b.classList.contains('active')) place(b.dataset.place);
   });
+}
+for (const id of ['draftMethodBtn', 'addDraftBtn']) {
+  $(id).addEventListener('click', () => togglePlaceMenu('draftMenu', $(id), draftMethodItems()));
+}
+document.addEventListener('click', function (e) {
+  const target = e.target as Element | null;
+  if (placeMenuOpener && !placeMenuOpener.contains(target) && !target?.closest?.('.place-menu')) closePlaceMenus();
+});
+document.addEventListener('keydown', function (e) {
+  if (e.key === 'Escape' && placeMenuOpener) closePlaceMenus(true);
 });
 $('attachMmprojBtn').addEventListener('click', () => vscode.postMessage({ type: 'pickMmproj' }));
 $('libraryList').addEventListener('click', onLibraryClick);

@@ -1111,6 +1111,27 @@ button.link-btn:hover { text-decoration: underline; }
 .lora-item .lora-note.warn { color: var(--warn, var(--vscode-editorWarning-foreground)); }
 #loraHint, #modelLineage { overflow-wrap: anywhere; }
 .mm-attach .seg-btn { padding: 0 6px; font-size: 10.5px; }
+.mm-attach .seg { flex: none; }
+.mm-attach .seg-btn { white-space: nowrap; }
+.seg-btn.auto-hit { background: color-mix(in srgb, var(--accent) 16%, transparent); box-shadow: inset 0 -2px 0 var(--link); }
+.mm-attach .mm-pick { display: flex; align-items: center; gap: 4px; padding: 0; background: transparent; color: var(--fg); font-size: 11px; font-weight: 400; text-align: left; }
+.mm-attach .mm-pick > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mm-attach .mm-pick::after { content: '▾'; flex: none; color: var(--muted); }
+.mm-attach .mm-pick:hover > span { text-decoration: underline; }
+.mm-attach.off .mm-pick { color: var(--muted); }
+.place-wrap { position: relative; }
+.place-menu { top: 100%; min-width: min(240px, 100%); max-width: 100%; padding: 4px 0; }
+#draftMenu { left: 0; right: auto; }
+.place-menu .menu-item { display: flex; justify-content: space-between; gap: 10px; padding: 5px 10px; font-size: 11px; text-align: left; }
+.place-menu .menu-item.active { background: color-mix(in srgb, var(--accent) 35%, transparent); }
+.place-menu .menu-item span:first-child { flex: none; }
+.place-menu .menu-item .sub { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-weight: 400; }
+/* Per-card buttons need their own line in a narrow sidebar. */
+@media (max-width: 390px) {
+  .mm-attach.cards { flex-wrap: wrap; }
+  .mm-attach.cards .seg { order: 1; flex: 1 0 100%; box-sizing: border-box; margin: 0; }
+  .mm-attach.cards .seg-btn { flex: 1 0 auto; }
+}
 .mm-attach .icon-btn { width: 20px; height: 20px; background: transparent; color: var(--muted); font-size: 11px; }
 .mm-attach .icon-btn:hover { background: color-mix(in srgb, var(--fg) 10%, transparent); color: var(--fg); }
 button.link-btn { background: transparent; color: var(--muted); padding: 2px 0; font-weight: 400; font-size: 11px; }

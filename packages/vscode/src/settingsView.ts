@@ -997,9 +997,15 @@ export class SettingsViewProvider implements vscode.WebviewViewProvider {
 
       const loraPending = diffLoadSettings(launched.loadSettings, state.loadSettings).some(change => change.key === "loraAdapters");
       const { mmprojPath, plePath, loraAdapters } = launched.loadSettings;
+      const ran = normalizeLoadSettings(launched.loadSettings);
       await this.store.updateLoadSettings({
         mmprojPath: mmprojPath || "", plePath: plePath || "", loraAdapters: loraAdapters || [],
+        // Where the projector runs, and the Drafting row.
+        mmprojOffloadToGpu: ran.mmprojOffloadToGpu, mmprojDevice: ran.mmprojDevice,
+        speculativeMode: ran.speculativeMode, maxDraftTokens: ran.maxDraftTokens, draftModelPath: ran.draftModelPath,
+        draftGpuOffload: ran.draftGpuOffload, draftDevice: ran.draftDevice,
       });
+      this.syncSpeculativeMode();
       if (loraPending) {
         try {
           await this.processManager.applyLoraScales();
