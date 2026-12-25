@@ -355,6 +355,7 @@ export class SettingsViewProvider implements vscode.WebviewViewProvider {
             await this.store.updateRequestSettings(msg.payload as Partial<RequestSettings>);
             // Don't pushState — the webview already shows the edited values, and a
             // full state round-trip can overwrite in-progress typing.
+            await this.syncOtherPage(from);
             break;
           case "refreshLibrary":
             try {
@@ -410,14 +411,22 @@ export class SettingsViewProvider implements vscode.WebviewViewProvider {
               draftModelPath: d.draftModelPath,
               draftGpuOffload: d.draftGpuOffload,
             });
+            // The one request setting shown there.
+            await this.store.updateRequestSettings({
+              overthinkingPenalty: DEFAULT_REQUEST_SETTINGS.overthinkingPenalty,
+              overthinkingPenaltyStrength: DEFAULT_REQUEST_SETTINGS.overthinkingPenaltyStrength,
+            });
             this.syncSpeculativeMode();
             await this.pushState();
             break;
           }
-          case "resetRequestDefaults":
-            await this.store.updateRequestSettings({ ...DEFAULT_REQUEST_SETTINGS });
+          case "resetRequestDefaults": {
+            // The overthinking penalty resets with Advanced settings.
+            const { overthinkingPenalty: _penalty, overthinkingPenaltyStrength: _strength, ...request } = DEFAULT_REQUEST_SETTINGS;
+            await this.store.updateRequestSettings(request);
             await this.pushState();
             break;
+          }
           case "estimate": {
             // Live estimate for unsaved form values; the webview only renders it.
             const draft = {
@@ -1453,6 +1462,7 @@ export class SettingsViewProvider implements vscode.WebviewViewProvider {
         startedAt: launched?.startedAt,
         launchedSettings: launched?.loadSettings ?? null,
         defaults: DEFAULT_LOAD_SETTINGS,
+        requestDefaults: DEFAULT_REQUEST_SETTINGS,
         serverFeatures: remoteMode ? NO_SERVER_FEATURES : this.serverFeatures,
         chatTemplateProblem: chatTemplateFileProblem(state.loadSettings) || "",
         lora: this.loraPayload(state, caps, launched, remoteMode),
@@ -1943,6 +1953,7 @@ export class SettingsViewProvider implements vscode.WebviewViewProvider {
           type: "dflashChoices", requestId, model, note,
           choices: choices.map(c => ({
             name: listingBaseName(c.path), source: c.repo || "Local", size: c.size, local: !c.repo,
+            folder: c.repo ? undefined : path.dirname(c.path), madeFor: c.madeFor,
           })),
         }, from);
         return;
@@ -1953,7 +1964,6 @@ export class SettingsViewProvider implements vscode.WebviewViewProvider {
       const choice = search?.choices[msg.index];
       if (!choice || search?.model !== model || search.requestId !== requestId || !Number.isInteger(msg.index)) {
         return done("Find drafts again to refresh the list.");
-            folder: c.repo ? undefined : path.dirname(c.path), madeFor: c.madeFor,
       }
       const before = this.store.getState();
       if (before.selectedModelPath !== model) return done("The selected model changed.");

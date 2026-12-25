@@ -2759,6 +2759,7 @@ const ADV_KEYS = new Set([
   'chatTemplateSource', 'chatTemplateName', 'chatTemplateFile', 'chatTemplateJinja',
   'ropeFreqBase', 'ropeFreqScale', 'seed', 'speculativeMode', 'ngramVariant', 'ngramSizeN',
   'ngramSizeM', 'ngramMinHits', 'maxDraftTokens', 'minDraftTokens', 'draftProbability', 'draftGpuOffload', 'draftSampling', 'draftBatchSize',
+  'overthinkingPenalty', 'overthinkingPenaltyStrength',
 ]);
 const ADV_ALIAS = {
   reasoningBudgetUnlimited: 'reasoningBudget', ropeBaseAuto: 'ropeFreqBase', ropeScaleAuto: 'ropeFreqScale',
@@ -2781,7 +2782,7 @@ function refreshAdvancedMarks() {
     : 'Use 1 for a single chat. Without unified KV, context is divided across slots: ' + context.toLocaleString() + ' / ' + slots + ' ≈ ' + Math.floor(context / slots).toLocaleString() + ' tokens per request.';
   const body = $('advancedBody');
   if (!body) return;
-  const L = readLoad();
+  const L = { ...readRequest(), ...readLoad() };
   const query = String(($('advFilter') && $('advFilter').value) || '').trim().toLowerCase();
   const changedOnly = !!($('advChangedOnly') && $('advChangedOnly').checked);
   const filtering = !!query || changedOnly;
@@ -2852,11 +2853,23 @@ window.addEventListener('scroll', () => {
 
 // Request defaults apply to the next chat call (no server reload). Persist on edit.
 let saveRequestTimer = null;
+/** Request settings as last received from the host. Like appliedLoad, so the sidebar and the Advanced tab save only their own edits. */
+let appliedRequest = {};
+function saveRequestNow() {
+  const cur = readRequest();
+  const changes = {};
+  for (const k of Object.keys(cur)) {
+    if (JSON.stringify(cur[k]) !== JSON.stringify(appliedRequest[k])) changes[k] = cur[k];
+  }
+  appliedRequest = { ...appliedRequest, ...changes };
+  if (Object.keys(changes).length) vscode.postMessage({ type: 'saveRequest', payload: changes });
+}
 function scheduleSaveRequest() {
   if (!formReady) return;
+  refreshAdvancedMarks();
   if (saveRequestTimer) clearTimeout(saveRequestTimer);
   saveRequestTimer = setTimeout(() => {
-    vscode.postMessage({ type: 'saveRequest', payload: readRequest() });
+    saveRequestNow();
   }, 250);
 }
 function syncOverthinkingStrength() {
@@ -2867,17 +2880,9 @@ function syncOverthinkingStrength() {
   document.querySelectorAll<HTMLElement>('#otStrengthSeg .seg-btn').forEach((b) => {
     b.classList.toggle('active', Number(b.dataset.v) === Number(strengthText));
   });
-  const panel = $('overthinkingBox');
-  if (panel) panel.classList.toggle('on', on && !(remoteMode && remoteInfo && remoteInfo.isLlamaCpp === false));
   const limitedRemote = remoteMode && remoteInfo && remoteInfo.isLlamaCpp === false;
   if (box) box.disabled = limitedRemote;
-  const quick = $('overthinkingQuick');
-  if (quick) {
-    quick.disabled = limitedRemote;
-    quick.checked = limitedRemote ? false : on;
-  }
-  const quickState = $('overthinkingQuickState');
-  if (quickState) quickState.textContent = !limitedRemote && on ? '−' + strengthText : 'off';
+  $('overthinkingStrengthRow').classList.toggle('locked', !on || limitedRemote);
   const hint = $('overthinkingHint');
   if (hint) {
     hint.textContent = limitedRemote
@@ -2885,12 +2890,6 @@ function syncOverthinkingStrength() {
       : on
         ? 'On. The next chat message subtracts ' + strengthText + ' from Wait, maybe, But and similar words. No server reload.'
         : 'Off. Strength is remembered, but chat requests do not send it.';
-  }
-  const sum = $('copilotSum');
-  if (sum) {
-    let text = (sum.textContent || '').replace(/\s*·\s*overthink −[\d.]+/g, '').replace(/^overthink −[\d.]+(?:\s*·\s*)?/, '').trim();
-    if (on && !limitedRemote) text = text && text !== '—' ? text + ' · overthink −' + strengthText : 'overthink −' + strengthText;
-    sum.textContent = text || '—';
   }
 }
 for (const id of ['temperature', 'topP', 'topK', 'minP', 'repeatPenalty', 'presencePenalty', 'frequencyPenalty', 'maxTokens']) {
@@ -2904,13 +2903,6 @@ if (overthinkingBox) {
   overthinkingBox.addEventListener('change', () => {
     syncOverthinkingStrength();
     scheduleSaveRequest();
-  });
-}
-const overthinkingQuick = $('overthinkingQuick');
-if (overthinkingQuick && overthinkingBox) {
-  overthinkingQuick.addEventListener('change', () => {
-    overthinkingBox.checked = overthinkingQuick.checked;
-    overthinkingBox.dispatchEvent(new Event('change'));
   });
 }
 document.querySelectorAll<HTMLElement>('#otStrengthSeg .seg-btn').forEach((b) => {
@@ -3380,7 +3372,7 @@ function applyState(payload) {
   lastPayload = payload;
   applyRemoteChrome(payload);
   pendingChanges = Array.isArray(payload.changes) ? payload.changes : [];
-  loadDefaults = payload.defaults || {};
+  loadDefaults = { ...payload.requestDefaults, ...payload.defaults };
   gpuInfos = Array.isArray(payload.gpus) ? payload.gpus : [];
 
   applyCapabilities(caps);
@@ -3755,6 +3747,7 @@ function applyState(payload) {
 
   memInputs = payload.memInputs || null;
   appliedLoad = { ...L };
+  appliedRequest = { ...R };
   formReady = true;
   const splitDirty = applyDualGpuUi(L);
   applyCpuOnlyUi(!!payload.cpuOnly || payload.selectedUiBackend === 'cpu');
@@ -4329,7 +4322,7 @@ function launch(action: string) {
     return;
   }
   vscode.postMessage({ type: action, payload: loadChanges() });
-  vscode.postMessage({ type: 'saveRequest', payload: readRequest() });
+  saveRequestNow();
 }
 $('primaryBtn').addEventListener('click', () => launch($('primaryBtn').dataset.action));
 $('reloadIconBtn').addEventListener('click', () => {
@@ -4362,7 +4355,9 @@ $('dirtyToggle').addEventListener('click', () => {
   toggle.classList.toggle('open', open);
 });
 $('stopBtn').addEventListener('click', () => vscode.postMessage({ type: 'stop' }));
-$('openAdvancedBtn').addEventListener('click', () => vscode.postMessage({ type: 'openAdvanced' }));
+for (const id of ['openAdvancedBtn', 'openRemoteAdvancedBtn']) {
+  $(id).addEventListener('click', () => vscode.postMessage({ type: 'openAdvanced' }));
+}
 if (VIEW === 'advanced') {
   // The tab is the Advanced section: always open, focus the search.
   const fold = $('advancedFold');

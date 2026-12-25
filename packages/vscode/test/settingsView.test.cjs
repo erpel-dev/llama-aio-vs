@@ -310,7 +310,9 @@ function setup(loadOverrides = {}, remoteInfo, serverFeatures = core.NO_SERVER_F
     updateLoadSettings: async (p) => {
       state = { ...state, loadSettings: { ...state.loadSettings, ...p } };
     },
-    updateRequestSettings: async () => undefined,
+    updateRequestSettings: async (p) => {
+      state = { ...state, requestSettings: { ...state.requestSettings, ...p } };
+    },
     applySelectedModel: async () => state,
     isPromptReplacementsEnabled: () => false,
     isWikipediaLookupEnabled: () => false,
@@ -528,6 +530,79 @@ describe("DFlash draft download", () => {
     await ui.provider.runLibraryDownload("fixture/Test-27B-GGUF", "Test-27B-Q4_0.gguf", { path: 5, size: "x" });
     assert.equal(download.mock.callCount(), 1);
     assert.match(error.mock.calls[0].arguments[0], /draft choice was invalid/);
+  });
+});
+
+describe("Overthinking penalty in Advanced settings", () => {
+  const open = async (t, ui, view) => {
+    const { JSDOM } = require("jsdom");
+    const html = fs.readFileSync(path.join(__dirname, "../src/webview/sidebar.html"), "utf8").replace(/\{\{\w+\}\}/g, "");
+    const dom = new JSDOM(html, { runScripts: "outside-only", pretendToBeVisual: true, url: "https://preview.invalid" });
+    t.after(() => dom.window.close());
+    const doc = dom.window.document;
+    doc.body.classList.add("view-" + view);
+    const style = doc.createElement("style");
+    style.textContent = fs.readFileSync(path.join(__dirname, "../src/webview/sidebar.css"), "utf8");
+    doc.head.appendChild(style);
+    const sent = [];
+    dom.window.acquireVsCodeApi = () => ({ postMessage: m => sent.push(m), getState: () => null, setState() {} });
+    dom.window.eval(fs.readFileSync(path.join(__dirname, "../out/webview/sidebar.js"), "utf8"));
+    await ui.provider.pushState();
+    const paint = () => dom.window.dispatchEvent(new dom.window.MessageEvent("message", { data: JSON.parse(JSON.stringify(ui.posted.findLast(m => m.type === "state"))) }));
+    paint();
+    const shown = id => {
+      for (let el = doc.getElementById(id); el && el !== doc.body; el = el.parentElement) {
+        if (dom.window.getComputedStyle(el).display === "none") return false;
+      }
+      return true;
+    };
+    return { sent, paint, shown, window: dom.window, el: id => doc.getElementById(id) };
+  };
+  const wait = () => new Promise(r => setTimeout(r, 300));
+
+  it("shows it only in the Advanced tab, saves just that change, and marks it as changed", async t => {
+    const ui = setup();
+    const sidebar = await open(t, ui, "sidebar");
+    assert.equal(sidebar.shown("overthinkingPenalty"), false);
+    assert.equal(sidebar.shown("openRemoteAdvancedBtn"), false);
+    const adv = await open(t, ui, "advanced");
+    assert.equal(adv.shown("overthinkingPenalty"), true);
+    adv.el("overthinkingPenalty").click();
+    await wait();
+    assert.deepEqual(JSON.parse(JSON.stringify(adv.sent.at(-1))), { type: "saveRequest", payload: { overthinkingPenalty: true } });
+    assert.equal(adv.el("overthinkingPenalty").closest(".toggle").classList.contains("changed"), true);
+    await ui.send(adv.sent.at(-1));
+    await ui.provider.pushState();
+    sidebar.paint();
+    assert.match(sidebar.el("copilotSum").textContent, /overthink −2/);
+    sidebar.el("temperature").value = "0.3";
+    sidebar.el("temperature").dispatchEvent(new sidebar.window.Event("change"));
+    await wait();
+    assert.deepEqual({ ...sidebar.sent.at(-1).payload }, { temperature: 0.3 }, "the sidebar cannot undo the Advanced tab's edit");
+  });
+
+  it("resets with Advanced settings, not with the sampling reset", async () => {
+    const ui = setup();
+    await ui.send({ type: "saveRequest", payload: { overthinkingPenalty: true, overthinkingPenaltyStrength: 3, temperature: 0.1 } });
+    await ui.send({ type: "resetRequestDefaults" });
+    assert.equal(ui.getState().requestSettings.temperature, core.DEFAULT_REQUEST_SETTINGS.temperature);
+    assert.equal(ui.getState().requestSettings.overthinkingPenaltyStrength, 3);
+    await ui.send({ type: "resetAdvancedLoad" });
+    assert.equal(ui.getState().requestSettings.overthinkingPenalty, false);
+    assert.equal(ui.getState().requestSettings.overthinkingPenaltyStrength, 2);
+  });
+
+  it("stays reachable on a remote server, without the settings that server owns", async t => {
+    const ui = setup({}, { state: "ready", isLlamaCpp: true, url: "http://10.0.0.2:8080", probes: [] });
+    const sidebar = await open(t, ui, "sidebar");
+    assert.equal(sidebar.shown("openRemoteAdvancedBtn"), true);
+    sidebar.el("openRemoteAdvancedBtn").click();
+    assert.equal(sidebar.sent.at(-1).type, "openAdvanced");
+    const adv = await open(t, ui, "advanced");
+    assert.equal(adv.shown("overthinkingPenalty"), true);
+    assert.equal(adv.shown("evalBatchSize"), false);
+    adv.el("overthinkingPenalty").ownerDocument.body.classList.add("no-model");
+    assert.equal(adv.shown("overthinkingPenalty"), true, "no local model is needed");
   });
 });
 

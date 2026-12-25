@@ -506,7 +506,7 @@ input:disabled, select:disabled { opacity: 0.5; }
 /* Onboarding: until llama.cpp and a model exist, hide cards that have nothing to show yet. */
 body.onboarding #perfCard,
 body.onboarding #copilotCard { display: none; }
-body.no-model #memCard > :not(.card-head):not(#memVerdict) { display: none; }
+body.no-model:not(.view-advanced.remote-mode) #memCard > :not(.card-head):not(#memVerdict) { display: none; }
 /* Fixed three-row slot (head, bar, size): same height in every request state,
    so the cards below never move. */
 #perfMetrics { display: block; }
@@ -555,13 +555,16 @@ body.view-advanced #profileLine,
 body.view-advanced #primaryRow { display: none !important; }
 body.view-advanced #memCard > :not(.card-head):not(#memVerdict):not(#memFixes):not(#advancedFold) { display: none !important; }
 body.view-advanced #advancedFold > summary { display: none; }
+/* A remote server owns its load settings; only what this editor sends with each request stays. */
+body.view-advanced.remote-mode #memCard > :not(#advancedFold),
+body.view-advanced.remote-mode #advancedBody > :not(#overthinkingBox) { display: none !important; }
 body.view-advanced .label input[type="number"],
 body.view-advanced .label input[type="text"] { width: 120px; }
 
 /* Remote server: it manages its own model and load settings, so this
    machine's model, memory and runtime cards would only be noise. */
 body.remote-mode #modelCard,
-body.remote-mode #memCard,
+body.remote-mode:not(.view-advanced) #memCard,
 body.remote-mode #backendCard { display: none; }
 /* CPU backend: hide controls that only matter with a GPU. */
 body.perf-empty #perfKpis,
@@ -768,7 +771,7 @@ a.model-path-link:hover {
 }
 .hidden { display: none !important; }
 body.remote-mode #modelCard,
-body.remote-mode #memCard,
+body.remote-mode:not(.view-advanced) #memCard,
 body.remote-mode #backendCard,
 body.remote-mode #setupBox,
 body.remote-mode #stopBtn,
@@ -931,9 +934,7 @@ details.fold > summary .sum {
 #copilotFold[open] > summary .hdr-btns { display: inline-flex; }
 #copilotFold[open] > summary .sum { display: none; }
 .hdr-btns button:disabled { pointer-events: none; }
-#copilotFold[open] ~ .ot-quick { display: none; }
-.ot-quick { border-top: 1px solid var(--border); margin-top: 4px; padding-top: 6px; }
-.ot-quick-ctl { display: inline-flex; align-items: center; gap: 8px; }
+.remote-adv { border-top: 1px solid var(--border); margin-top: 4px; padding-top: 6px; }
 .sec-label {
   display: flex;
   justify-content: space-between;
@@ -955,18 +956,6 @@ button.link-btn {
   text-transform: none;
 }
 button.link-btn:hover { text-decoration: underline; }
-.ot-box {
-  border: 1px solid var(--border);
-  border-radius: 5px;
-  padding: 4px 8px 6px;
-  background: color-mix(in srgb, var(--fg) 3%, transparent);
-}
-.ot-box.on {
-  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
-  background: color-mix(in srgb, var(--accent) 12%, transparent);
-}
-.ot-box .hint { margin: 2px 0 0; }
-.ot-box:not(.on) .seg { opacity: 0.55; }
 .muted { color: var(--muted); }
 .req-line { margin-top: 4px; }
 .req-line input, .req-cell input { width: 64px; }
