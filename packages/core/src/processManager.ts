@@ -59,7 +59,7 @@ import { checkLoraAdapter, describeLoraLoadError, planLoraScales } from "./loraA
 import { NO_SERVER_FEATURES, probeLlamaServerFeatures, probeLlamaServerFeaturesSync, type LlamaServerFeatures } from "./llamaFeatures";
 import { ExtensionState, LlamaLoadSettings, ServerStatus } from "./types";
 import { activeInstallLock } from "./installSwap";
-import { acquireLaunchLock, activeLaunchLock, LaunchLockHandle } from "./launchLock";
+import { acquireLaunchLock, activeLaunchLock, LaunchLockHandle, LaunchLockHeldError } from "./launchLock";
 import { ensureLocalApiKey } from "./localApiKey";
 import { rocmRuntimeMissingReason } from "./rocmRuntime";
 import { syclRuntimeMissingReason } from "./syclRuntime";
@@ -356,7 +356,9 @@ export class ProcessManager {
   /** Set by {@link stop} while a launch is in flight; checked between start steps. */
   private launchCancelled = false;
   /** A start/reload still in its preflight, before {@link claimLaunch}. */
-  private reservation: { id: number; cancelled: boolean } | undefined;
+  private reservation: { id: number; kind: "start" | "reload"; cancelled: boolean } | undefined;
+  /** Why the last launch failed. Kept until the next launch or Stop so status can say so. */
+  private launchFailure: { modelPath: string; message: string } | undefined;
   private nextLaunchId = 1;
   /**
    * Child spawned by the launch in flight, recorded the moment spawn returns —
@@ -493,6 +495,7 @@ export class ProcessManager {
     const token: LaunchToken = { id: this.nextLaunchId++ };
     this.launchToken = token;
     this.launchCancelled = false;
+    this.launchFailure = undefined;
     this.beginBoot(
       kind,
       message || (kind === "reload" ? "Reloading llama-server…" : "Starting llama-server…")
@@ -505,11 +508,12 @@ export class ProcessManager {
    * another launch is claimed or preparing. Pass the reservation to
    * {@link claimLaunch}, or {@link releaseReservation} when giving up.
    */
-  reserveLaunch(): LaunchReservation | undefined {
+  reserveLaunch(kind: "start" | "reload" = "start"): LaunchReservation | undefined {
     if (this.launchToken || this.reservation) {
       return undefined;
     }
-    this.reservation = { id: this.nextLaunchId++, cancelled: false };
+    this.launchFailure = undefined;
+    this.reservation = { id: this.nextLaunchId++, kind, cancelled: false };
     return this.reservation;
   }
 
@@ -550,6 +554,27 @@ export class ProcessManager {
     this.boot = undefined;
   }
 
+  /** Message of the launch in flight, from its reservation on; undefined when there is none. */
+  private launchMessage(): string | undefined {
+    if (this.boot) return this.boot.message;
+    if (!this.reservation) return undefined;
+    if (this.reservation.cancelled) return "Stopping before the launch…";
+    return this.reservation.kind === "reload" ? "Preparing to reload…" : "Preparing to start…";
+  }
+
+  private noteLaunchFailure(modelPath: string | undefined, error: unknown): void {
+    // Cancelled by the user, or left to another window: not a failed start.
+    if (error instanceof LaunchCancelledError || error instanceof LaunchLockHeldError) return;
+    // Refused before the running server was touched: that server is still up.
+    const lock = this.readLock();
+    if (lock && this.lockPidIsOurs(lock)) return;
+    const text = error instanceof Error ? error.message : String(error);
+    this.launchFailure = {
+      modelPath: (modelPath || this.store.getState().selectedModelPath || "").trim(),
+      message: text.split("\n").map((line) => line.trim()).find(Boolean) || "Unknown error",
+    };
+  }
+
   /**
    * Ensure this call owns the launch lock. If `token` was claimed by the UI, verifies it;
    * otherwise claims a new one. Throws if another launch owns the lock.
@@ -581,8 +606,12 @@ export class ProcessManager {
     const port = this.store.getPort();
     const endpoint = target.baseUrl;
     const lock = this.readLock();
-    const bootFields = this.boot
-      ? { starting: true as const, startMessage: this.boot.message }
+    // Covers the preflight too, or a Start waiting on a check would read as
+    // stopped and hide the Stop button that cancels it. During the preflight of
+    // a reload the old server still runs, so `running` depends on `boot` only.
+    const launching = this.launchMessage();
+    const bootFields = launching
+      ? { starting: true as const, startMessage: launching }
       : { starting: false as const, startMessage: undefined };
 
     if (lock && this.lockPidIsOurs(lock)) {
@@ -643,8 +672,11 @@ export class ProcessManager {
       host,
       endpoint,
       ownedByThisExtension: false,
-      message: this.boot?.message || "Not running",
+      message: launching || "Not running",
       configDirty: false,
+      ...(!launching && this.launchFailure?.modelPath === (this.store.getState().selectedModelPath || "").trim()
+        ? { failure: this.launchFailure.message }
+        : {}),
       ...bootFields,
     };
   }
@@ -990,6 +1022,7 @@ export class ProcessManager {
       if (this.launchChildPid) {
         await this.reapLaunchChild();
       }
+      this.noteLaunchFailure(modelPath, e);
       throw e;
     } finally {
       this.launchChildPid = undefined;
@@ -1422,6 +1455,7 @@ export class ProcessManager {
     if (this.reservation) {
       this.reservation.cancelled = true;
     }
+    this.launchFailure = undefined;
     await this.stopServer(force);
   }
 
@@ -1614,6 +1648,7 @@ export class ProcessManager {
       if (this.launchChildPid) {
         await this.reapLaunchChild();
       }
+      this.noteLaunchFailure(undefined, e);
       throw e;
     } finally {
       this.launchChildPid = undefined;

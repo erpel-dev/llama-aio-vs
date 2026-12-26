@@ -71,6 +71,7 @@ export type ToHostMessage =
   | { type: "installLlamaCppFromArchive" }
   | { type: "cancelLlamaInstall" }
   | { type: "retryLlamaInstall" }
+  | { type: "dismissLlamaInstall" }
   | { type: "checkUpdates" }
   | { type: "switchBackend"; payload: string }
   // Copilot request helpers

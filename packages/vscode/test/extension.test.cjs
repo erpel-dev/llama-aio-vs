@@ -93,3 +93,33 @@ it("warns once about a config.json it cannot read, and opens it", async () => {
   start("{}");
   assert.equal(said("could not be read").length, 0);
 });
+
+it("takes the next install while the restart question is open, and explains a refused one", async t => {
+  answer = () => undefined;
+  const proto = core.LlamaInstaller.prototype;
+  t.mock.method(proto, "getUpdateCheck", async () => ({ checkFailed: true, updateAvailable: false, pending: false }));
+  t.mock.method(proto, "getInstalledInfoCached", () => ({ activeBackend: "cpu", tag: "b1", binaryRunnable: true }));
+  t.mock.method(core.ProcessManager.prototype, "isHttpReady", async () => true);
+  let finish = [];
+  t.mock.method(proto, "installOrUpgrade", () => new Promise(r => finish.push(r)));
+  const model = path.join(home, "model.gguf");
+  fs.writeFileSync(model, "not really a gguf");
+  start(JSON.stringify({ version: 1, state: { selectedModelPath: model } }));
+  // The question stays unanswered, like a notification nobody clicks.
+  answer = message => (message.includes("Start the server again?") ? new Promise(() => undefined) : undefined);
+  const install = commands.get("llamaAio.installLlamaCpp");
+
+  void install();
+  await until(() => finish.length === 1, "first install did not start");
+  await install();
+  assert.equal(finish.length, 1, "one install at a time");
+  assert.equal(said("another llama.cpp install is still in progress").length, 1);
+
+  finish[0]();
+  await until(() => said("Start the server again?").length === 1, "restart was not offered");
+  void install();
+  await until(() => finish.length === 2, "the open question blocked the next install");
+  assert.equal(said("another llama.cpp install is still in progress").length, 1);
+  finish[1]();
+  await until(() => said("Start the server again?").length === 2, "second restart was not offered");
+});

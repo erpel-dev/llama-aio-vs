@@ -367,7 +367,7 @@ function setup(loadOverrides = {}, remoteInfo, serverFeatures = core.NO_SERVER_F
   };
   const perf = { get: () => perf.now || {}, detailLines: () => [], hasLastRequestContext: () => false, hasLastResponseTrace: () => false, setSpeculativeMode() {}, setTarget() {}, getTarget() { return undefined; } };
   const posted = [];
-  let handler;
+  let handler, visibility, visible = true;
   const provider = new SettingsViewProvider(
     { fsPath: path.join(__dirname, "..") },
     store,
@@ -397,11 +397,14 @@ function setup(loadOverrides = {}, remoteInfo, serverFeatures = core.NO_SERVER_F
         },
       },
       onDidDispose: () => ({ dispose() {} }),
+      onDidChangeVisibility: (h) => { visibility = h; return { dispose() {} }; },
+      get visible() { return visible; },
     },
     {},
     {}
   );
-  return { send: (m) => handler(m), posted, getState: () => store.getState(), launched, perf, opts, provider, loraApplied };
+  const setVisible = (value) => { visible = value; visibility(); };
+  return { setVisible, pm, send: (m) => handler(m), posted, getState: () => store.getState(), launched, perf, opts, provider, loraApplied };
 }
 
 describe("PLE attachment controls", () => {
@@ -2191,5 +2194,134 @@ describe("retrying a failed download", () => {
     void retry("dl-1");
     assert.equal(asked.length, 2, "after adding a token");
     finish();
+  });
+});
+
+describe("requests for a sidebar that is not listening yet", () => {
+  const types = ui => ui.posted.map(m => m.type).filter(type => type === "openConnect" || type === "focusLibrary");
+
+  it("waits for the page before opening the connect form or the library", async () => {
+    const ui = setup();
+    ui.provider.openConnectForm();
+    ui.provider.focusLibrary({ downloads: true });
+    await new Promise(r => setImmediate(r));
+    assert.deepEqual(types(ui), [], "the page would have missed both");
+    await ui.send({ type: "ready" });
+    assert.deepEqual(types(ui).sort(), ["focusLibrary", "openConnect"]);
+    ui.provider.openConnectForm();
+    assert.equal(types(ui).length, 3, "sent at once to a page that listens");
+  });
+
+  it("does not take the Advanced tab's page for the sidebar's", async () => {
+    const ui = setup();
+    ui.provider.openAdvancedPanel();
+    await lastPanel.handler({ type: "ready" });
+    ui.provider.openConnectForm();
+    assert.deepEqual(types(ui), []);
+    assert.equal(lastPanel.posted.some(m => m.type === "openConnect"), false);
+    await ui.send({ type: "ready" });
+    assert.deepEqual(types(ui), ["openConnect"]);
+    lastPanel.dispose();
+  });
+
+  it("waits again after the sidebar was hidden, which discards its page", async () => {
+    const ui = setup();
+    await ui.send({ type: "ready" });
+    ui.setVisible(false);
+    ui.provider.openConnectForm();
+    ui.setVisible(true);
+    assert.deepEqual(types(ui), []);
+    await ui.send({ type: "ready" });
+    assert.deepEqual(types(ui), ["openConnect"]);
+  });
+});
+
+describe("llama.cpp install state in a reopened sidebar", () => {
+  const onReady = async ui => {
+    ui.posted.length = 0;
+    await ui.send({ type: "ready" });
+    return ui.posted.filter(m => m.type === "llamaInstall").map(m => m.payload);
+  };
+
+  it("shows a running or failed install again, until it is dismissed", async () => {
+    const ui = setup();
+    assert.deepEqual(await onReady(ui), []);
+    const running = { status: "running", phase: "download", percent: 40, total: 10, received: 4 };
+    ui.provider.postLlamaInstall(running);
+    assert.deepEqual(await onReady(ui), [running]);
+    await ui.send({ type: "dismissLlamaInstall" });
+    assert.deepEqual(await onReady(ui), [running], "a running install cannot be dismissed");
+    ui.provider.postLlamaInstall({ status: "error", error: "offline" });
+    assert.deepEqual(await onReady(ui), [{ status: "error", error: "offline" }]);
+    await ui.send({ type: "dismissLlamaInstall" });
+    assert.deepEqual(await onReady(ui), []);
+    ui.provider.postLlamaInstall({ status: "done" });
+    assert.deepEqual(await onReady(ui), []);
+  });
+});
+
+describe("server card", () => {
+  const open = async (t, ui) => {
+    const { JSDOM } = require("jsdom");
+    const html = fs.readFileSync(path.join(__dirname, "../src/webview/sidebar.html"), "utf8").replace(/\{\{\w+\}\}/g, "");
+    const dom = new JSDOM(html, { runScripts: "outside-only", pretendToBeVisual: true, url: "https://preview.invalid" });
+    t.after(() => dom.window.close());
+    const sent = [];
+    dom.window.acquireVsCodeApi = () => ({ postMessage: m => sent.push(m), getState: () => null, setState() {} });
+    dom.window.eval(fs.readFileSync(path.join(__dirname, "../out/webview/sidebar.js"), "utf8"));
+    const post = data => dom.window.dispatchEvent(new dom.window.MessageEvent("message", { data: JSON.parse(JSON.stringify(data)) }));
+    let read = 0;
+    /** Deliver everything the provider posted since the last call, in order. */
+    const deliver = () => { while (read < ui.posted.length) post(ui.posted[read++]); };
+    const el = id => dom.window.document.getElementById(id);
+    await ui.provider.pushState();
+    deliver();
+    return { sent, post, deliver, el, status: () => el("statusText").textContent };
+  };
+
+  it("keeps showing a reload while the old server still answers and generates", async t => {
+    const ui = setup();
+    const page = await open(t, ui);
+    assert.equal(page.status(), "Server ready");
+    const running = ui.pm.getStatus;
+    ui.pm.getStatus = () => ({ ...running(), starting: true, startMessage: "Preparing to reload…" });
+    await ui.provider.postStatusNow();
+    page.deliver();
+    assert.equal(page.status(), "Reloading…");
+    assert.equal(page.el("stopBtn").classList.contains("hidden"), false, "Stop is there to cancel it");
+    assert.equal(page.el("stopBtn").disabled, false);
+    ui.provider.postBootProgress("Loading model…");
+    page.deliver();
+    assert.equal(page.status(), "Loading model…");
+    page.post({ type: "perfPatch", payload: { perf: { generating: true }, perfLines: [], hasLastContext: false, hasLastResponse: false } });
+    assert.equal(page.status(), "Loading model…", "a reply from the old server does not end the reload");
+    await ui.provider.pushState();
+    page.deliver();
+    assert.equal(page.status(), "Reloading…", "nor does a full refresh");
+    ui.pm.getStatus = running;
+    await ui.provider.postStatusNow();
+    page.deliver();
+    assert.equal(page.status(), "Server ready");
+  });
+
+  it("says that the last start failed, and why", async t => {
+    const ui = setup();
+    ui.pm.isHttpReady = async () => false;
+    const stopped = { running: false, starting: false, endpoint: "http://127.0.0.1:8742", message: "Not running", configDirty: false };
+    ui.pm.getStatus = () => stopped;
+    const page = await open(t, ui);
+    assert.equal(page.status(), "Stopped");
+    ui.pm.getStatus = () => ({ ...stopped, failure: "Model file not found: /m/a.gguf" });
+    for (const update of ["postStatusNow", "pushState"]) {
+      await ui.provider[update]();
+      page.deliver();
+      assert.equal(page.status(), "Start failed", update);
+      assert.match(page.el("statusMeta").textContent, /Model file not found/);
+      assert.equal(page.el("statusDot").className, "dot error");
+    }
+    ui.pm.getStatus = () => stopped;
+    await ui.provider.postStatusNow();
+    page.deliver();
+    assert.equal(page.status(), "Stopped");
   });
 });

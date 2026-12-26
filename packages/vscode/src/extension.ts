@@ -383,11 +383,12 @@ export function activate(context: vscode.ExtensionContext): void {
     const title = kind === "reload" ? "Reloading llama-server…" : "Starting llama-server…";
     // Reserved before the first await, so a second Start waits its turn and a
     // Stop during the preflight below cancels this launch.
-    const reservation = processManager.reserveLaunch();
+    const reservation = processManager.reserveLaunch(kind);
     if (!reservation) {
       void vscode.window.showWarningMessage(LAUNCH_IN_PROGRESS_MSG);
       return false;
     }
+    void settingsView.postStatusNow();
     let token: LaunchToken | undefined;
     try {
       await opts.prepare?.();
@@ -402,6 +403,7 @@ export function activate(context: vscode.ExtensionContext): void {
       token = processManager.claimLaunch(kind, title, reservation);
     } finally {
       processManager.releaseReservation(reservation);
+      if (!token) void settingsView.postStatusNow();
     }
     if (!token) {
       if (!reservation.cancelled) {
@@ -491,7 +493,8 @@ export function activate(context: vscode.ExtensionContext): void {
     }
   };
 
-  const afterBackendInstall = async (wasReady: boolean) => {
+  /** Report a finished install. Resolves true when the new build can run. */
+  const afterBackendInstall = async (): Promise<boolean> => {
     const info = installer.getInstalledInfoCached(0);
     void refreshStatusBar(true);
     const label = info.binaryVersion || info.tag || processManager.resolveBinary();
@@ -512,19 +515,21 @@ export function activate(context: vscode.ExtensionContext): void {
     }
     chatProvider?.notifyChanged();
     await settingsView.pushState();
-    if (info.binaryRunnable === false) {
+    return info.binaryRunnable !== false;
+  };
+
+  /** The installer stopped the server right before swapping the binaries. */
+  const offerStartAfterInstall = async () => {
+    if (!store.getState().selectedModelPath) {
       return;
     }
-    // The installer stopped the server right before swapping the binaries.
-    if (wasReady && store.getState().selectedModelPath) {
-      const restart = await vscode.window.showInformationMessage(
-        "Backend ready. Start the server again?",
-        "Start server",
-        "Later"
-      );
-      if (restart === "Start server") {
-        await runLaunch("start");
-      }
+    const restart = await vscode.window.showInformationMessage(
+      "Backend ready. Start the server again?",
+      "Start server",
+      "Later"
+    );
+    if (restart === "Start server") {
+      await runLaunch("start");
     }
   };
 
@@ -537,6 +542,12 @@ export function activate(context: vscode.ExtensionContext): void {
     error?: string;
   }) => {
     settingsView.postLlamaInstall(payload);
+  };
+
+  /** Say why an install click does nothing, and undo the "Starting…" the sidebar already shows. */
+  const refuseWhileInstalling = () => {
+    settingsView.repostLlamaInstall();
+    void vscode.window.showInformationMessage("Llama AIO: another llama.cpp install is still in progress. Try again when it has finished.");
   };
 
   type InstallOutcome = "ok" | "cancelled" | "deferred" | "error";
@@ -636,12 +647,15 @@ export function activate(context: vscode.ExtensionContext): void {
   const runInstallOutcome = async (
     failureLabel: string,
     prepare: () => Promise<InstallJob | undefined>,
-    opts: { offerRestart?: boolean } = {}
+    opts: { offerRestart?: boolean; unattended?: boolean } = {}
   ): Promise<InstallOutcome | "skipped"> => {
     if (installBusy) {
+      if (!opts.unattended) refuseWhileInstalling();
       return "skipped";
     }
     installBusy = true;
+    let offerStart = false;
+    let outcome: InstallOutcome;
     try {
       const job = await prepare();
       if (!job) {
@@ -653,11 +667,10 @@ export function activate(context: vscode.ExtensionContext): void {
       if (job.replay) {
         replayInstall = job.replay;
       }
-      const outcome = await executeInstall(job.title, job.run);
+      outcome = await executeInstall(job.title, job.run);
       if (outcome === "ok") {
-        await afterBackendInstall(wasReady && opts.offerRestart !== false);
+        offerStart = (await afterBackendInstall()) && wasReady && opts.offerRestart !== false;
       }
-      return outcome;
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);
       postInstall({ status: "error", error: message, message });
@@ -666,6 +679,11 @@ export function activate(context: vscode.ExtensionContext): void {
     } finally {
       installBusy = false;
     }
+    // Asked only now: an unanswered notification must not block the next install.
+    if (offerStart) {
+      await offerStartAfterInstall();
+    }
+    return outcome;
   };
 
   const runInstall = async (failureLabel: string, prepare: () => Promise<InstallJob | undefined>): Promise<void> => {
@@ -904,10 +922,12 @@ export function activate(context: vscode.ExtensionContext): void {
   };
 
   const retryLlamaInstall = async () => {
-    if (installBusy || !replayInstall) {
-      if (!replayInstall) {
-        postInstall({ status: "idle" });
-      }
+    if (installBusy) {
+      refuseWhileInstalling();
+      return;
+    }
+    if (!replayInstall) {
+      postInstall({ status: "idle" });
       return;
     }
     await replayInstall();
@@ -915,6 +935,7 @@ export function activate(context: vscode.ExtensionContext): void {
 
   const switchBackend = async (backend: UiBackend) => {
     if (installBusy) {
+      refuseWhileInstalling();
       return;
     }
     const opt = installer.getUiBackendOptions().find((o) => o.id === backend);

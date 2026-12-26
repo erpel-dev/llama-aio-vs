@@ -585,7 +585,7 @@ function renderStatusUi(opts) {
   const endpoint = opts.endpoint || '';
   const pid = opts.pid;
   const message = String(opts.message || '');
-  const looksError = !ready && !starting && /error|fail|exit|crash/i.test(message);
+  const failure = !ready && !starting ? String(opts.failure || '') : '';
 
   let kind = 'stopped';
   let label = 'Stopped';
@@ -606,9 +606,9 @@ function renderStatusUi(opts) {
   } else if (ready) {
     kind = 'ok';
     label = 'Server ready';
-  } else if (looksError) {
+  } else if (failure) {
     kind = 'error';
-    label = 'Error';
+    label = 'Start failed';
   }
 
   setServerCardKind(kind);
@@ -646,8 +646,8 @@ function renderStatusUi(opts) {
         pidEl.textContent = ' · pid ' + pid;
         meta.appendChild(pidEl);
       }
-    } else if (looksError && message) {
-      meta.textContent = message;
+    } else if (failure) {
+      meta.textContent = failure;
     } else if (endpoint && !ready) {
       meta.textContent = endpoint + ' · not running';
     } else {
@@ -3690,9 +3690,9 @@ function applyState(payload) {
 
   const build = payload.build || {};
   const generating = !!(payload.perf && payload.perf.generating);
-  const httpUp = !!(status.httpReady || status.running || generating);
-  const starting = !httpUp && !!(status.starting || payload.starting);
-  const ready = httpUp;
+  // The host knows whether a launch is in progress; an answering server does not end it.
+  const starting = !!status.starting;
+  const ready = !starting && !!(status.httpReady || status.running || generating);
   const endpoint = payload.endpoint || status.endpoint || lastEndpoint;
   const startMessage = status.startMessage || status.message || '';
   lastEndpoint = endpoint;
@@ -3708,6 +3708,7 @@ function applyState(payload) {
     starting,
     endpoint,
     pid: status.pid,
+    failure: status.failure,
     message: starting ? startMessage : (status.message || ''),
   });
   const lm = $('launchMode');
@@ -4937,6 +4938,7 @@ $('llamaInstallBox').addEventListener('click', function (e) {
   } else if (act === 'install-archive') {
     vscode.postMessage({ type: 'installLlamaCppFromArchive' });
   } else if (act === 'install-dismiss') {
+    vscode.postMessage({ type: 'dismissLlamaInstall' });
     llamaInstall = null;
     renderLlamaInstall();
     renderSetup();
@@ -5090,19 +5092,6 @@ window.addEventListener('message', (event: MessageEvent<ToWebviewMessage>) => {
     if (viewResp) {
       viewResp.disabled = !msg.payload.hasLastResponse;
     }
-    if (perf.generating && serverStarting) {
-      serverStarting = false;
-      serverRunning = true;
-      updatePrimaryAction();
-      renderStatusUi({
-        ready: true,
-        dirty: configDirty,
-        starting: false,
-        endpoint: lastEndpoint,
-        pid: lastPid,
-        message: '',
-      });
-    }
   }
   if (msg.type === 'dflashChoices' && msg.model === draftSearchModel && msg.requestId === draftRequestId) {
     draftChoices = msg.choices;
@@ -5154,12 +5143,12 @@ window.addEventListener('message', (event: MessageEvent<ToWebviewMessage>) => {
       }
       applyRemoteChrome(p);
     }
-    const httpUp = !!(p.running || p.httpReady);
-    const starting = !!p.starting && !httpUp;
+    const starting = !!p.starting;
+    const ready = !starting && !!(p.running || p.httpReady);
     if (p.endpoint) lastEndpoint = p.endpoint;
     if (p.pid) lastPid = p.pid;
     serverStarting = starting;
-    serverRunning = httpUp;
+    serverRunning = ready;
     configDirty = starting ? false : !!p.configDirty;
     if (Array.isArray(p.localServers)) foundServers = p.localServers;
     pendingChanges = Array.isArray(p.changes) ? p.changes : [];
@@ -5169,9 +5158,10 @@ window.addEventListener('message', (event: MessageEvent<ToWebviewMessage>) => {
     }
     updatePrimaryAction();
     renderStatusUi({
-      ready: httpUp,
+      ready,
       dirty: configDirty,
       starting,
+      failure: p.failure,
       endpoint: lastEndpoint,
       pid: lastPid,
       message: starting ? (p.startMessage || p.message || 'Starting…') : (p.message || ''),

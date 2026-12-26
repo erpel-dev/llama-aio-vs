@@ -190,7 +190,7 @@ it("rejects missing or unsupported adapters on Reload before stopping the server
   let features = parseLlamaServerFeatures("--ctx-size N");
   const manager = {
     store: { getState: () => ({ selectedModelPath: model, loadSettings: load }) },
-    assertLocal() {}, takeLaunch() { return {}; }, releaseLaunch() {},
+    assertLocal() {}, takeLaunch() { return {}; }, releaseLaunch() {}, noteLaunchFailure() {},
     getServerFeatures: async () => features,
     stopServer: async () => assert.fail("Reload should preserve the running server"),
   } as unknown as ProcessManager;
