@@ -239,6 +239,10 @@ describe("ProcessManager stop during start", { skip: process.platform === "win32
     }
     // Still waiting for HTTP, not cancelled by the previous stop.
     assert.equal(pm.getStatus().starting, true);
+    for (let i = 0; i < 100 && !fs.existsSync(getLockPath()); i++) {
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    assert.equal(JSON.parse(fs.readFileSync(getLockPath(), "utf8")).loading, true, "other windows can tell it is loading");
     await pm.stop(true);
     assert.ok((await starting) instanceof LaunchCancelledError);
     assert.equal(pm.getStatus().failure, undefined, "a cancelled start did not fail");

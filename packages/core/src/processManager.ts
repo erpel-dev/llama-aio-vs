@@ -116,6 +116,8 @@ interface LockFile {
   /** Settings profile in use at start. */
   profile?: LaunchedProfile;
   serverFeatures?: LlamaServerFeatures;
+  /** The server was started but has not answered yet; other windows show it as loading. */
+  loading?: boolean;
 }
 
 /** Model + settings of the running server, as recorded in the lock at start. */
@@ -383,6 +385,7 @@ export class ProcessManager {
   /** Last background port scan for a stale lock (see {@link scanForAdoption}). */
   private adoption: { startedAt: string; port: number; pid?: number; at: number } | undefined;
   private adoptionScan: Promise<void> | undefined;
+  private loadedProbe: Promise<void> | undefined;
 
   /** Probe state of the remote server; only polls while the store is in remote mode. */
   readonly remote: RemoteServerMonitor;
@@ -609,23 +612,28 @@ export class ProcessManager {
     // Covers the preflight too, or a Start waiting on a check would read as
     // stopped and hide the Stop button that cancels it. During the preflight of
     // a reload the old server still runs, so `running` depends on `boot` only.
-    const launching = this.launchMessage();
+    // A server another window is loading (or whose window was closed meanwhile)
+    // is starting too: its lock exists before it can answer.
+    const loading = !this.boot && !!lock?.loading;
+    if (loading) void this.confirmLoaded(lock);
+    const launching = this.launchMessage() ?? (loading && this.loadingLockAlive(lock) ? "Loading model…" : undefined);
+    const ready = !this.boot && !loading;
     const bootFields = launching
       ? { starting: true as const, startMessage: launching }
       : { starting: false as const, startMessage: undefined };
 
     if (lock && this.lockPidIsOurs(lock)) {
       return {
-        running: !this.boot, // still booting = not yet "ready" for UI purposes
+        running: ready, // still booting = not yet "ready" for UI purposes
         pid: lock.pid,
         port: lock.port,
         host: lock.host,
         modelPath: lock.modelPath,
         endpoint: localEndpoint(lock.host, lock.port),
         ownedByThisExtension: true,
-        message: this.boot?.message || `Running (pid ${lock.pid})`,
+        message: ready ? `Running (pid ${lock.pid})` : launching || "Loading model…",
         // Don't show dirty while a reload/start is applying the new fingerprint.
-        configDirty: this.boot ? false : this.isConfigDirty(lock),
+        configDirty: ready && this.isConfigDirty(lock),
         ...bootFields,
       };
     }
@@ -643,15 +651,15 @@ export class ProcessManager {
         // The scan already checked this pid's command line.
         this.pidIdentity.set(pid, { startedAt: lock.startedAt, ours: true });
         return {
-          running: !this.boot,
+          running: ready,
           pid,
           port: lock.port,
           host: lock.host,
           modelPath: lock.modelPath,
           endpoint: localEndpoint(lock.host, lock.port),
           ownedByThisExtension: true,
-          message: this.boot?.message || `Running (pid ${pid})`,
-          configDirty: this.boot ? false : this.isConfigDirty(lock),
+          message: ready ? `Running (pid ${pid})` : launching || "Loading model…",
+          configDirty: ready && this.isConfigDirty(lock),
           ...bootFields,
         };
       }
@@ -1263,6 +1271,7 @@ export class ProcessManager {
       loadSettings,
       profile,
       serverFeatures: features,
+      loading: true,
     });
 
     // Wait for HTTP readiness. Log is tailed from the last offset; port scans
@@ -1574,6 +1583,32 @@ export class ProcessManager {
     return this.adoptionScan;
   }
 
+  /** Is the server behind a `loading` lock there, or another window still busy launching it? */
+  private loadingLockAlive(lock: LockFile): boolean {
+    return this.lockPidIsOurs(lock) || !!this.freshAdoption(lock)?.pid || !!activeLaunchLock();
+  }
+
+  /**
+   * Clear the `loading` mark once the server answers. The launching window does
+   * that itself; this is for a server whose window was closed or reloaded while
+   * the model loaded.
+   */
+  private confirmLoaded(lock: LockFile): Promise<void> {
+    if (this.launchToken || activeLaunchLock()) return Promise.resolve();
+    this.loadedProbe ??= (async () => {
+      if (!(await this.isHttpReady(localEndpoint(lock.host, lock.port)))) return;
+      const current = this.readLock();
+      if (current?.loading && current.startedAt === lock.startedAt && !this.launchToken && !activeLaunchLock()) {
+        this.writeLock({ ...current, loading: undefined });
+      }
+    })()
+      .catch(() => undefined)
+      .finally(() => {
+        this.loadedProbe = undefined;
+      });
+    return this.loadedProbe;
+  }
+
   /**
    * {@link getStatus} after any pending port scan for a stale lock finished.
    * Pollers use this; `getStatus` itself never shells out.
@@ -1583,6 +1618,9 @@ export class ProcessManager {
       const lock = this.readLock();
       if (lock && !this.lockPidIsOurs(lock) && !this.freshAdoption(lock)) {
         await this.scanForAdoption(lock);
+      }
+      if (lock?.loading && !this.boot) {
+        await this.confirmLoaded(lock);
       }
     }
     return this.getStatus();

@@ -1363,9 +1363,10 @@ export class SettingsViewProvider implements vscode.WebviewViewProvider {
       }
       await this.store.confirmPlainHttp(url);
     }
-    if (!this.store.isRemote() && this.processManager.getStatus().running) {
+    const local = this.store.isRemote() ? undefined : this.processManager.getStatus();
+    if (local?.running || local?.starting) {
       const choice = await vscode.window.showWarningMessage(
-        "A local llama-server is still running. Stop it, or leave it running in the background?",
+        `A local llama-server is still ${local.starting ? "loading" : "running"}. Stop it, or leave it running in the background?`,
         { modal: true },
         "Stop",
         "Keep running"
