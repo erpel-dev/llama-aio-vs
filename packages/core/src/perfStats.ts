@@ -205,24 +205,44 @@ function withContextFields(
   };
 }
 
+/** One request's own numbers, so requests that overlap do not overwrite each other. */
+interface PerfRun {
+  id: number;
+  perf: GenerationPerf;
+  /** Which chat it belongs to, for the context warning. */
+  chat?: string;
+  /** Wall-clock of the first completion token (excludes prompt eval from live tok/s). */
+  genStartedAt?: number;
+  /** EMA of live generation tok/s (avoids the first-sample spike). */
+  smoothedGen?: number;
+}
+
+export interface ContextAlert {
+  level: "warn" | "critical";
+  pct: number;
+  used: number;
+  limit: number;
+}
+
+/** Chats whose context warning level is remembered. */
+const ALERT_CHATS_MAX = 100;
+
 export class PerfStats {
   private readonly _onDidChange = new Emitter<GenerationPerf>();
   readonly onDidChange = this._onDidChange.event;
 
-  private current: GenerationPerf = { generating: false };
+  /** The request on display: the newest in flight, else the last one that ended. */
+  private shown: PerfRun = { id: 0, perf: { generating: false } };
+  /** Requests in flight on the current target, oldest first. */
+  private readonly runs = new Map<number, PerfRun>();
   private history: PerfCallSummary[] = [];
-  /** Wall-clock of the first completion token (excludes prompt eval from live tok/s). */
-  private genStartedAt: number | undefined;
-  /** EMA of live generation tok/s (avoids the first-sample spike). */
-  private smoothedGen: number | undefined;
-  /** Highest alert band we've already toasted for this conversation fill. */
-  private alertBand: 0 | 80 | 90 = 0;
+  /** Highest warning already given, per target and chat. */
+  private readonly alertBands = new Map<string, 80 | 90>();
+  private pendingAlert: ContextAlert | undefined;
   /** Last Copilot → llama.cpp chat request (for debug "View context"). */
   private lastRequest: LastChatRequestContext | undefined;
   /** Last streamed assistant payload (for debug "View last response"). */
   private lastResponse: LastChatResponseTrace | undefined;
-  /** Id of the request whose events may still update `current`. */
-  private activeRequest = 0;
   private nextRequest = 1;
   private target: string | undefined;
 
@@ -231,7 +251,7 @@ export class PerfStats {
     const history = target === undefined
       ? this.history.slice()
       : this.history.filter((h) => h.target === undefined || h.target === target);
-    return { ...this.current, history };
+    return { ...this.shown.perf, history };
   }
 
   /**
@@ -245,11 +265,9 @@ export class PerfStats {
       return;
     }
     this.target = target;
-    this.activeRequest = 0;
-    this.genStartedAt = undefined;
-    this.smoothedGen = undefined;
-    this.alertBand = 0;
-    this.current = { generating: false, speculativeMode: this.current.speculativeMode, target };
+    this.runs.clear();
+    this.pendingAlert = undefined;
+    this.shown = { id: 0, perf: { generating: false, speculativeMode: this.shown.perf.speculativeMode, target } };
     this._onDidChange.fire(this.get());
   }
 
@@ -257,9 +275,47 @@ export class PerfStats {
     return this.target;
   }
 
-  /** False when `requestId` belongs to a request that was superseded or reset. */
-  private live(requestId: number | undefined): boolean {
-    return requestId === undefined || requestId === this.activeRequest;
+  /** The request an event belongs to; undefined when it ended or its target is gone. */
+  private run(requestId: number | undefined): PerfRun | undefined {
+    return requestId === undefined ? this.shown : this.runs.get(requestId);
+  }
+
+  /** Announce live progress; a request behind the one on display changes nothing to see. */
+  private changed(run: PerfRun): void {
+    if (run === this.shown) {
+      this._onDidChange.fire(this.get());
+    }
+  }
+
+  /**
+   * `run` ended. While others are still in flight, show the newest of those:
+   * the display must not read as idle. The finished numbers stay in the history,
+   * and in the tiles until that request has its own.
+   */
+  private finish(run: PerfRun): void {
+    this.runs.delete(run.id);
+    const next = run === this.shown ? [...this.runs.values()].at(-1) : undefined;
+    if (!next) {
+      return;
+    }
+    const done = run.perf;
+    const perf = next.perf;
+    const noRates = perf.genTokPerSec === undefined && perf.promptTokPerSec === undefined;
+    if (done.outcome === "completed" && (perf.showingPreviousCall || noRates)) {
+      next.perf = {
+        ...perf,
+        promptTokPerSec: done.promptTokPerSec,
+        genTokPerSec: done.genTokPerSec,
+        draftTokens: done.draftTokens,
+        draftTokensAccepted: done.draftTokensAccepted,
+        draftAcceptancePct: done.draftAcceptancePct,
+        cachedPromptTokens: done.cachedPromptTokens,
+        processedPromptTokens: done.processedPromptTokens,
+        cacheHitPct: done.cacheHitPct,
+        showingPreviousCall: true,
+      };
+    }
+    this.shown = next;
   }
 
   hasLastRequestContext(): boolean {
@@ -548,14 +604,14 @@ export class PerfStats {
   setSpeculativeMode(mode: SpeculativeMode | undefined): void {
     const clearDrafts = mode === "off";
     const hadDrafts =
-      this.current.draftTokens !== undefined ||
-      this.current.draftTokensAccepted !== undefined ||
-      this.current.draftAcceptancePct !== undefined;
-    if (this.current.speculativeMode === mode && !(clearDrafts && hadDrafts)) {
+      this.shown.perf.draftTokens !== undefined ||
+      this.shown.perf.draftTokensAccepted !== undefined ||
+      this.shown.perf.draftAcceptancePct !== undefined;
+    if (this.shown.perf.speculativeMode === mode && !(clearDrafts && hadDrafts)) {
       return;
     }
-    this.current = {
-      ...this.current,
+    this.shown.perf = {
+      ...this.shown.perf,
       speculativeMode: mode,
       ...(clearDrafts
         ? {
@@ -581,22 +637,21 @@ export class PerfStats {
     /** Mode applied to this request; undefined = profile-free sampling. */
     modelMode?: string;
     replyReserve?: number;
+    /** Identity of the chat (see `conversationKey`): each chat gets its own context warning. */
+    chat?: string;
   }): number {
     if (opts && "target" in opts) {
       this.setTarget(opts.target);
     }
     const requestId = this.nextRequest++;
-    this.activeRequest = requestId;
-    const prev = this.current;
+    const prev = this.shown.perf;
     const ctx = withContextFields(
       prev,
       opts?.estimatedPromptTokens,
       opts?.contextLimit ?? prev.contextLimit,
       opts?.estimatedPromptTokens !== undefined ? true : prev.contextEstimated
     );
-    this.genStartedAt = undefined;
-    this.smoothedGen = undefined;
-    this.current = {
+    const perf: GenerationPerf = {
       generating: true,
       startedAt: Date.now(),
       estimated: true,
@@ -631,7 +686,8 @@ export class PerfStats {
       target: this.target,
       ...ctx,
     };
-    this.maybeResetAlertBand(ctx.contextPct);
+    this.shown = { id: requestId, perf, chat: opts?.chat };
+    this.runs.set(requestId, this.shown);
     this._onDidChange.fire(this.get());
     return requestId;
   }
@@ -645,67 +701,68 @@ export class PerfStats {
     completionTokens: number,
     opts?: { genTokPerSec?: number; promptTokPerSec?: number; now?: number; requestId?: number }
   ): void {
-    if (!this.current.generating || !this.current.startedAt || !this.live(opts?.requestId)) {
+    const run = this.run(opts?.requestId);
+    if (!run?.perf.generating || !run.perf.startedAt) {
       return;
     }
     const now = opts?.now ?? Date.now();
-    const promptTokPerSec = positiveRate(opts?.promptTokPerSec) ?? this.current.promptTokPerSec;
+    const promptTokPerSec = positiveRate(opts?.promptTokPerSec) ?? run.perf.promptTokPerSec;
     const serverGen = positiveRate(opts?.genTokPerSec);
-    let genTokPerSec = this.current.genTokPerSec;
-    let estimated = this.current.estimated;
-    let source = this.current.source;
-    let nextCompletion = this.current.completionTokens;
-    let showingPreviousCall = this.current.showingPreviousCall;
+    let genTokPerSec = run.perf.genTokPerSec;
+    let estimated = run.perf.estimated;
+    let source = run.perf.source;
+    let nextCompletion = run.perf.completionTokens;
+    let showingPreviousCall = run.perf.showingPreviousCall;
     if (positiveRate(opts?.promptTokPerSec)) {
       showingPreviousCall = false;
     }
 
-    let stage = this.current.stage;
+    let stage = run.perf.stage;
     if (typeof completionTokens === "number" && completionTokens > 0) {
       stage = "generating";
       nextCompletion = completionTokens;
-      if (!this.genStartedAt) {
-        this.genStartedAt = now;
+      if (!run.genStartedAt) {
+        run.genStartedAt = now;
       }
       if (serverGen) {
-        this.smoothedGen =
-          this.smoothedGen == null
+        run.smoothedGen =
+          run.smoothedGen == null
             ? serverGen
-            : this.smoothedGen * (1 - GEN_EMA) + serverGen * GEN_EMA;
-        genTokPerSec = this.smoothedGen;
+            : run.smoothedGen * (1 - GEN_EMA) + serverGen * GEN_EMA;
+        genTokPerSec = run.smoothedGen;
         estimated = false;
         source = "server";
         showingPreviousCall = false;
-      } else if (source === "server" && positiveRate(this.current.genTokPerSec) && !this.current.showingPreviousCall) {
-        genTokPerSec = this.current.genTokPerSec;
+      } else if (source === "server" && positiveRate(run.perf.genTokPerSec) && !run.perf.showingPreviousCall) {
+        genTokPerSec = run.perf.genTokPerSec;
         estimated = false;
       } else {
-        const elapsedMs = Math.max(0, now - this.genStartedAt);
+        const elapsedMs = Math.max(0, now - run.genStartedAt);
         if (elapsedMs >= LIVE_GEN_MIN_MS && completionTokens >= LIVE_GEN_MIN_TOKENS) {
           const instant = completionTokens / (elapsedMs / 1000);
-          this.smoothedGen =
-            this.smoothedGen == null
+          run.smoothedGen =
+            run.smoothedGen == null
               ? instant
-              : this.smoothedGen * (1 - GEN_EMA) + instant * GEN_EMA;
-          genTokPerSec = this.smoothedGen;
+              : run.smoothedGen * (1 - GEN_EMA) + instant * GEN_EMA;
+          genTokPerSec = run.smoothedGen;
           estimated = true;
           source = "estimate";
           showingPreviousCall = false;
         }
       }
     } else if (serverGen) {
-      this.smoothedGen =
-        this.smoothedGen == null
+      run.smoothedGen =
+        run.smoothedGen == null
           ? serverGen
-          : this.smoothedGen * (1 - GEN_EMA) + serverGen * GEN_EMA;
-      genTokPerSec = this.smoothedGen;
+          : run.smoothedGen * (1 - GEN_EMA) + serverGen * GEN_EMA;
+      genTokPerSec = run.smoothedGen;
       estimated = false;
       source = "server";
       showingPreviousCall = false;
     }
 
-    this.current = {
-      ...this.current,
+    run.perf = {
+      ...run.perf,
       completionTokens: nextCompletion,
       genTokPerSec,
       estimated,
@@ -714,16 +771,17 @@ export class PerfStats {
       showingPreviousCall,
       stage,
     };
-    this._onDidChange.fire(this.get());
+    this.changed(run);
   }
 
   /** Server prompt progress for the in-flight request; ignored once output started. */
   promptProgress(progress: PromptProgress, requestId?: number): void {
-    if (!this.current.generating || !this.live(requestId) || this.current.stage === "generating") {
+    const run = this.run(requestId);
+    if (!run?.perf.generating || run.perf.stage === "generating") {
       return;
     }
-    this.current = { ...this.current, stage: "prompt", promptProgress: { ...progress } };
-    this._onDidChange.fire(this.get());
+    run.perf = { ...run.perf, stage: "prompt", promptProgress: { ...progress } };
+    this.changed(run);
   }
 
   /** Update context meter without ending the generation (e.g. early usage). */
@@ -733,16 +791,17 @@ export class PerfStats {
     estimated?: boolean;
     requestId?: number;
   }): void {
-    if (!this.live(opts.requestId)) {
+    const run = this.run(opts.requestId);
+    if (!run) {
       return;
     }
     const ctx = withContextFields(
-      this.current,
+      run.perf,
       opts.promptTokens,
-      opts.contextLimit ?? this.current.contextLimit,
+      opts.contextLimit ?? run.perf.contextLimit,
       opts.estimated
     );
-    let contextBreakdown = this.current.contextBreakdown;
+    let contextBreakdown = run.perf.contextBreakdown;
     if (
       contextBreakdown &&
       typeof opts.promptTokens === "number" &&
@@ -751,44 +810,47 @@ export class PerfStats {
       contextBreakdown = scaleBreakdownToServerPrompt(
         contextBreakdown,
         opts.promptTokens,
-        opts.contextLimit ?? this.current.contextLimit
+        opts.contextLimit ?? run.perf.contextLimit
       );
     }
-    this.current = { ...this.current, ...ctx, contextBreakdown };
-    this.maybeResetAlertBand(ctx.contextPct);
+    run.perf = { ...run.perf, ...ctx, contextBreakdown };
+    // An estimate can be far off: it neither warns nor takes a warning back.
+    if (opts.estimated === false) {
+      this.checkContext(run);
+    }
     this._onDidChange.fire(this.get());
   }
 
   /** Final numbers from llama-server `timings` / `usage`. */
   complete(partial: Partial<GenerationPerf>, requestId?: number): void {
-    if (!this.live(requestId)) {
+    const run = this.run(requestId);
+    if (!run) {
       return;
     }
-    this.activeRequest = 0;
     const finishedAt = Date.now();
-    const startedAt = this.current.startedAt;
+    const startedAt = run.perf.startedAt;
     const serverGen = positiveRate(partial.genTokPerSec);
     const serverPrompt = positiveRate(partial.promptTokPerSec);
     let genTokPerSec =
       serverGen ??
-      (this.current.showingPreviousCall ? undefined : positiveRate(this.current.genTokPerSec));
-    const completionTokens = partial.completionTokens ?? this.current.completionTokens;
+      (run.perf.showingPreviousCall ? undefined : positiveRate(run.perf.genTokPerSec));
+    const completionTokens = partial.completionTokens ?? run.perf.completionTokens;
     const source = partial.source || (serverGen ? "server" : "estimate");
     if (
       !positiveRate(genTokPerSec) &&
       typeof completionTokens === "number" &&
-      (this.genStartedAt || startedAt)
+      (run.genStartedAt || startedAt)
     ) {
-      const origin = this.genStartedAt ?? startedAt!;
+      const origin = run.genStartedAt ?? startedAt!;
       const elapsedSec = Math.max(LIVE_GEN_MIN_MS / 1000, (finishedAt - origin) / 1000);
       genTokPerSec = completionTokens / elapsedSec;
     }
 
     const ctx = withContextFields(
-      this.current,
+      run.perf,
       partial.promptTokens,
-      partial.contextLimit ?? this.current.contextLimit,
-      partial.promptTokens !== undefined ? source !== "server" : this.current.contextEstimated
+      partial.contextLimit ?? run.perf.contextLimit,
+      partial.promptTokens !== undefined ? source !== "server" : run.perf.contextEstimated
     );
     // Server usage is authoritative.
     if (partial.promptTokens !== undefined && source === "server") {
@@ -807,9 +869,9 @@ export class PerfStats {
       }
       // else: timings omitted draft_n / draft_n===0 → leave undefined (MTP: —)
     } else {
-      draftTokens = this.current.draftTokens;
-      draftTokensAccepted = this.current.draftTokensAccepted;
-      draftAcceptancePct = this.current.draftAcceptancePct;
+      draftTokens = run.perf.draftTokens;
+      draftTokensAccepted = run.perf.draftTokensAccepted;
+      draftAcceptancePct = run.perf.draftAcceptancePct;
     }
 
     let cachedPromptTokens: number | undefined;
@@ -823,19 +885,19 @@ export class PerfStats {
         cacheHitPct = Math.round((cachedPromptTokens / total) * 1000) / 10;
       }
     } else {
-      cachedPromptTokens = this.current.cachedPromptTokens;
-      processedPromptTokens = this.current.processedPromptTokens;
-      cacheHitPct = this.current.cacheHitPct;
+      cachedPromptTokens = run.perf.cachedPromptTokens;
+      processedPromptTokens = run.perf.processedPromptTokens;
+      cacheHitPct = run.perf.cacheHitPct;
     }
 
-    const speculativeMode = partial.speculativeMode ?? this.current.speculativeMode;
+    const speculativeMode = partial.speculativeMode ?? run.perf.speculativeMode;
     if (speculativeMode === "off") {
       draftTokens = undefined;
       draftTokensAccepted = undefined;
       draftAcceptancePct = undefined;
     }
 
-    let contextBreakdown = partial.contextBreakdown ?? this.current.contextBreakdown;
+    let contextBreakdown = partial.contextBreakdown ?? run.perf.contextBreakdown;
     if (
       contextBreakdown &&
       typeof partial.promptTokens === "number" &&
@@ -844,16 +906,16 @@ export class PerfStats {
       contextBreakdown = scaleBreakdownToServerPrompt(
         contextBreakdown,
         partial.promptTokens,
-        partial.contextLimit ?? this.current.contextLimit
+        partial.contextLimit ?? run.perf.contextLimit
       );
     }
 
-    this.current = {
-      ...this.current,
+    run.perf = {
+      ...run.perf,
       ...partial,
       completionTokens,
       genTokPerSec,
-      promptTokPerSec: serverPrompt ?? this.current.promptTokPerSec,
+      promptTokPerSec: serverPrompt ?? run.perf.promptTokPerSec,
       draftTokens,
       draftTokensAccepted,
       draftAcceptancePct,
@@ -872,9 +934,10 @@ export class PerfStats {
       stage: undefined,
       ...ctx,
     };
-    this.smoothedGen = undefined;
-    this.pushHistory(this.current, startedAt, finishedAt);
-    this.maybeResetAlertBand(ctx.contextPct);
+    run.smoothedGen = undefined;
+    this.pushHistory(run.perf, startedAt, finishedAt);
+    this.checkContext(run);
+    this.finish(run);
     this._onDidChange.fire(this.get());
   }
 
@@ -885,21 +948,21 @@ export class PerfStats {
    * stay visible (still flagged as previous) so the tiles are not blanked.
    */
   abort(outcome: Exclude<PerfOutcome, "completed"> = "cancelled", requestId?: number): void {
-    if (!this.current.generating || !this.live(requestId)) {
+    const run = this.run(requestId);
+    if (!run?.perf.generating) {
       return;
     }
-    this.activeRequest = 0;
     const finishedAt = Date.now();
-    const startedAt = this.current.startedAt;
-    this.current = {
-      ...this.current,
+    const startedAt = run.perf.startedAt;
+    run.perf = {
+      ...run.perf,
       generating: false,
       finishedAt,
       outcome,
       stage: undefined,
-      completionTokens: this.current.completionTokens ?? 0,
+      completionTokens: run.perf.completionTokens ?? 0,
     };
-    this.smoothedGen = undefined;
+    run.smoothedGen = undefined;
     const durationMs = typeof startedAt === "number" && finishedAt >= startedAt ? finishedAt - startedAt : undefined;
     this.history = [
       {
@@ -907,11 +970,12 @@ export class PerfStats {
         durationMs,
         outcome,
         target: this.target,
-        completionTokens: this.current.completionTokens,
-        promptTokens: this.current.contextEstimated ? undefined : this.current.promptTokens,
+        completionTokens: run.perf.completionTokens,
+        promptTokens: run.perf.contextEstimated ? undefined : run.perf.promptTokens,
       },
       ...this.history,
     ].slice(0, PERF_HISTORY_MAX);
+    this.finish(run);
     this._onDidChange.fire(this.get());
   }
 
@@ -945,44 +1009,39 @@ export class PerfStats {
   }
 
   /**
-   * If context crossed 80% / 90%, return an alert payload once per band
-   * (resets when usage drops below 70%, e.g. new chat).
+   * The context warning that is due, once: at 80% and at 90% per chat. A chat is
+   * warned again only after it dropped below 70% itself (e.g. was summarized),
+   * so small side requests between its turns do not bring the warning back.
    */
-  consumeContextAlert():
-    | { level: "warn" | "critical"; pct: number; used: number; limit: number }
-    | undefined {
-    const p = this.current;
-    if (
-      typeof p.contextPct !== "number" ||
-      typeof p.promptTokens !== "number" ||
-      typeof p.contextLimit !== "number"
-    ) {
-      return undefined;
-    }
-    if (p.contextPct >= 90 && this.alertBand < 90) {
-      this.alertBand = 90;
-      return {
-        level: "critical",
-        pct: p.contextPct,
-        used: p.promptTokens,
-        limit: p.contextLimit,
-      };
-    }
-    if (p.contextPct >= 80 && this.alertBand < 80) {
-      this.alertBand = 80;
-      return {
-        level: "warn",
-        pct: p.contextPct,
-        used: p.promptTokens,
-        limit: p.contextLimit,
-      };
-    }
-    return undefined;
+  consumeContextAlert(): ContextAlert | undefined {
+    const alert = this.pendingAlert;
+    this.pendingAlert = undefined;
+    return alert;
   }
 
-  private maybeResetAlertBand(pct: number | undefined): void {
-    if (typeof pct === "number" && pct < 70) {
-      this.alertBand = 0;
+  private checkContext(run: PerfRun): void {
+    const { contextPct: pct, promptTokens: used, contextLimit: limit } = run.perf;
+    if (typeof pct !== "number" || typeof used !== "number" || typeof limit !== "number") {
+      return;
+    }
+    const key = JSON.stringify([this.target, run.chat]);
+    if (pct < 70) {
+      this.alertBands.delete(key);
+      return;
+    }
+    if (pct < 80) {
+      return;
+    }
+    const band = pct >= 90 ? 90 : 80;
+    const given = this.alertBands.get(key) ?? 0;
+    // Re-inserted at the end, so the chats in use are the ones remembered.
+    this.alertBands.delete(key);
+    this.alertBands.set(key, given === 90 ? 90 : band);
+    if (this.alertBands.size > ALERT_CHATS_MAX) {
+      this.alertBands.delete(this.alertBands.keys().next().value!);
+    }
+    if (band > given) {
+      this.pendingAlert = { level: band === 90 ? "critical" : "warn", pct, used, limit };
     }
   }
 
@@ -991,7 +1050,7 @@ export class PerfStats {
     if (!serverReady) {
       return "$(circle-slash) Llama AIO";
     }
-    const p = this.current;
+    const p = this.shown.perf;
     const rate = formatRate(p.genTokPerSec);
     const ctx =
       typeof p.contextPct === "number"
@@ -1051,7 +1110,7 @@ export class PerfStats {
 
   /** Multi-line tooltip / sidebar summary. */
   detailLines(): string[] {
-    const p = this.current;
+    const p = this.shown.perf;
     if (!p.startedAt && p.genTokPerSec === undefined && p.contextPct === undefined) {
       const mtp = this.mtpDetailLine(p);
       return mtp ? ["No generation yet", mtp] : ["No generation yet"];

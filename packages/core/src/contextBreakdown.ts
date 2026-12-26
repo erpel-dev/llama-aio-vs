@@ -2,6 +2,7 @@
  * Client-side estimate of what fills the Copilot → llama.cpp context window.
  * Uses ~4 chars/token (same as estimateRequestTokens); good for bar shares, not exact IDs.
  */
+import { createHash } from "crypto";
 
 export type ContextSegmentKey =
   | "tools"
@@ -87,6 +88,18 @@ export function messagesHaveImageParts(
     }
   }
   return false;
+}
+
+/**
+ * Identity of a chat across its turns: the user messages before the first
+ * reply. They stay the same while the chat grows (clients keep them unchanged
+ * for the prompt cache too); side requests such as titles start differently.
+ */
+export function conversationKey(messages: Array<{ role?: string; content?: unknown }>): string {
+  const firstReply = messages.findIndex((m) => m.role !== "user" && m.role !== "system");
+  const opening = firstReply < 0 ? messages : messages.slice(0, firstReply);
+  const text = JSON.stringify(opening.filter((m) => m.role === "user").map((m) => m.content));
+  return createHash("sha256").update(text).digest("hex");
 }
 
 /**

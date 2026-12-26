@@ -1478,6 +1478,21 @@ describe("LlamaAioChatProvider requests", () => {
     assert.equal(reported.map((p) => p.value).join(""), "ok");
   });
 
+  it("tells the statistics which chat a request belongs to", async () => {
+    reply = { events: [delta({ content: "ok" })], delayMs: 0 };
+    const { provider, perfCalls } = setup();
+    const send = (...messages) => provider.provideLanguageModelChatResponse(
+      { id: "test-model" }, messages, {}, { report() {} }, cancelToken().token);
+    const first = msg(Role.User, new TextPart("Fix the parser"));
+    await send(first);
+    await send(first, msg(Role.Assistant, new TextPart("Done")), msg(Role.User, new TextPart("Now the tests")));
+    await send(msg(Role.User, new TextPart("Write a title for: Fix the parser")));
+    const [one, two, title] = perfCalls.filter(([name]) => name === "begin").map(([, args]) => args[0].chat);
+    assert.ok(one);
+    assert.equal(two, one, "a later turn of the same chat");
+    assert.notEqual(title, one, "a side request");
+  });
+
   it("ends quietly when the user cancels mid-stream", async () => {
     reply = { events: [delta({ content: "a" }), delta({ content: "b" }), delta({ content: "c" })], delayMs: 150 };
     const { provider, perfCalls } = setup();
