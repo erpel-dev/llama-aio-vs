@@ -215,6 +215,8 @@ interface PerfRun {
   genStartedAt?: number;
   /** EMA of live generation tok/s (avoids the first-sample spike). */
   smoothedGen?: number;
+  /** Prompt tok/s reported for this request; `perf` may still show the previous call's. */
+  promptRate?: number;
 }
 
 export interface ContextAlert {
@@ -649,7 +651,8 @@ export class PerfStats {
       prev,
       opts?.estimatedPromptTokens,
       opts?.contextLimit ?? prev.contextLimit,
-      opts?.estimatedPromptTokens !== undefined ? true : prev.contextEstimated
+      // A count left over from the previous call is no measurement of this one.
+      opts?.estimatedPromptTokens !== undefined || prev.promptTokens !== undefined ? true : prev.contextEstimated
     );
     const perf: GenerationPerf = {
       generating: true,
@@ -714,6 +717,7 @@ export class PerfStats {
     let nextCompletion = run.perf.completionTokens;
     let showingPreviousCall = run.perf.showingPreviousCall;
     if (positiveRate(opts?.promptTokPerSec)) {
+      run.promptRate = promptTokPerSec;
       showingPreviousCall = false;
     }
 
@@ -814,14 +818,15 @@ export class PerfStats {
       );
     }
     run.perf = { ...run.perf, ...ctx, contextBreakdown };
-    // An estimate can be far off: it neither warns nor takes a warning back.
-    if (opts.estimated === false) {
-      this.checkContext(run);
-    }
+    this.checkContext(run);
     this._onDidChange.fire(this.get());
   }
 
-  /** Final numbers from llama-server `timings` / `usage`. */
+  /**
+   * Final numbers from llama-server `timings` / `usage`. What they omit stays
+   * empty unless this request reported it earlier: `run.perf` can still show
+   * the previous call's rates, and those are not this request's measurements.
+   */
   complete(partial: Partial<GenerationPerf>, requestId?: number): void {
     const run = this.run(requestId);
     if (!run) {
@@ -831,9 +836,7 @@ export class PerfStats {
     const startedAt = run.perf.startedAt;
     const serverGen = positiveRate(partial.genTokPerSec);
     const serverPrompt = positiveRate(partial.promptTokPerSec);
-    let genTokPerSec =
-      serverGen ??
-      (run.perf.showingPreviousCall ? undefined : positiveRate(run.perf.genTokPerSec));
+    let genTokPerSec = serverGen ?? positiveRate(run.smoothedGen);
     const completionTokens = partial.completionTokens ?? run.perf.completionTokens;
     const source = partial.source || (serverGen ? "server" : "estimate");
     if (
@@ -868,10 +871,6 @@ export class PerfStats {
         draftAcceptancePct = Math.round((draftTokensAccepted / draftTokens) * 1000) / 10;
       }
       // else: timings omitted draft_n / draft_n===0 → leave undefined (MTP: —)
-    } else {
-      draftTokens = run.perf.draftTokens;
-      draftTokensAccepted = run.perf.draftTokensAccepted;
-      draftAcceptancePct = run.perf.draftAcceptancePct;
     }
 
     let cachedPromptTokens: number | undefined;
@@ -884,10 +883,6 @@ export class PerfStats {
       if (typeof cachedPromptTokens === "number" && total > 0) {
         cacheHitPct = Math.round((cachedPromptTokens / total) * 1000) / 10;
       }
-    } else {
-      cachedPromptTokens = run.perf.cachedPromptTokens;
-      processedPromptTokens = run.perf.processedPromptTokens;
-      cacheHitPct = run.perf.cacheHitPct;
     }
 
     const speculativeMode = partial.speculativeMode ?? run.perf.speculativeMode;
@@ -915,7 +910,7 @@ export class PerfStats {
       ...partial,
       completionTokens,
       genTokPerSec,
-      promptTokPerSec: serverPrompt ?? run.perf.promptTokPerSec,
+      promptTokPerSec: serverPrompt ?? run.promptRate,
       draftTokens,
       draftTokensAccepted,
       draftAcceptancePct,
@@ -1020,7 +1015,11 @@ export class PerfStats {
   }
 
   private checkContext(run: PerfRun): void {
-    const { contextPct: pct, promptTokens: used, contextLimit: limit } = run.perf;
+    const { contextPct: pct, promptTokens: used, contextLimit: limit, contextEstimated } = run.perf;
+    // An estimate can be far off: it neither warns nor takes a warning back.
+    if (contextEstimated !== false) {
+      return;
+    }
     if (typeof pct !== "number" || typeof used !== "number" || typeof limit !== "number") {
       return;
     }

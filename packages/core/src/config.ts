@@ -358,14 +358,8 @@ export class ConfigFile {
   }
 
   /** Undefined when the file is missing, unreadable, or unchanged since the last read. */
-  private readProfiles(): ProfileData | undefined {
-    let text: string;
-    try {
-      text = fs.readFileSync(this.profilesFile, "utf8");
-    } catch {
-      return undefined;
-    }
-    if (text === this.lastWrittenProfiles) return undefined;
+  private readProfiles(text = tryReadText(this.profilesFile)): ProfileData | undefined {
+    if (text === undefined || text === this.lastWrittenProfiles) return undefined;
     try {
       const data = normalizeProfileData(JSON.parse(text));
       this.lastWrittenProfiles = text;
@@ -440,10 +434,11 @@ export class ConfigFile {
     let next: AppConfig;
     let changed = false;
     try {
-      absorbed = this.syncFromDisk();
       if (createOnly && fs.existsSync(this.file)) {
+        absorbed = this.syncFromDisk();
         next = this.cache;
       } else {
+        absorbed = this.syncForSave();
         next = this.write(update(this.cache));
         changed = true;
       }
@@ -539,18 +534,30 @@ export class ConfigFile {
 
   /** Pull newer on-disk files into the cache without firing events. */
   private syncFromDisk(): boolean {
-    const profiles = this.readProfiles();
-    if (profiles) this.cache = { ...this.cache, profiles };
-    return this.syncConfigFromDisk() || !!profiles;
+    return this.absorb(tryReadText(this.file), tryReadText(this.profilesFile));
   }
 
-  private syncConfigFromDisk(): boolean {
-    let text: string;
-    try {
-      text = fs.readFileSync(this.file, "utf8");
-    } catch (err) {
-      // Deleted: nothing is left to keep a copy of.
-      if ((err as NodeJS.ErrnoException)?.code === "ENOENT") this.configUnreadable = false;
+  /**
+   * {@link syncFromDisk} for a save. The save replaces the files, so one that
+   * exists but cannot be read stops it: a peer's edit may be in there.
+   */
+  private syncForSave(): boolean {
+    const text = readText(this.file);
+    const profilesText = readText(this.profilesFile);
+    // Deleted: nothing is left to keep a copy of.
+    if (text === undefined) this.configUnreadable = false;
+    if (profilesText === undefined) this.profilesUnreadable = false;
+    return this.absorb(text, profilesText);
+  }
+
+  private absorb(text: string | undefined, profilesText: string | undefined): boolean {
+    const profiles = profilesText === undefined ? undefined : this.readProfiles(profilesText);
+    if (profiles) this.cache = { ...this.cache, profiles };
+    return this.absorbConfig(text) || !!profiles;
+  }
+
+  private absorbConfig(text: string | undefined): boolean {
+    if (text === undefined) {
       return false;
     }
     if (text === this.lastWritten) {
@@ -612,6 +619,26 @@ export class ConfigFile {
 
 interface Disposable {
   dispose(): void;
+}
+
+/** Undefined when the file does not exist; any other read error is thrown. */
+function readText(file: string): string | undefined {
+  try {
+    return fs.readFileSync(file, "utf8");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return undefined;
+    const reason = err instanceof Error ? err.message : String(err);
+    throw new Error(`Nothing was saved, because ${file} could not be read: ${reason}`, { cause: err });
+  }
+}
+
+/** Undefined when the file is missing or cannot be read right now. */
+function tryReadText(file: string): string | undefined {
+  try {
+    return readText(file);
+  } catch {
+    return undefined;
+  }
 }
 
 /** Where the shared configuration lives, for logs and "reveal in folder". */

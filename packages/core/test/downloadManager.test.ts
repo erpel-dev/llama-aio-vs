@@ -52,6 +52,27 @@ describe("DownloadManager", () => {
     }
   });
 
+  it("uses a token added since for parts that were paused", async (t) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "llama-aio-gated-"));
+    const gated = http.createServer((req, res) => {
+      const allowed = req.headers.authorization === "Bearer new";
+      res.writeHead(allowed ? 200 : 401, { "Content-Length": allowed ? payload.length : 0 });
+      res.end(allowed ? payload : undefined);
+    });
+    await new Promise<void>((resolve) => gated.listen(0, "127.0.0.1", resolve));
+    t.after(() => { gated.close(); fs.rmSync(dir, { recursive: true, force: true }); });
+    const url = `http://127.0.0.1:${(gated.address() as { port: number }).port}`;
+    const mgr = new DownloadManager(1);
+    const enqueue = (token?: string) => ["1", "2"].map((part) => mgr.enqueue({
+      label: part, dest: path.join(dir, part), url: `${url}/${part}`, token, expectedSize: payload.length, expectedSha256: sha,
+    }));
+    const [first, second] = enqueue();
+    await assert.rejects(first!.done.catch((e) => { mgr.pause(second!.job.id); throw e; }));
+    assert.deepEqual(mgr.list().map((j) => j.state), ["gated", "paused"]);
+    await Promise.all(enqueue("new").map((j) => j.done));
+    assert.deepEqual(mgr.list().map((j) => j.state), ["done", "done"]);
+  });
+
   it("cancel rejects the waiter", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "llama-aio-mgr-"));
     const dest = path.join(dir, "b.gguf");

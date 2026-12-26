@@ -289,6 +289,33 @@ describe("a config.json that cannot be read", () => {
     assert.equal(fs.readFileSync(config.backupPath, "utf8"), broken, "later saves keep the copy");
   });
 
+  for (const name of ["config.json", "profiles.json"]) {
+    it(`stops a save while another window's ${name} cannot be read`, async (t) => {
+      const { file, config } = setup(t, JSON.stringify({ version: 1, app: { port: 9000 } }));
+      const failing = path.join(path.dirname(file), name);
+      const peer = new ConfigFile(file);
+      t.after(() => peer.dispose());
+      await peer.setPreferences({ port: 8888 });
+      if (!fs.existsSync(failing)) fs.writeFileSync(failing, "{}");
+      const before = [fs.readFileSync(file, "utf8"), fs.readFileSync(failing, "utf8")];
+
+      const nodeFs = require("node:fs") as typeof fs;
+      const read = nodeFs.readFileSync;
+      const mocked = t.mock.method(nodeFs, "readFileSync", ((target: string, ...rest: []) => {
+        if (target === failing) throw Object.assign(new Error("EIO: i/o error, read"), { code: "EIO" });
+        return read(target, ...rest);
+      }) as typeof read);
+      await assert.rejects(config.setPreferences({ autoStart: true }), /could not be read: EIO/);
+      await config.ensureExists();
+      mocked.mock.restore();
+      assert.deepEqual([fs.readFileSync(file, "utf8"), fs.readFileSync(failing, "utf8")], before);
+
+      await config.setPreferences({ autoStart: true });
+      const { app } = JSON.parse(fs.readFileSync(file, "utf8"));
+      assert.deepEqual([app.port, app.autoStart], [8888, true], "a later save keeps both changes");
+    });
+  }
+
   it("is used again once it is corrected, without a copy", async (t) => {
     const { file, config } = setup(t, "{ nope");
     assert.equal(config.unreadable, true);

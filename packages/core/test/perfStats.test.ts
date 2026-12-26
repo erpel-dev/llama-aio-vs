@@ -266,6 +266,42 @@ describe("PerfStats overlapping requests", () => {
   });
 });
 
+describe("PerfStats measurements of one request", () => {
+  const full = { completionTokens: 50, genTokPerSec: 20, promptTokPerSec: 123, cachedPromptTokens: 70, processedPromptTokens: 30,
+    draftTokens: 10, draftTokensAccepted: 5, source: "server" as const };
+  const bare = { completionTokens: 900, source: "estimate" as const };
+  const measured = (perf: PerfStats, i: number) => {
+    const h = perf.get().history![i]!;
+    return [h.promptTokPerSec, h.cacheHitPct, h.draftAcceptancePct];
+  };
+
+  it("never records another call's rates, overlapping or not", () => {
+    for (const overlapping of [true, false]) {
+      const perf = new PerfStats();
+      const a = overlapping ? perf.begin() : 0;
+      const b = perf.begin();
+      perf.complete(full, b);
+      const last = overlapping ? a : perf.begin();
+      assert.equal(perf.get().promptTokPerSec, 123, "shown as the previous call's");
+      assert.equal(perf.get().showingPreviousCall, true);
+      perf.complete(bare, last);
+      assert.deepEqual(measured(perf, 1), [123, 70, 50]);
+      assert.deepEqual(measured(perf, 0), [undefined, undefined, undefined]);
+    }
+  });
+
+  it("keeps the rates the request reported itself while it ran", () => {
+    const perf = new PerfStats();
+    perf.complete(full, perf.begin());
+    const id = perf.begin();
+    perf.tick(0, { promptTokPerSec: 456, requestId: id });
+    perf.complete(bare, id);
+    const row = perf.get().history![0]!;
+    assert.deepEqual(measured(perf, 0), [456, undefined, undefined]);
+    assert.notEqual(row.genTokPerSec, 20, "the previous call's generation speed");
+  });
+});
+
 describe("PerfStats context warning", () => {
   const setup = () => {
     const perf = new PerfStats();
@@ -305,6 +341,21 @@ describe("PerfStats context warning", () => {
       perf.complete({ promptTokens: 600, source: "server" }, id);
     }
     assert.deepEqual(levels, []);
+  });
+
+  it("ignores replies that end with an estimate only", () => {
+    const { perf, levels, turn } = setup();
+    const estimated = (tokens: number) => {
+      const id = perf.begin({ chat: "a", contextLimit: 1000, estimatedPromptTokens: tokens });
+      perf.complete({ promptTokens: tokens, source: "estimate" }, id);
+    };
+    estimated(910);
+    assert.deepEqual(levels, [], "does not warn");
+    turn("a", 920);
+    assert.deepEqual(levels, ["critical 92"], "nor use up the warning");
+    estimated(500);
+    turn("a", 930);
+    assert.deepEqual(levels, ["critical 92"], "nor bring it back");
   });
 
   it("also comes from a request behind the one on display", () => {

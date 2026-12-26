@@ -110,6 +110,10 @@ export class DownloadManager {
       return { job: this.snapshot(existing), done: existing.done };
     }
     if (existing && existing.state === "paused") {
+      // A token may have been added since: the other parts of a gated model
+      // pause when the first one is refused.
+      existing.token = spec.token;
+      existing.headers = spec.headers;
       this.resume(existing.id);
       return { job: this.snapshot(existing), done: existing.done };
     }
