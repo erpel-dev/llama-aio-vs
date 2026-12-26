@@ -2167,3 +2167,29 @@ describe("sidebar launch and llama.cpp auto-update", () => {
     assert.deepEqual(JSON.parse(JSON.stringify(sent.at(-1))), { type: "setAutoUpdateLlamaCpp", payload: { enabled: false } });
   });
 });
+
+describe("retrying a failed download", () => {
+  it("requests the file again once, and nothing for other states", async t => {
+    const asked = [];
+    let finish;
+    const self = {
+      retryingDownloads: new Set(),
+      runLibraryDownload: (...args) => { asked.push(args); return new Promise(r => { finish = r; }); },
+    };
+    const retry = id => SettingsViewProvider.prototype.retryDownload.call(self, id);
+    let state = "error";
+    t.mock.method(core.downloadManager, "list", () => [{ id: "dl-1", state, modelId: "org/repo", filePath: "a.gguf" }]);
+    const first = retry("dl-1");
+    await retry("dl-1");
+    assert.deepEqual(asked, [["org/repo", "a.gguf"]], "a double click asks once");
+    finish(); await first;
+    state = "paused";
+    await retry("dl-1");
+    await retry("unknown");
+    assert.equal(asked.length, 1);
+    state = "gated";
+    void retry("dl-1");
+    assert.equal(asked.length, 2, "after adding a token");
+    finish();
+  });
+});

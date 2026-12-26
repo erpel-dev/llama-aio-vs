@@ -149,3 +149,19 @@ it('offers a sized DFlash download alongside its model or separately', () => {
     });
   }
 });
+
+it('offers only download actions that do something in each state', () => {
+  const t = setup();
+  const actions = state => {
+    t.lib.downloads = [{ id: 'dl-1', label: 'a.gguf', state, received: 1, total: 2, pageUrl: 'https://example.invalid' }];
+    t.renderLibraryJobs();
+    return [...t.element('libraryJobs').innerHTML.matchAll(/data-act="([^"]+)"/g)].map(m => m[1]);
+  };
+  assert.deepEqual(actions('running'), ['dl-pause', 'dl-cancel']);
+  assert.deepEqual(actions('verifying'), ['dl-cancel']);
+  assert.deepEqual(actions('paused'), ['dl-resume', 'dl-cancel']);
+  assert.deepEqual(actions('error'), ['dl-retry', 'dl-cancel']);
+  assert.deepEqual(actions('gated'), ['dl-page', 'dl-token', 'dl-retry', 'dl-cancel']);
+  t.click('dl-retry', { 'data-job': 'dl-1' });
+  assert.deepEqual({ ...t.messages.at(-1) }, { type: 'retryDownload', id: 'dl-1' });
+});

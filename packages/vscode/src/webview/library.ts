@@ -269,14 +269,19 @@ export function renderLibraryJobs() {
     }
     html += '</span><span class="lib-actions" style="padding:0">';
     if (job.state === 'running' || job.state === 'queued' || job.state === 'verifying') {
-      html += '<button type="button" class="secondary small" data-act="dl-pause" data-job="' + escAttr(job.id) + '">Pause</button>';
+      // Verifying is the last moment of a finished transfer: nothing is left to pause.
+      if (job.state !== 'verifying') html += '<button type="button" class="secondary small" data-act="dl-pause" data-job="' + escAttr(job.id) + '">Pause</button>';
       html += '<button type="button" class="secondary small" data-act="dl-cancel" data-job="' + escAttr(job.id) + '">Cancel</button>';
-    } else if (job.state === 'paused' || job.state === 'error') {
+    } else if (job.state === 'paused') {
       html += '<button type="button" class="secondary small" data-act="dl-resume" data-job="' + escAttr(job.id) + '">Resume</button>';
       html += '<button type="button" class="secondary small" data-act="dl-cancel" data-job="' + escAttr(job.id) + '">Cancel</button>';
     } else if (job.state === 'gated') {
       if (job.pageUrl) html += '<button type="button" class="secondary small" data-act="dl-page" data-url="' + escAttr(job.pageUrl) + '">Open page</button>';
       html += '<button type="button" class="secondary small" data-act="dl-token">Set token</button>';
+    }
+    if (job.state === 'gated' || job.state === 'error') {
+      html += '<button type="button" class="secondary small" data-act="dl-retry" data-job="' + escAttr(job.id) + '">Retry</button>';
+      html += '<button type="button" class="secondary small" data-act="dl-cancel" data-job="' + escAttr(job.id) + '">Dismiss</button>';
     }
     html += '</span></div></div>';
   });
@@ -594,6 +599,7 @@ export function onLibraryClick(e) {
       });
     }         else if (act === 'dl-pause') vscode.postMessage({ type: 'pauseDownload', id: btn.getAttribute('data-job') || '' });
     else if (act === 'dl-resume') vscode.postMessage({ type: 'resumeDownload', id: btn.getAttribute('data-job') || '' });
+    else if (act === 'dl-retry') vscode.postMessage({ type: 'retryDownload', id: btn.getAttribute('data-job') || '' });
     else if (act === 'dl-cancel') vscode.postMessage({ type: 'cancelDownload', id: btn.getAttribute('data-job') || '' });
     else if (act === 'dl-page') {
       const url = btn.getAttribute('data-url') || '';

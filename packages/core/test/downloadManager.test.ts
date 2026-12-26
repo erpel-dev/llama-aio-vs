@@ -263,6 +263,8 @@ describe("download queue regressions", () => {
       for (let i = 0; i < 3; i++) {
         await assert.rejects(mgr.enqueue({ label: "fail", dest, url: `${base}/fail` }).done);
       }
+      assert.deepEqual(mgr.list().map((j) => [j.state, j.resumable]), [[status === 401 ? "gated" : "error", false]],
+        "one row per file, and a failed one is not offered as resumable");
       const retry = mgr.enqueue({ label: "retry", dest, url: `${base}/ok` });
       const duplicate = mgr.enqueue({ label: "duplicate", dest: `${dir}${path.sep}.${path.sep}retry.gguf`, url: `${base}/ok` });
       assert.equal(duplicate.job.id, retry.job.id);
@@ -271,6 +273,7 @@ describe("download queue regressions", () => {
       pending[0]!.end("b");
       await retry.done;
       assert.equal(fs.readFileSync(dest, "utf8"), "ab");
+      assert.deepEqual(mgr.list().map((j) => j.state), ["done"], "the failed row is gone");
     });
   }
 });

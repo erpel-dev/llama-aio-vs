@@ -260,6 +260,25 @@ it("shows the state in the status bar: ready, not reachable, off", async t => {
   assert.equal(statusItem.visible, false, "hidden for people who never set autocomplete up");
 });
 
+it("does not bring an old connection problem back when a request to the new endpoint is cancelled", async t => {
+  let cancel;
+  const fixture = await setup(t, res => { cancel(); res.end(JSON.stringify({ content: "x" })); });
+  const working = config.endpoint;
+  const change = endpoint => { config.endpoint = endpoint; changeConfiguration({ affectsConfiguration: () => true }); };
+  change("http://127.0.0.1:9");
+  await fixture.invoke(document("code"), 4);
+  assert.match(statusItem.tooltip, /not reachable/);
+  change(working);
+  assert.doesNotMatch(statusItem.tooltip, /not reachable/);
+  // The user types on while the server works on the first request.
+  await provider.provideInlineCompletionItems(document("code"), 4, { triggerKind: 0 }, {
+    isCancellationRequested: false, onCancellationRequested: run => { cancel = run; return { dispose() {} }; },
+  });
+  assert.equal(fixture.requests.length, 1, "the request was under way");
+  assert.doesNotMatch(statusItem.text, /\$\(warning\)/);
+  assert.doesNotMatch(statusItem.tooltip, /not reachable/);
+});
+
 it("turning on without an endpoint asks for one and validates it", async t => {
   await setup(t, () => assert.fail("unexpected request"));
   config = { enabled: false, endpoint: "" };

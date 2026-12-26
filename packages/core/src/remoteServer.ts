@@ -889,7 +889,8 @@ const FULL_PROBE_MS = 15_000;
  */
 export class RemoteServerMonitor {
   private info: RemoteServerInfo | undefined;
-  private inflight: Promise<RemoteServerInfo> | undefined;
+  /** The probe whose answer counts. Replaced or cleared, an older one's answer is ignored. */
+  private inflight: { url: string; force: boolean; done: Promise<RemoteServerInfo | undefined> } | undefined;
   private failures = 0;
   private nextTryAt = 0;
   private fullAt = 0;
@@ -910,8 +911,10 @@ export class RemoteServerMonitor {
     return this.info?.state === "unreachable" ? this.nextTryAt : undefined;
   }
 
+  /** Forget the server, including the answer of a probe still on its way (it may use an old key). */
   reset(): void {
     this.info = undefined;
+    this.inflight = undefined;
     this.failures = 0;
     this.nextTryAt = 0;
     this.fullAt = 0;
@@ -922,23 +925,30 @@ export class RemoteServerMonitor {
     if (!url) {
       return undefined;
     }
-    if (this.info && this.info.url !== url) {
+    if ((this.info && this.info.url !== url) || (this.inflight && this.inflight.url !== url)) {
       this.reset();
     }
-    if (this.inflight) {
-      return this.inflight;
+    // A forced refresh wants a full probe from now on, not the end of a routine one.
+    if (this.inflight && (!force || this.inflight.force)) {
+      return this.inflight.done;
     }
     const now = Date.now();
     if (!force && this.info && now < this.nextTryAt) {
       return this.info;
     }
-    this.inflight = this.run(url, force).finally(() => {
-      this.inflight = undefined;
-    });
-    return this.inflight;
+    const isCurrent = () => this.inflight === probe;
+    const probe = {
+      url,
+      force,
+      done: Promise.resolve().then(() => this.run(url, force, isCurrent)).finally(() => {
+        if (isCurrent()) this.inflight = undefined;
+      }),
+    };
+    this.inflight = probe;
+    return probe.done;
   }
 
-  private async run(url: string, force: boolean): Promise<RemoteServerInfo> {
+  private async run(url: string, force: boolean, isCurrent: () => boolean): Promise<RemoteServerInfo | undefined> {
     const prev = this.info;
     let next: RemoteServerInfo;
     const settled = prev?.state === "ready" || prev?.state === "busy" || prev?.state === "limited";
@@ -946,16 +956,20 @@ export class RemoteServerMonitor {
     let probed = false;
     if (needFull) {
       next = await probeRemoteServer(url);
-      this.fullAt = Date.now();
       probed = true;
     } else {
       next = await this.healthOnly(url, prev);
-      if (next.state !== prev.state) {
+      if (next.state !== prev.state && isCurrent()) {
         next = await probeRemoteServer(url);
-        this.fullAt = Date.now();
         probed = true;
       }
     }
+    if (!isCurrent() || this.target() !== url) {
+      // The address or key changed meanwhile: answer for the server that is configured now.
+      if (isCurrent()) this.inflight = undefined;
+      return this.inflight ? this.inflight.done : this.current() ?? this.refresh();
+    }
+    if (probed) this.fullAt = Date.now();
     // Preserve the last advertised model during an outage or a Desktop reload.
     // Its state still blocks requests; this is presentation metadata, never
     // evidence that the old engine is ready. Fresh model/context data wins.
@@ -992,9 +1006,6 @@ export class RemoteServerMonitor {
     } else {
       this.failures = 0;
       this.nextTryAt = 0;
-    }
-    if (this.target() !== url) {
-      return next;
     }
     this.info = next;
     if (

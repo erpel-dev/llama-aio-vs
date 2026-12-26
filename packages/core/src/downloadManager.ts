@@ -21,6 +21,7 @@ export interface DownloadJobSnapshot {
   dest: string;
   url: string;
   modelId?: string;
+  filePath?: string;
   received: number;
   total: number;
   bytesPerSec: number;
@@ -40,6 +41,8 @@ export interface EnqueueDownload {
   expectedSha256?: string;
   gatedPageUrl?: string;
   modelId?: string;
+  /** Path inside the `modelId` repository, so a failed download can be requested again. */
+  filePath?: string;
   headers?: Record<string, string>;
 }
 
@@ -120,6 +123,9 @@ export class DownloadManager {
     // Avoid unhandled rejection if nobody awaits.
     done.catch(() => undefined);
 
+    // The new attempt takes the place of finished ones for the same file.
+    for (const old of matching) this.jobs.delete(old.id);
+
     const id = `dl-${++this.seq}-${Date.now().toString(36)}`;
     const job: InternalJob = {
       ...spec,
@@ -192,6 +198,7 @@ export class DownloadManager {
       dest: job.dest,
       url: job.url,
       modelId: job.modelId,
+      filePath: job.filePath,
       received: job.received,
       total: job.total,
       bytesPerSec: job.bytesPerSec,
@@ -199,7 +206,7 @@ export class DownloadManager {
       state: job.state,
       error: job.error,
       pageUrl: job.pageUrl,
-      resumable: job.state === "paused" || job.state === "error",
+      resumable: job.state === "paused",
     };
   }
 

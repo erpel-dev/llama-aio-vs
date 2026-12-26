@@ -301,6 +301,8 @@ export class ConfigFile {
   private cache: AppConfig;
   /** Exact text of our own last write, so the watcher can ignore the echo. */
   private lastWritten = "";
+  /** `file` exists but could not be read: keep a copy before replacing it. */
+  private configUnreadable = false;
   private readonly profilesFile: string;
   private lastWrittenProfiles = "";
   /** The file on disk could not be read: keep a copy before replacing it. */
@@ -326,14 +328,26 @@ export class ConfigFile {
     return this.file;
   }
 
+  /** True while the config file on disk cannot be read and other values are in use. */
+  get unreadable(): boolean {
+    return this.configUnreadable;
+  }
+
+  /** Copy of an unreadable config file, made before its first replacement. */
+  get backupPath(): string {
+    return `${this.file}.bak`;
+  }
+
   private readFromDisk(): AppConfig {
     try {
       const text = fs.readFileSync(this.file, "utf8");
+      const config = normalizeConfig(JSON.parse(text) as Partial<AppConfig>);
       this.lastWritten = text;
-      return normalizeConfig(JSON.parse(text) as Partial<AppConfig>);
+      return config;
     } catch (err) {
       const code = (err as NodeJS.ErrnoException)?.code;
       if (code !== "ENOENT") {
+        this.configUnreadable = true;
         console.warn(
           `Llama AIO: could not read ${this.file}, falling back to defaults:`,
           err instanceof Error ? err.message : err
@@ -466,6 +480,10 @@ export class ConfigFile {
     }
     const text = `${JSON.stringify(config, null, 2)}\n`;
     if (text !== this.lastWritten) {
+      if (this.configUnreadable) {
+        fs.copyFileSync(this.file, this.backupPath);
+        this.configUnreadable = false;
+      }
       this.replaceFile(this.file, text);
       this.lastWritten = text;
     }
@@ -530,18 +548,24 @@ export class ConfigFile {
     let text: string;
     try {
       text = fs.readFileSync(this.file, "utf8");
-    } catch {
+    } catch (err) {
+      // Deleted: nothing is left to keep a copy of.
+      if ((err as NodeJS.ErrnoException)?.code === "ENOENT") this.configUnreadable = false;
       return false;
     }
     if (text === this.lastWritten) {
+      this.configUnreadable = false;
       return false;
     }
     try {
       this.cache = { ...normalizeConfig(JSON.parse(text) as Partial<AppConfig>), profiles: this.cache.profiles };
       this.lastWritten = text;
+      this.configUnreadable = false;
       return true;
     } catch (err) {
       // A peer may be mid-write with a non-atomic editor; the next event wins.
+      // If one of our own writes comes first, it keeps a copy of this text.
+      this.configUnreadable = true;
       console.warn(
         "Llama AIO: ignoring unparseable config change:",
         err instanceof Error ? err.message : err

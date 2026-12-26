@@ -74,6 +74,18 @@ export function activate(context: vscode.ExtensionContext): void {
   // Configuration lives in ~/.llama-aio-vs/config.json, shared with the TUI.
   const configFile = new ConfigFile();
   void configFile.ensureExists().catch(() => undefined);
+  if (configFile.unreadable) {
+    void vscode.window
+      .showWarningMessage(
+        `Llama AIO: ${configFile.path} could not be read, so default settings are in use. Correct the file to get your settings back. If a setting is changed first, your file is kept as ${path.basename(configFile.backupPath)}.`,
+        "Open file"
+      )
+      .then((choice) => {
+        if (choice !== "Open file") return;
+        return vscode.window.showTextDocument(vscode.Uri.file(configFile.unreadable ? configFile.path : configFile.backupPath));
+      })
+      .then(undefined, () => undefined);
+  }
   context.subscriptions.push(configFile.watch(), { dispose: () => configFile.dispose() });
 
   const store = new SettingsStore(configFile);

@@ -672,6 +672,60 @@ describe("probeRemoteServer", () => {
   });
 });
 
+describe("RemoteServerMonitor and a probe that is out of date", () => {
+  const setup = async (t: { after(fn: () => Promise<void>): void }) => {
+    let model = "old";
+    let hold: Promise<void> | undefined;
+    let entered!: () => void;
+    const held = new Promise<void>((r) => (entered = r));
+    const server = createServer(async (req, res) => {
+      // The answer is decided when the request arrives, like a rejected old key.
+      const name = model;
+      if (hold) { entered(); await hold; }
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify(req.url === "/v1/models" ? { data: [{ id: name }] } : { status: "ok" }));
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const url = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+    const monitor = new RemoteServerMonitor(() => url);
+    let release!: () => void;
+    hold = new Promise<void>((r) => (release = r));
+    t.after(async () => {
+      release();
+      monitor.dispose();
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    });
+    return { monitor, held, release, answerAs(name: string) { model = name; hold = undefined; } };
+  };
+
+  it("does not let an answer from before reset() replace the new one", async (t) => {
+    const s = await setup(t);
+    const seen: Array<string | undefined> = [];
+    s.monitor.onDidChange((info) => seen.push(info.modelId));
+    const old = s.monitor.refresh(true);
+    await s.held;
+    s.answerAs("new");
+    s.monitor.reset();
+    assert.equal((await s.monitor.refresh(true))?.modelId, "new");
+    s.release();
+    assert.equal((await old)?.modelId, "new", "whoever waited for the old probe gets the current answer");
+    assert.equal(s.monitor.current()?.modelId, "new");
+    assert.deepEqual(seen, ["new"]);
+  });
+
+  it("starts a full probe for a forced refresh instead of joining a routine one", async (t) => {
+    const s = await setup(t);
+    const routine = s.monitor.refresh();
+    await s.held;
+    s.answerAs("new");
+    assert.equal((await s.monitor.refresh(true))?.modelId, "new");
+    s.release();
+    await routine;
+    assert.equal(s.monitor.current()?.modelId, "new");
+  });
+});
+
 describe("slot and metrics parsers", () => {
   it("counts is_processing and drops prompt text", () => {
     const parsed = parseSlots(

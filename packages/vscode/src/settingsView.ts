@@ -822,6 +822,9 @@ export class SettingsViewProvider implements vscode.WebviewViewProvider {
           case "resumeDownload":
             downloadManager.resume(typeof msg.id === "string" ? msg.id : "");
             break;
+          case "retryDownload":
+            void this.retryDownload(typeof msg.id === "string" ? msg.id : "");
+            break;
           case "cancelDownload":
             downloadManager.cancel(typeof msg.id === "string" ? msg.id : "");
             break;
@@ -2513,6 +2516,31 @@ export class SettingsViewProvider implements vscode.WebviewViewProvider {
       vscode.window.showErrorMessage(
         `Download failed: ${e instanceof Error ? e.message : String(e)}`
       );
+    }
+  }
+
+  private readonly retryingDownloads = new Set<string>();
+
+  /**
+   * Request a failed download again. This is a new library download, not a
+   * resumed job: whoever waited for the failed one has given up, and a token
+   * may have been added since. It continues from the partial file, replaces
+   * the failed row, and selects the model when it finishes.
+   */
+  async retryDownload(id: string): Promise<void> {
+    const job = downloadManager.list().find((j) => j.id === id);
+    if (!job?.modelId || !job.filePath || (job.state !== "error" && job.state !== "gated")) {
+      return;
+    }
+    // The failed row stays until the repository is listed again; ignore a second click until then.
+    if (this.retryingDownloads.has(id)) {
+      return;
+    }
+    this.retryingDownloads.add(id);
+    try {
+      await this.runLibraryDownload(job.modelId, job.filePath);
+    } finally {
+      this.retryingDownloads.delete(id);
     }
   }
 

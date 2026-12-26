@@ -219,6 +219,7 @@ function enqueueHfFile(
     expectedSha256: meta?.sha256,
     gatedPageUrl: huggingfaceModelPage(modelId),
     modelId,
+    filePath,
   });
 }
 
