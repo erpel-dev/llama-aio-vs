@@ -14,6 +14,7 @@ import {
   ConnectionError,
   connectionHint,
   duplicateToolCallHint,
+  conversationKey,
   estimateContextBreakdown,
   estimateTokensFromChars,
   fingerprintsSinceLastUserMessage,
@@ -1170,6 +1171,7 @@ export class LlamaAioChatProvider implements vscode.LanguageModelChatProvider {
       progressRequested: wantsProgress,
       modelMode: appliedModeName,
       replyReserve: typeof body.max_tokens === "number" ? body.max_tokens : undefined,
+      chat: conversationKey(convertedRaw),
     });
     if (countedPromptTokens !== undefined) {
       this.perf.updateContext({ promptTokens: countedPromptTokens, contextLimit: slotCtx, estimated: false, requestId });

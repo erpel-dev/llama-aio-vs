@@ -1982,9 +1982,9 @@ export async function runApp(services: AppServices): Promise<void> {
     refreshMemoryCharts();
   }
 
-  function homeActionOptions(running: boolean, dirty: boolean): SelectOption[] {
+  function homeActionOptions(running: boolean, starting: boolean, dirty: boolean): SelectOption[] {
     const opts: SelectOption[] = [];
-    if (!running) {
+    if (!running && !starting) {
       opts.push({ name: "Start server", description: "Launch llama-server with the current model", value: "start" });
     } else {
       opts.push({ name: "Stop server", description: "Stop the shared llama-server", value: "stop" });
@@ -2031,7 +2031,7 @@ export async function runApp(services: AppServices): Promise<void> {
     ].filter((l) => l !== "");
     statusInfo.content = lines.join("\n");
 
-    const nextActions = homeActionOptions(!!st.running, !!st.configDirty);
+    const nextActions = homeActionOptions(!!st.running, !!st.starting, !!st.configDirty);
     const selected = statusActions.getSelectedOption()?.value;
     const same =
       nextActions.length === statusActions.options.length &&

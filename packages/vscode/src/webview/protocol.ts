@@ -71,6 +71,7 @@ export type ToHostMessage =
   | { type: "installLlamaCppFromArchive" }
   | { type: "cancelLlamaInstall" }
   | { type: "retryLlamaInstall" }
+  | { type: "dismissLlamaInstall" }
   | { type: "checkUpdates" }
   | { type: "switchBackend"; payload: string }
   // Copilot request helpers
@@ -116,6 +117,7 @@ export type ToHostMessage =
   | { type: "downloadLibraryHf"; modelId: string; filePath: string; includeDraft?: { path: string; size: number } }
   | { type: "pauseDownload"; id: string }
   | { type: "resumeDownload"; id: string }
+  | { type: "retryDownload"; id: string }
   | { type: "cancelDownload"; id: string }
   | { type: "setHfToken" }
   | { type: "openExternal"; url: string };

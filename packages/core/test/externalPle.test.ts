@@ -166,7 +166,7 @@ describe("external PLE tables", () => {
     t.mock.method(require("../src/launchLock"), "acquireLaunchLock", () => ({ release() {} }));
     const manager = {
       store: { getState: () => ({ selectedModelPath: model, loadSettings: loadSettings({ plePath: ple }) }) },
-      assertLocal() {}, takeLaunch() { return {}; }, releaseLaunch() {}, updateBootMessage() {},
+      assertLocal() {}, takeLaunch() { return {}; }, releaseLaunch() {}, noteLaunchFailure() {}, updateBootMessage() {},
       stopServer: async () => assert.fail("invalid Reload must preserve the running server"),
     };
     await assert.rejects(ProcessManager.prototype.reload.call(manager as unknown as ProcessManager), /ENOENT/);

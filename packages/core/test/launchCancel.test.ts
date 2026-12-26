@@ -96,10 +96,14 @@ describe("ProcessManager stop during start", { skip: process.platform === "win32
     assert.equal(pm.claimLaunch("start"), undefined, "nothing claims past a preparing launch");
     assert.equal(pm.isLaunchClaimed(), true);
     assert.equal(pm.isLaunchClaimed(reservation), false, "the preparing launch may still update llama.cpp");
+    const preparing = pm.getStatus();
+    assert.equal(preparing.starting, true, "Stop is offered while the launch prepares");
+    assert.match(preparing.startMessage || "", /Preparing to start/);
     await pm.stop(true);
     assert.equal(reservation.cancelled, true);
     assert.equal(pm.claimLaunch("start", undefined, reservation), undefined, "a stopped preflight never spawns");
     assert.equal(pm.isLaunchClaimed(), false);
+    assert.equal(pm.getStatus().starting, false);
     const next = pm.reserveLaunch();
     const token = pm.claimLaunch("start", undefined, next);
     assert.ok(token, "the next Start claims normally");
@@ -206,6 +210,27 @@ describe("ProcessManager stop during start", { skip: process.platform === "win32
     }
   });
 
+  it("keeps the reason of a failed start until the next launch or Stop", async () => {
+    const model = store.getState().selectedModelPath;
+    const missing = path.join(home, "gone.gguf");
+    try {
+      await store.setState({ selectedModelPath: missing });
+      await assert.rejects(pm.start(), /Model file not found/);
+      assert.match(pm.getStatus().failure || "", /Model file not found/);
+      await store.setState({ selectedModelPath: model });
+      assert.equal(pm.getStatus().failure, undefined, "says nothing about another model");
+      await store.setState({ selectedModelPath: missing });
+      const again = pm.reserveLaunch();
+      pm.releaseReservation(again);
+      assert.equal(pm.getStatus().failure, undefined, "a new Start clears it");
+      await assert.rejects(pm.start());
+      await pm.stop(true);
+      assert.equal(pm.getStatus().failure, undefined, "Stop clears it");
+    } finally {
+      await store.setState({ selectedModelPath: model });
+    }
+  });
+
   it("a later start is not affected by the earlier cancel", async () => {
     fs.rmSync(pidFile, { force: true });
     const starting = pm.start().catch((e: unknown) => e);
@@ -214,8 +239,13 @@ describe("ProcessManager stop during start", { skip: process.platform === "win32
     }
     // Still waiting for HTTP, not cancelled by the previous stop.
     assert.equal(pm.getStatus().starting, true);
+    for (let i = 0; i < 100 && !fs.existsSync(getLockPath()); i++) {
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    assert.equal(JSON.parse(fs.readFileSync(getLockPath(), "utf8")).loading, true, "other windows can tell it is loading");
     await pm.stop(true);
     assert.ok((await starting) instanceof LaunchCancelledError);
+    assert.equal(pm.getStatus().failure, undefined, "a cancelled start did not fail");
   });
 });
 

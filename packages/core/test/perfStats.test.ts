@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { conversationKey } from "../src/contextBreakdown";
 import { PerfStats } from "../src/perfStats";
 
 it("keeps thinking counts and finish reasons in response diagnostics", () => {
@@ -214,6 +215,163 @@ describe("PerfStats request and target identity (#33)", () => {
     assert.equal(p.genTokPerSec, 30);
     assert.equal(p.showingPreviousCall, true);
     assert.equal(p.outcome, undefined);
+  });
+});
+
+describe("PerfStats overlapping requests", () => {
+  const reply = (tokens: number, gen: number) => ({ completionTokens: tokens, genTokPerSec: gen, promptTokPerSec: 100, source: "server" as const });
+
+  it("records both replies, whichever finishes first", () => {
+    for (const newerFirst of [true, false]) {
+      const perf = new PerfStats();
+      const older = perf.begin();
+      const newer = perf.begin();
+      perf.complete(newerFirst ? reply(50, 20) : reply(900, 99), newerFirst ? newer : older);
+      assert.equal(perf.get().generating, true, "one of them still runs");
+      assert.equal(perf.get().history?.length, 1);
+      perf.complete(newerFirst ? reply(900, 99) : reply(50, 20), newerFirst ? older : newer);
+      assert.equal(perf.get().generating, false);
+      assert.deepEqual(perf.get().history?.map((h) => [h.completionTokens, h.genTokPerSec]).sort(), [[50, 20], [900, 99]]);
+    }
+  });
+
+  it("shows the newest request, and goes back to the other one with its own numbers", () => {
+    const perf = new PerfStats();
+    const older = perf.begin({ contextLimit: 1000, estimatedPromptTokens: 600 });
+    perf.tick(40, { genTokPerSec: 30, requestId: older });
+    const newer = perf.begin({ contextLimit: 1000, estimatedPromptTokens: 100 });
+    perf.tick(41, { genTokPerSec: 30, requestId: older });
+    assert.equal(perf.get().completionTokens, undefined, "the older request does not write into the newer one");
+    perf.complete({ ...reply(5, 70), promptTokens: 100 }, newer);
+    const p = perf.get();
+    assert.equal(p.generating, true);
+    assert.equal(p.stage, "generating");
+    assert.equal(p.completionTokens, 41);
+    assert.equal(p.promptTokens, 600);
+    assert.equal(p.genTokPerSec, 30);
+    perf.abort("cancelled", older);
+    assert.equal(perf.get().generating, false);
+    assert.deepEqual(perf.get().history?.map((h) => h.outcome), ["cancelled", "completed"]);
+  });
+
+  it("keeps a finished reply's rates on display until the waiting request has its own", () => {
+    const perf = new PerfStats();
+    const older = perf.begin();
+    const newer = perf.begin();
+    perf.complete(reply(50, 20), newer);
+    assert.equal(perf.get().genTokPerSec, 20);
+    assert.equal(perf.get().showingPreviousCall, true);
+    perf.complete({ completionTokens: undefined, source: "server" }, older);
+    assert.equal(perf.get().genTokPerSec, undefined, "but never counts them as its own");
+  });
+});
+
+describe("PerfStats measurements of one request", () => {
+  const full = { completionTokens: 50, genTokPerSec: 20, promptTokPerSec: 123, cachedPromptTokens: 70, processedPromptTokens: 30,
+    draftTokens: 10, draftTokensAccepted: 5, source: "server" as const };
+  const bare = { completionTokens: 900, source: "estimate" as const };
+  const measured = (perf: PerfStats, i: number) => {
+    const h = perf.get().history![i]!;
+    return [h.promptTokPerSec, h.cacheHitPct, h.draftAcceptancePct];
+  };
+
+  it("never records another call's rates, overlapping or not", () => {
+    for (const overlapping of [true, false]) {
+      const perf = new PerfStats();
+      const a = overlapping ? perf.begin() : 0;
+      const b = perf.begin();
+      perf.complete(full, b);
+      const last = overlapping ? a : perf.begin();
+      assert.equal(perf.get().promptTokPerSec, 123, "shown as the previous call's");
+      assert.equal(perf.get().showingPreviousCall, true);
+      perf.complete(bare, last);
+      assert.deepEqual(measured(perf, 1), [123, 70, 50]);
+      assert.deepEqual(measured(perf, 0), [undefined, undefined, undefined]);
+    }
+  });
+
+  it("keeps the rates the request reported itself while it ran", () => {
+    const perf = new PerfStats();
+    perf.complete(full, perf.begin());
+    const id = perf.begin();
+    perf.tick(0, { promptTokPerSec: 456, requestId: id });
+    perf.complete(bare, id);
+    const row = perf.get().history![0]!;
+    assert.deepEqual(measured(perf, 0), [456, undefined, undefined]);
+    assert.notEqual(row.genTokPerSec, 20, "the previous call's generation speed");
+  });
+});
+
+describe("PerfStats context warning", () => {
+  const setup = () => {
+    const perf = new PerfStats();
+    const levels: string[] = [];
+    perf.onDidChange(() => {
+      const alert = perf.consumeContextAlert();
+      if (alert) levels.push(`${alert.level} ${alert.pct}`);
+    });
+    const turn = (chat: string, tokens: number) => {
+      const id = perf.begin({ chat, contextLimit: 1000, estimatedPromptTokens: tokens });
+      perf.complete({ promptTokens: tokens, completionTokens: 5, genTokPerSec: 20, source: "server" }, id);
+    };
+    return { perf, levels, turn };
+  };
+
+  it("comes once per level, also with small side requests in between", () => {
+    const { levels, turn } = setup();
+    for (const tokens of [850, 860, 870, 880]) { turn("agent", tokens); turn("title", 100); }
+    assert.deepEqual(levels, ["warn 85"]);
+    turn("agent", 910); turn("title", 100); turn("agent", 850); turn("agent", 920);
+    assert.deepEqual(levels, ["warn 85", "critical 91"]);
+  });
+
+  it("comes for each chat, and again after a chat became small itself", () => {
+    const { levels, turn } = setup();
+    turn("a", 850); turn("b", 950);
+    assert.deepEqual(levels, ["warn 85", "critical 95"]);
+    turn("a", 300); turn("a", 840); turn("b", 960);
+    assert.deepEqual(levels, ["warn 85", "critical 95", "warn 84"]);
+  });
+
+  it("goes by measured prompts, not by the estimate before them", () => {
+    const { perf, levels } = setup();
+    for (let i = 0; i < 3; i++) {
+      const id = perf.begin({ chat: "a", contextLimit: 1000, estimatedPromptTokens: 850 });
+      perf.updateContext({ promptTokens: 600, estimated: false, requestId: id });
+      perf.complete({ promptTokens: 600, source: "server" }, id);
+    }
+    assert.deepEqual(levels, []);
+  });
+
+  it("ignores replies that end with an estimate only", () => {
+    const { perf, levels, turn } = setup();
+    const estimated = (tokens: number) => {
+      const id = perf.begin({ chat: "a", contextLimit: 1000, estimatedPromptTokens: tokens });
+      perf.complete({ promptTokens: tokens, source: "estimate" }, id);
+    };
+    estimated(910);
+    assert.deepEqual(levels, [], "does not warn");
+    turn("a", 920);
+    assert.deepEqual(levels, ["critical 92"], "nor use up the warning");
+    estimated(500);
+    turn("a", 930);
+    assert.deepEqual(levels, ["critical 92"], "nor bring it back");
+  });
+
+  it("also comes from a request behind the one on display", () => {
+    const { perf, levels } = setup();
+    const agent = perf.begin({ chat: "agent", contextLimit: 1000 });
+    perf.begin({ chat: "title", contextLimit: 1000 });
+    perf.updateContext({ promptTokens: 910, estimated: false, requestId: agent });
+    assert.deepEqual(levels, ["critical 91"]);
+  });
+
+  it("recognizes a chat by the messages before its first reply", () => {
+    const opening = [{ role: "system", content: "s" }, { role: "user", content: "env" }, { role: "user", content: "fix it" }];
+    const key = conversationKey(opening);
+    assert.equal(conversationKey([...opening, { role: "assistant", content: "ok" }, { role: "user", content: "more" }]), key);
+    assert.equal(conversationKey([{ role: "system", content: "other tools" }, ...opening.slice(1)]), key);
+    assert.notEqual(conversationKey([opening[0]!, opening[1]!, { role: "user", content: "explain it" }]), key);
   });
 });
 

@@ -210,7 +210,9 @@ export class SettingsViewProvider implements vscode.WebviewViewProvider {
   private postedJobState = "";
   private downloadPostTimer: ReturnType<typeof setTimeout> | undefined;
   private libraryFocus: { filter?: boolean; downloads?: boolean; query?: string; search?: boolean } | null = null;
-  private libraryReady = false;
+  /** The sidebar page listens. The Advanced tab does not count, and a hidden sidebar is rebuilt when shown. */
+  private sidebarReady = false;
+  private lastInstall?: Parameters<SettingsViewProvider["postLlamaInstall"]>[0];
   private wantConnectForm = false;
   private pushInFlight: Promise<void> | undefined;
   private pushTrailing: Promise<void> | undefined;
@@ -312,11 +314,15 @@ export class SettingsViewProvider implements vscode.WebviewViewProvider {
     _token: vscode.CancellationToken
   ): void {
     this.view = webviewView;
+    this.sidebarReady = false;
     webviewView.onDidDispose(() => {
       if (this.view === webviewView) {
         this.view = undefined;
-        this.libraryReady = false;
+        this.sidebarReady = false;
       }
+    });
+    webviewView.onDidChangeVisibility(() => {
+      if (this.view === webviewView && !webviewView.visible) this.sidebarReady = false;
     });
     webviewView.webview.options = {
       enableScripts: true,
@@ -333,17 +339,17 @@ export class SettingsViewProvider implements vscode.WebviewViewProvider {
         switch (msg.type) {
           case "ready":
             this.postChatThinking(from);
-            this.libraryReady = true;
             // A (re)created webview starts without badges.
             this.libraryFitsPosted = undefined;
-            await this.pushState();
-            if (this.lastTestResult) this.post(this.lastTestResult, from);
-            this.flushDownloadPost();
-            this.flushLibraryFocus();
-            if (this.wantConnectForm) {
-              this.wantConnectForm = false;
-              this.post({ type: "openConnect" });
+            try {
+              await this.pushState();
+            } finally {
+              if (from && from === this.view?.webview) this.sidebarReady = this.view.visible;
             }
+            if (this.lastTestResult) this.post(this.lastTestResult, from);
+            if (this.lastInstall) this.post({ type: "llamaInstall", payload: this.lastInstall }, from);
+            this.flushDownloadPost();
+            this.flushSidebarRequests();
             break;
           case "saveLoad":
             await this.store.updateLoadSettings(msg.payload as Partial<LlamaLoadSettings>);
@@ -700,6 +706,9 @@ export class SettingsViewProvider implements vscode.WebviewViewProvider {
             await this.modelActions.retryLlamaInstall();
             await this.pushState();
             break;
+          case "dismissLlamaInstall":
+            if (this.lastInstall?.status !== "running") this.postLlamaInstall({ status: "idle" });
+            break;
           case "switchBackend":
             await this.modelActions.switchBackend(msg.payload as UiBackend);
             await this.pushState();
@@ -821,6 +830,9 @@ export class SettingsViewProvider implements vscode.WebviewViewProvider {
             break;
           case "resumeDownload":
             downloadManager.resume(typeof msg.id === "string" ? msg.id : "");
+            break;
+          case "retryDownload":
+            void this.retryDownload(typeof msg.id === "string" ? msg.id : "");
             break;
           case "cancelDownload":
             downloadManager.cancel(typeof msg.id === "string" ? msg.id : "");
@@ -1300,11 +1312,8 @@ export class SettingsViewProvider implements vscode.WebviewViewProvider {
 
   /** Show the connect form. If the sidebar is not open yet, it opens on the next ready. */
   openConnectForm(): void {
-    if (this.view) {
-      this.post({ type: "openConnect" });
-    } else {
-      this.wantConnectForm = true;
-    }
+    this.wantConnectForm = true;
+    this.flushSidebarRequests();
   }
 
   private async testRemote(rawUrl: string, apiKey: string, requestId: number, keyOrigin?: string): Promise<void> {
@@ -1354,9 +1363,10 @@ export class SettingsViewProvider implements vscode.WebviewViewProvider {
       }
       await this.store.confirmPlainHttp(url);
     }
-    if (!this.store.isRemote() && this.processManager.getStatus().running) {
+    const local = this.store.isRemote() ? undefined : this.processManager.getStatus();
+    if (local?.running || local?.starting) {
       const choice = await vscode.window.showWarningMessage(
-        "A local llama-server is still running. Stop it, or leave it running in the background?",
+        `A local llama-server is still ${local.starting ? "loading" : "running"}. Stop it, or leave it running in the background?`,
         { modal: true },
         "Stop",
         "Keep running"
@@ -1730,7 +1740,14 @@ export class SettingsViewProvider implements vscode.WebviewViewProvider {
     assetName?: string;
     releaseTag?: string;
   }): void {
+    // Kept for a sidebar opened later. A finished install needs no box.
+    this.lastInstall = payload.status === "idle" || payload.status === "done" ? undefined : payload;
     this.post({ type: "llamaInstall", payload });
+  }
+
+  /** Show the real install state again after the page announced one that was refused. */
+  repostLlamaInstall(): void {
+    this.post({ type: "llamaInstall", payload: this.lastInstall ?? { status: "idle" } });
   }
 
   /** Push live start/reload progress into the Server card without a full state rebuild. */
@@ -1776,6 +1793,7 @@ export class SettingsViewProvider implements vscode.WebviewViewProvider {
         endpoint: status.endpoint,
         pid: status.pid,
         startMessage: status.startMessage || status.message,
+        failure: status.failure,
         message: status.message,
         localServers: await this.localServersForSidebar(status, httpReady),
         perf: this.perf.get(),
@@ -2311,19 +2329,22 @@ export class SettingsViewProvider implements vscode.WebviewViewProvider {
   /** Palette and the status-bar chip land in this list instead of a second picker. */
   focusLibrary(opts: { filter?: boolean; downloads?: boolean; query?: string; search?: boolean } = {}): void {
     this.libraryFocus = opts;
-    void vscode.commands.executeCommand("llamaAio.settingsView.focus").then(() => {
-      if (this.libraryReady) {
-        this.flushLibraryFocus();
-      }
-    });
+    void vscode.commands.executeCommand("llamaAio.settingsView.focus").then(() => this.flushSidebarRequests());
   }
 
-  private flushLibraryFocus(): void {
-    if (!this.view || !this.libraryFocus) {
+  /** Send what the sidebar was asked to show, once its page listens. */
+  private flushSidebarRequests(): void {
+    if (!this.view || !this.sidebarReady) {
       return;
     }
-    this.post({ type: "focusLibrary", ...this.libraryFocus });
-    this.libraryFocus = null;
+    if (this.libraryFocus) {
+      this.post({ type: "focusLibrary", ...this.libraryFocus }, this.view.webview);
+      this.libraryFocus = null;
+    }
+    if (this.wantConnectForm) {
+      this.wantConnectForm = false;
+      this.post({ type: "openConnect" }, this.view.webview);
+    }
   }
 
   private hf(): HuggingFaceClient {
@@ -2513,6 +2534,31 @@ export class SettingsViewProvider implements vscode.WebviewViewProvider {
       vscode.window.showErrorMessage(
         `Download failed: ${e instanceof Error ? e.message : String(e)}`
       );
+    }
+  }
+
+  private readonly retryingDownloads = new Set<string>();
+
+  /**
+   * Request a failed download again. This is a new library download, not a
+   * resumed job: whoever waited for the failed one has given up, and a token
+   * may have been added since. It continues from the partial file, replaces
+   * the failed row, and selects the model when it finishes.
+   */
+  async retryDownload(id: string): Promise<void> {
+    const job = downloadManager.list().find((j) => j.id === id);
+    if (!job?.modelId || !job.filePath || (job.state !== "error" && job.state !== "gated")) {
+      return;
+    }
+    // The failed row stays until the repository is listed again; ignore a second click until then.
+    if (this.retryingDownloads.has(id)) {
+      return;
+    }
+    this.retryingDownloads.add(id);
+    try {
+      await this.runLibraryDownload(job.modelId, job.filePath);
+    } finally {
+      this.retryingDownloads.delete(id);
     }
   }
 

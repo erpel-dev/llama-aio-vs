@@ -436,8 +436,9 @@ export function registerInlineAutocomplete(
         pending?.abort();
         reported.clear();
         warm.clear();
-        status = { kind: "idle" };
-        render();
+        // Also forgets the last result, or a cancelled request would bring back
+        // a problem with the old endpoint.
+        setStatus({ kind: "idle" });
       }
     }),
     vscode.commands.registerCommand("llamaAio.setInlineAutocompleteApiKey", async () => {

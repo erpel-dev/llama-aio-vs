@@ -45,6 +45,46 @@ describe("redirect helpers", () => {
   });
 });
 
+describe("a partial that already holds every byte", () => {
+  const body = Buffer.from("complete-but-never-renamed");
+  const sha = createHash("sha256").update(body).digest("hex");
+  const setup = async (t: { after(fn: () => Promise<void>): void }, partial: Buffer) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "llama-full-partial-"));
+    const dest = path.join(dir, "model.gguf");
+    fs.writeFileSync(dest + ".partial", partial);
+    const ranges: Array<string | undefined> = [];
+    const server = http.createServer((req, res) => {
+      ranges.push(req.headers.range);
+      if (req.headers.range) { res.writeHead(416); res.end(); return; }
+      res.writeHead(200, { "Content-Length": body.length }); res.end(body);
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    t.after(async () => {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      fs.rmSync(dir, { recursive: true, force: true });
+    });
+    return { dest, ranges, url: `http://127.0.0.1:${(server.address() as { port: number }).port}` };
+  };
+
+  for (const expectedSha256 of [sha, undefined]) {
+    it(`is used without another request (${expectedSha256 ? "checked" : "no checksum known"})`, async (t) => {
+      const { dest, ranges, url } = await setup(t, body);
+      await downloadHttpFile({ url, dest, expectedSize: body.length, expectedSha256 });
+      assert.deepEqual(ranges, []);
+      assert.ok(fs.readFileSync(dest).equals(body));
+      assert.equal(fs.existsSync(dest + ".partial"), false);
+    });
+  }
+
+  it("is fetched again from the start when its checksum is wrong", async (t) => {
+    const { dest, ranges, url } = await setup(t, Buffer.alloc(body.length));
+    await downloadHttpFile({ url, dest, expectedSize: body.length, expectedSha256: sha });
+    assert.deepEqual(ranges, [undefined], "one full request, no range past the end");
+    assert.ok(fs.readFileSync(dest).equals(body));
+  });
+});
+
 describe("downloadHttpFile", () => {
   it("protects another process's direct download from cleanup and duplicate writers", { timeout: 5000 }, async (t) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "llama-cross-window-download-"));

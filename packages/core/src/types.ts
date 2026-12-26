@@ -848,6 +848,8 @@ export interface ServerStatus {
   starting?: boolean;
   /** Latest boot progress line for the sidebar (e.g. "Loading model into memory… 12s"). */
   startMessage?: string;
+  /** Why the last start of the selected model failed, while nothing runs since. */
+  failure?: string;
   /** "remote": a server Llama AIO did not start; no lock, pid, or local probes. */
   mode?: "local" | "remote";
   /** Last probe of the remote server (remote mode only). */
@@ -855,16 +857,17 @@ export interface ServerStatus {
 }
 
 /**
- * Sidebar/TUI status: a live HTTP server wins over a stuck "starting" flag.
- * Copilot can already be generating while boot UI is still waiting on a toast.
+ * What the server card shows. A launch in progress wins over a server that
+ * answers: during a reload that is still the old one, about to be stopped.
+ * The launch ends before any follow-up notification is shown.
  */
 export function effectiveServerUiState(opts: {
   starting?: boolean;
   running?: boolean;
   httpReady?: boolean;
 }): { starting: boolean; ready: boolean } {
-  const ready = !!(opts.httpReady || opts.running);
-  return { ready, starting: !!opts.starting && !ready };
+  const starting = !!opts.starting;
+  return { starting, ready: !starting && !!(opts.httpReady || opts.running) };
 }
 
 export interface HfModelHit {

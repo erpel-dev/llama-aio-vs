@@ -59,7 +59,7 @@ import { checkLoraAdapter, describeLoraLoadError, planLoraScales } from "./loraA
 import { NO_SERVER_FEATURES, probeLlamaServerFeatures, probeLlamaServerFeaturesSync, type LlamaServerFeatures } from "./llamaFeatures";
 import { ExtensionState, LlamaLoadSettings, ServerStatus } from "./types";
 import { activeInstallLock } from "./installSwap";
-import { acquireLaunchLock, activeLaunchLock, LaunchLockHandle } from "./launchLock";
+import { acquireLaunchLock, activeLaunchLock, LaunchLockHandle, LaunchLockHeldError } from "./launchLock";
 import { ensureLocalApiKey } from "./localApiKey";
 import { rocmRuntimeMissingReason } from "./rocmRuntime";
 import { syclRuntimeMissingReason } from "./syclRuntime";
@@ -116,6 +116,8 @@ interface LockFile {
   /** Settings profile in use at start. */
   profile?: LaunchedProfile;
   serverFeatures?: LlamaServerFeatures;
+  /** The server was started but has not answered yet; other windows show it as loading. */
+  loading?: boolean;
 }
 
 /** Model + settings of the running server, as recorded in the lock at start. */
@@ -356,7 +358,9 @@ export class ProcessManager {
   /** Set by {@link stop} while a launch is in flight; checked between start steps. */
   private launchCancelled = false;
   /** A start/reload still in its preflight, before {@link claimLaunch}. */
-  private reservation: { id: number; cancelled: boolean } | undefined;
+  private reservation: { id: number; kind: "start" | "reload"; cancelled: boolean } | undefined;
+  /** Why the last launch failed. Kept until the next launch or Stop so status can say so. */
+  private launchFailure: { modelPath: string; message: string } | undefined;
   private nextLaunchId = 1;
   /**
    * Child spawned by the launch in flight, recorded the moment spawn returns —
@@ -381,6 +385,7 @@ export class ProcessManager {
   /** Last background port scan for a stale lock (see {@link scanForAdoption}). */
   private adoption: { startedAt: string; port: number; pid?: number; at: number } | undefined;
   private adoptionScan: Promise<void> | undefined;
+  private loadedProbe: Promise<void> | undefined;
 
   /** Probe state of the remote server; only polls while the store is in remote mode. */
   readonly remote: RemoteServerMonitor;
@@ -493,6 +498,7 @@ export class ProcessManager {
     const token: LaunchToken = { id: this.nextLaunchId++ };
     this.launchToken = token;
     this.launchCancelled = false;
+    this.launchFailure = undefined;
     this.beginBoot(
       kind,
       message || (kind === "reload" ? "Reloading llama-server…" : "Starting llama-server…")
@@ -505,11 +511,12 @@ export class ProcessManager {
    * another launch is claimed or preparing. Pass the reservation to
    * {@link claimLaunch}, or {@link releaseReservation} when giving up.
    */
-  reserveLaunch(): LaunchReservation | undefined {
+  reserveLaunch(kind: "start" | "reload" = "start"): LaunchReservation | undefined {
     if (this.launchToken || this.reservation) {
       return undefined;
     }
-    this.reservation = { id: this.nextLaunchId++, cancelled: false };
+    this.launchFailure = undefined;
+    this.reservation = { id: this.nextLaunchId++, kind, cancelled: false };
     return this.reservation;
   }
 
@@ -550,6 +557,27 @@ export class ProcessManager {
     this.boot = undefined;
   }
 
+  /** Message of the launch in flight, from its reservation on; undefined when there is none. */
+  private launchMessage(): string | undefined {
+    if (this.boot) return this.boot.message;
+    if (!this.reservation) return undefined;
+    if (this.reservation.cancelled) return "Stopping before the launch…";
+    return this.reservation.kind === "reload" ? "Preparing to reload…" : "Preparing to start…";
+  }
+
+  private noteLaunchFailure(modelPath: string | undefined, error: unknown): void {
+    // Cancelled by the user, or left to another window: not a failed start.
+    if (error instanceof LaunchCancelledError || error instanceof LaunchLockHeldError) return;
+    // Refused before the running server was touched: that server is still up.
+    const lock = this.readLock();
+    if (lock && this.lockPidIsOurs(lock)) return;
+    const text = error instanceof Error ? error.message : String(error);
+    this.launchFailure = {
+      modelPath: (modelPath || this.store.getState().selectedModelPath || "").trim(),
+      message: text.split("\n").map((line) => line.trim()).find(Boolean) || "Unknown error",
+    };
+  }
+
   /**
    * Ensure this call owns the launch lock. If `token` was claimed by the UI, verifies it;
    * otherwise claims a new one. Throws if another launch owns the lock.
@@ -581,22 +609,31 @@ export class ProcessManager {
     const port = this.store.getPort();
     const endpoint = target.baseUrl;
     const lock = this.readLock();
-    const bootFields = this.boot
-      ? { starting: true as const, startMessage: this.boot.message }
+    // Covers the preflight too, or a Start waiting on a check would read as
+    // stopped and hide the Stop button that cancels it. During the preflight of
+    // a reload the old server still runs, so `running` depends on `boot` only.
+    // A server another window is loading (or whose window was closed meanwhile)
+    // is starting too: its lock exists before it can answer.
+    const loading = !this.boot && !!lock?.loading;
+    if (loading) void this.confirmLoaded(lock);
+    const launching = this.launchMessage() ?? (loading && this.loadingLockAlive(lock) ? "Loading model…" : undefined);
+    const ready = !this.boot && !loading;
+    const bootFields = launching
+      ? { starting: true as const, startMessage: launching }
       : { starting: false as const, startMessage: undefined };
 
     if (lock && this.lockPidIsOurs(lock)) {
       return {
-        running: !this.boot, // still booting = not yet "ready" for UI purposes
+        running: ready, // still booting = not yet "ready" for UI purposes
         pid: lock.pid,
         port: lock.port,
         host: lock.host,
         modelPath: lock.modelPath,
         endpoint: localEndpoint(lock.host, lock.port),
         ownedByThisExtension: true,
-        message: this.boot?.message || `Running (pid ${lock.pid})`,
+        message: ready ? `Running (pid ${lock.pid})` : launching || "Loading model…",
         // Don't show dirty while a reload/start is applying the new fingerprint.
-        configDirty: this.boot ? false : this.isConfigDirty(lock),
+        configDirty: ready && this.isConfigDirty(lock),
         ...bootFields,
       };
     }
@@ -614,15 +651,15 @@ export class ProcessManager {
         // The scan already checked this pid's command line.
         this.pidIdentity.set(pid, { startedAt: lock.startedAt, ours: true });
         return {
-          running: !this.boot,
+          running: ready,
           pid,
           port: lock.port,
           host: lock.host,
           modelPath: lock.modelPath,
           endpoint: localEndpoint(lock.host, lock.port),
           ownedByThisExtension: true,
-          message: this.boot?.message || `Running (pid ${pid})`,
-          configDirty: this.boot ? false : this.isConfigDirty(lock),
+          message: ready ? `Running (pid ${pid})` : launching || "Loading model…",
+          configDirty: ready && this.isConfigDirty(lock),
           ...bootFields,
         };
       }
@@ -643,8 +680,11 @@ export class ProcessManager {
       host,
       endpoint,
       ownedByThisExtension: false,
-      message: this.boot?.message || "Not running",
+      message: launching || "Not running",
       configDirty: false,
+      ...(!launching && this.launchFailure?.modelPath === (this.store.getState().selectedModelPath || "").trim()
+        ? { failure: this.launchFailure.message }
+        : {}),
       ...bootFields,
     };
   }
@@ -990,6 +1030,7 @@ export class ProcessManager {
       if (this.launchChildPid) {
         await this.reapLaunchChild();
       }
+      this.noteLaunchFailure(modelPath, e);
       throw e;
     } finally {
       this.launchChildPid = undefined;
@@ -1230,6 +1271,7 @@ export class ProcessManager {
       loadSettings,
       profile,
       serverFeatures: features,
+      loading: true,
     });
 
     // Wait for HTTP readiness. Log is tailed from the last offset; port scans
@@ -1422,6 +1464,7 @@ export class ProcessManager {
     if (this.reservation) {
       this.reservation.cancelled = true;
     }
+    this.launchFailure = undefined;
     await this.stopServer(force);
   }
 
@@ -1540,6 +1583,32 @@ export class ProcessManager {
     return this.adoptionScan;
   }
 
+  /** Is the server behind a `loading` lock there, or another window still busy launching it? */
+  private loadingLockAlive(lock: LockFile): boolean {
+    return this.lockPidIsOurs(lock) || !!this.freshAdoption(lock)?.pid || !!activeLaunchLock();
+  }
+
+  /**
+   * Clear the `loading` mark once the server answers. The launching window does
+   * that itself; this is for a server whose window was closed or reloaded while
+   * the model loaded.
+   */
+  private confirmLoaded(lock: LockFile): Promise<void> {
+    if (this.launchToken || activeLaunchLock()) return Promise.resolve();
+    this.loadedProbe ??= (async () => {
+      if (!(await this.isHttpReady(localEndpoint(lock.host, lock.port)))) return;
+      const current = this.readLock();
+      if (current?.loading && current.startedAt === lock.startedAt && !this.launchToken && !activeLaunchLock()) {
+        this.writeLock({ ...current, loading: undefined });
+      }
+    })()
+      .catch(() => undefined)
+      .finally(() => {
+        this.loadedProbe = undefined;
+      });
+    return this.loadedProbe;
+  }
+
   /**
    * {@link getStatus} after any pending port scan for a stale lock finished.
    * Pollers use this; `getStatus` itself never shells out.
@@ -1549,6 +1618,9 @@ export class ProcessManager {
       const lock = this.readLock();
       if (lock && !this.lockPidIsOurs(lock) && !this.freshAdoption(lock)) {
         await this.scanForAdoption(lock);
+      }
+      if (lock?.loading && !this.boot) {
+        await this.confirmLoaded(lock);
       }
     }
     return this.getStatus();
@@ -1614,6 +1686,7 @@ export class ProcessManager {
       if (this.launchChildPid) {
         await this.reapLaunchChild();
       }
+      this.noteLaunchFailure(undefined, e);
       throw e;
     } finally {
       this.launchChildPid = undefined;

@@ -210,6 +210,18 @@ async function downloadHttpFileUnlocked(options: HttpDownloadOptions): Promise<s
     }
   }
 
+  // Every byte is already here (stopped between the last byte and the rename).
+  // Asking for the rest would get a 416 and fetch the whole file again.
+  if (expectedSize && existing === expectedSize) {
+    if (!hash || hash.digest("hex") === expectedSha256) {
+      fs.renameSync(partial, dest);
+      return dest;
+    }
+    fs.unlinkSync(partial);
+    existing = 0;
+    hash = createHash("sha256");
+  }
+
   await new Promise<void>((resolve, reject) => {
     let settled = false;
     let idle: NodeJS.Timeout | undefined;

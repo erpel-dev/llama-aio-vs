@@ -434,7 +434,7 @@ const provider = new SettingsViewProvider(
   () => undefined,
   { get: () => undefined, update: async () => undefined }
 );
-provider.resolveWebviewView({ webview, onDidDispose: () => ({ dispose() {} }), visible: true }, {}, {});
+provider.resolveWebviewView({ webview, onDidDispose: () => ({ dispose() {} }), onDidChangeVisibility: () => ({ dispose() {} }), visible: true }, {}, {});
 
 const shim = `<script>
   window.__sent = [];

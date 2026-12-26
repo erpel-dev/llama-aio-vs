@@ -301,6 +301,8 @@ export class ConfigFile {
   private cache: AppConfig;
   /** Exact text of our own last write, so the watcher can ignore the echo. */
   private lastWritten = "";
+  /** `file` exists but could not be read: keep a copy before replacing it. */
+  private configUnreadable = false;
   private readonly profilesFile: string;
   private lastWrittenProfiles = "";
   /** The file on disk could not be read: keep a copy before replacing it. */
@@ -326,14 +328,26 @@ export class ConfigFile {
     return this.file;
   }
 
+  /** True while the config file on disk cannot be read and other values are in use. */
+  get unreadable(): boolean {
+    return this.configUnreadable;
+  }
+
+  /** Copy of an unreadable config file, made before its first replacement. */
+  get backupPath(): string {
+    return `${this.file}.bak`;
+  }
+
   private readFromDisk(): AppConfig {
     try {
       const text = fs.readFileSync(this.file, "utf8");
+      const config = normalizeConfig(JSON.parse(text) as Partial<AppConfig>);
       this.lastWritten = text;
-      return normalizeConfig(JSON.parse(text) as Partial<AppConfig>);
+      return config;
     } catch (err) {
       const code = (err as NodeJS.ErrnoException)?.code;
       if (code !== "ENOENT") {
+        this.configUnreadable = true;
         console.warn(
           `Llama AIO: could not read ${this.file}, falling back to defaults:`,
           err instanceof Error ? err.message : err
@@ -344,14 +358,8 @@ export class ConfigFile {
   }
 
   /** Undefined when the file is missing, unreadable, or unchanged since the last read. */
-  private readProfiles(): ProfileData | undefined {
-    let text: string;
-    try {
-      text = fs.readFileSync(this.profilesFile, "utf8");
-    } catch {
-      return undefined;
-    }
-    if (text === this.lastWrittenProfiles) return undefined;
+  private readProfiles(text = tryReadText(this.profilesFile)): ProfileData | undefined {
+    if (text === undefined || text === this.lastWrittenProfiles) return undefined;
     try {
       const data = normalizeProfileData(JSON.parse(text));
       this.lastWrittenProfiles = text;
@@ -426,10 +434,11 @@ export class ConfigFile {
     let next: AppConfig;
     let changed = false;
     try {
-      absorbed = this.syncFromDisk();
       if (createOnly && fs.existsSync(this.file)) {
+        absorbed = this.syncFromDisk();
         next = this.cache;
       } else {
+        absorbed = this.syncForSave();
         next = this.write(update(this.cache));
         changed = true;
       }
@@ -466,6 +475,10 @@ export class ConfigFile {
     }
     const text = `${JSON.stringify(config, null, 2)}\n`;
     if (text !== this.lastWritten) {
+      if (this.configUnreadable) {
+        fs.copyFileSync(this.file, this.backupPath);
+        this.configUnreadable = false;
+      }
       this.replaceFile(this.file, text);
       this.lastWritten = text;
     }
@@ -521,27 +534,45 @@ export class ConfigFile {
 
   /** Pull newer on-disk files into the cache without firing events. */
   private syncFromDisk(): boolean {
-    const profiles = this.readProfiles();
-    if (profiles) this.cache = { ...this.cache, profiles };
-    return this.syncConfigFromDisk() || !!profiles;
+    return this.absorb(tryReadText(this.file), tryReadText(this.profilesFile));
   }
 
-  private syncConfigFromDisk(): boolean {
-    let text: string;
-    try {
-      text = fs.readFileSync(this.file, "utf8");
-    } catch {
+  /**
+   * {@link syncFromDisk} for a save. The save replaces the files, so one that
+   * exists but cannot be read stops it: a peer's edit may be in there.
+   */
+  private syncForSave(): boolean {
+    const text = readText(this.file);
+    const profilesText = readText(this.profilesFile);
+    // Deleted: nothing is left to keep a copy of.
+    if (text === undefined) this.configUnreadable = false;
+    if (profilesText === undefined) this.profilesUnreadable = false;
+    return this.absorb(text, profilesText);
+  }
+
+  private absorb(text: string | undefined, profilesText: string | undefined): boolean {
+    const profiles = profilesText === undefined ? undefined : this.readProfiles(profilesText);
+    if (profiles) this.cache = { ...this.cache, profiles };
+    return this.absorbConfig(text) || !!profiles;
+  }
+
+  private absorbConfig(text: string | undefined): boolean {
+    if (text === undefined) {
       return false;
     }
     if (text === this.lastWritten) {
+      this.configUnreadable = false;
       return false;
     }
     try {
       this.cache = { ...normalizeConfig(JSON.parse(text) as Partial<AppConfig>), profiles: this.cache.profiles };
       this.lastWritten = text;
+      this.configUnreadable = false;
       return true;
     } catch (err) {
       // A peer may be mid-write with a non-atomic editor; the next event wins.
+      // If one of our own writes comes first, it keeps a copy of this text.
+      this.configUnreadable = true;
       console.warn(
         "Llama AIO: ignoring unparseable config change:",
         err instanceof Error ? err.message : err
@@ -588,6 +619,26 @@ export class ConfigFile {
 
 interface Disposable {
   dispose(): void;
+}
+
+/** Undefined when the file does not exist; any other read error is thrown. */
+function readText(file: string): string | undefined {
+  try {
+    return fs.readFileSync(file, "utf8");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return undefined;
+    const reason = err instanceof Error ? err.message : String(err);
+    throw new Error(`Nothing was saved, because ${file} could not be read: ${reason}`, { cause: err });
+  }
+}
+
+/** Undefined when the file is missing or cannot be read right now. */
+function tryReadText(file: string): string | undefined {
+  try {
+    return readText(file);
+  } catch {
+    return undefined;
+  }
 }
 
 /** Where the shared configuration lives, for logs and "reveal in folder". */
