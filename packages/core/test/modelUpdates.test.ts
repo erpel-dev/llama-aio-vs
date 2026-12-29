@@ -59,6 +59,7 @@ function setup(t: TestContext, hub: FakeHub, local: string | Files = "AAAA") {
 
 /** Pretend the download manager fetched and verified every part. */
 async function download(updates: ModelUpdates, model: string, contents: string[], keepOld = true) {
+  await updates.compare(model); // Only an identified file may be replaced.
   const version = updates.resultFor(model)!.remote!;
   const staged = await updates.stage(model, version, keepOld);
   staged.parts.forEach((part, i) => fs.writeFileSync(part.staged, contents[i]!));
@@ -276,7 +277,7 @@ describe("replacing a model with its new version", () => {
 
   it("never swaps in an incomplete file", async (t) => {
     const { updates, model } = setup(t, hub());
-    await updates.check([model]);
+    await updates.compare(model);
     const staged = await updates.stage(model, updates.resultFor(model)!.remote!, true);
     await assert.rejects(updates.markReady(model), /missing or incomplete/);
     await updates.swap(model);
@@ -329,6 +330,117 @@ describe("replacing a model with its new version", () => {
     assert.deepEqual(content(repoDir), ["HEAD-2", "BODY-2"]);
     const [kept] = again.record(model).kept!;
     assert.deepEqual(kept!.parts.map((part) => fs.readFileSync(part.file, "utf8")), ["head", "body"]);
+    assert.ok(kept!.version, "the old version is still known by its checksum");
+  });
+
+  it("undoes an interrupted swap whose remaining new file is damaged", async (t) => {
+    const { updates, model, repoDir, create, stateFile } = setup(t, split(), { [a]: "head", [b]: "body" });
+    const staged = await download(updates, model, ["HEAD-2", "BODY-2"], false);
+    const data = JSON.parse(fs.readFileSync(stateFile, "utf8"));
+    data.models[model].staged.swapping = ".previous-crash";
+    fs.writeFileSync(stateFile, JSON.stringify(data));
+    const [one, two] = staged.parts;
+    fs.renameSync(one!.dest, `${one!.dest}.previous-crash`);
+    fs.renameSync(one!.staged, one!.dest);
+    fs.writeFileSync(two!.staged, "BODY-x");
+    await assert.rejects(create().swap(model), /no longer matches its checksum/);
+    assert.deepEqual(content(repoDir), ["head", "body"]);
+    assert.deepEqual(updates.readyToSwap(), []);
+  });
+
+  it("does not delete a part that was replaced while its swap was interrupted", async (t) => {
+    const { updates, model, repoDir, create, stateFile } = setup(t, split(), { [a]: "head", [b]: "body" });
+    const staged = await download(updates, model, ["HEAD-2", "BODY-2"], false);
+    const data = JSON.parse(fs.readFileSync(stateFile, "utf8"));
+    data.models[model].staged.swapping = ".previous-crash";
+    fs.writeFileSync(stateFile, JSON.stringify(data));
+    const [one, two] = staged.parts;
+    fs.renameSync(one!.dest, `${one!.dest}.previous-crash`);
+    fs.renameSync(one!.staged, one!.dest);
+    fs.writeFileSync(two!.dest, "mine");
+    await create().swap(model);
+    assert.deepEqual(content(repoDir), ["HEAD-2", "BODY-2"]);
+    assert.deepEqual(create().record(model).kept![0]!.parts.map((part) => fs.readFileSync(part.file, "utf8")), ["head", "mine"]);
+  });
+
+  it("does not swap in a new version that changed after it was verified", async (t) => {
+    const { updates, model, create } = setup(t, hub());
+    const staged = await download(updates, model, ["CCCCCC"], false);
+    fs.writeFileSync(staged.parts[0]!.staged, "CCCCCx");
+    await assert.rejects(create().swap(model), /no longer matches its checksum/);
+    assert.equal(fs.readFileSync(model, "utf8"), "AAAA");
+    assert.deepEqual(updates.readyToSwap(), [], "it has to be downloaded again");
+    // The same bytes with a new time are read again, and fine.
+    fs.writeFileSync(staged.parts[0]!.staged, "CCCCCC");
+    await updates.markReady(model);
+    fs.utimesSync(staged.parts[0]!.staged, 1, 1);
+    await updates.swap(model);
+    assert.equal(fs.readFileSync(model, "utf8"), "CCCCCC");
+    assert.equal(updates.localVersionId(model), sum("CCCCCC"));
+  });
+
+  it("checks every part of a split model before it moves the first", async (t) => {
+    const { updates, model, repoDir } = setup(t, split(), { [a]: "head", [b]: "body" });
+    const staged = await download(updates, model, ["HEAD-2", "BODY-2"], false);
+    fs.writeFileSync(staged.parts[1]!.staged, "BODY-x");
+    await assert.rejects(updates.swap(model), /no longer matches its checksum/);
+    assert.deepEqual(content(repoDir), ["head", "body"]);
+  });
+
+  it("leaves a file alone that was replaced while the update waited", async (t) => {
+    const { updates, model, repoDir } = setup(t, hub());
+    await download(updates, model, ["CCCCCC"], false);
+    assert.equal(updates.stagedChanged(model), false);
+    fs.writeFileSync(model, "mine");
+    assert.equal(updates.stagedChanged(model), true);
+    await assert.rejects(updates.swap(model), /changed after this update was started/);
+    assert.equal(fs.readFileSync(model, "utf8"), "mine");
+    // A fresh review: this one is no published version, so nothing may replace it.
+    const remote = updates.resultFor(model)?.remote ?? { id: sum("CCCCCC"), sizeBytes: 6, parts: [{ path: FILE, size: 6, sha256: sum("CCCCCC") }] };
+    await updates.compare(model);
+    assert.equal(updates.resultFor(model)!.status, "unknown-version");
+    await assert.rejects(updates.stage(model, remote, false), /not identified/);
+    // Back to the old version: the finished download is used without fetching it again.
+    fs.writeFileSync(model, "AAAA");
+    await updates.compare(model);
+    assert.equal((await updates.stage(model, remote, false)).state, "ready");
+    await updates.swap(model);
+    assert.equal(fs.readFileSync(model, "utf8"), "CCCCCC");
+    assert.deepEqual(fs.readdirSync(repoDir), [FILE]);
+  });
+
+  it("replaces nothing that was only recognised by its size", async (t) => {
+    const { updates, model } = setup(t, hub(), "AAAx");
+    await updates.check([model]);
+    const result = updates.resultFor(model)!;
+    assert.deepEqual([result.status, result.byChecksum], ["update", false]);
+    await assert.rejects(updates.stage(model, result.remote!, false), /not identified/);
+    await updates.compare(model);
+    assert.equal(updates.resultFor(model)!.status, "unknown-version");
+  });
+
+  it("refuses a split model with a part that is a link to another folder", async (t) => {
+    const { updates, model, dir, repoDir } = setup(t, split(), { [a]: "head" });
+    const target = path.join(dir, "elsewhere.gguf");
+    fs.writeFileSync(target, "body");
+    fs.symlinkSync(target, path.join(repoDir, b));
+    await updates.compare(model);
+    const { remote, status } = updates.resultFor(model)!;
+    assert.equal(status, "update");
+    assert.equal(updates.canReplace(model), false);
+    await assert.rejects(updates.stage(model, remote!, false), /Llama AIO models folder/);
+    assert.equal(fs.readFileSync(target, "utf8"), "body");
+  });
+
+  it("refuses the swap when a part was turned into a link after the download", async (t) => {
+    const { updates, model, dir, repoDir } = setup(t, split(), { [a]: "head", [b]: "body" });
+    await download(updates, model, ["HEAD-2", "BODY-2"], false);
+    const target = path.join(dir, "elsewhere.gguf");
+    fs.renameSync(path.join(repoDir, b), target); // Same file, same stamp.
+    fs.symlinkSync(target, path.join(repoDir, b));
+    await assert.rejects(updates.swap(model), /Llama AIO models folder/);
+    assert.deepEqual(content(repoDir), ["head", "body"]);
+    assert.equal(fs.readFileSync(target, "utf8"), "body");
   });
 
   it("refuses to replace a file outside the Llama AIO folder", async (t) => {

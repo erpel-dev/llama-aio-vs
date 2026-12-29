@@ -47,6 +47,8 @@ export type ModelUpdateItem = {
   loaded: boolean;
   /** In the Llama AIO models folder. Files of other apps are never replaced. */
   owned: boolean;
+  /** In that folder, but some part is a link to a file elsewhere: it cannot be updated. */
+  linked: boolean;
   source: string;
   repo?: string;
   repoUrl?: string;
@@ -64,6 +66,8 @@ export type ModelUpdateItem = {
     restore: boolean;
     date?: string;
     problem?: string;
+    /** The local file is no longer the one this was downloaded to replace. */
+    changed: boolean;
   };
   /** Older versions still on disk. */
   kept: Array<{ id: string; date?: string; sizeLabel: string; seen: boolean }>;
@@ -82,7 +86,7 @@ export type ModelUpdatesView = {
 
 export type ModelUpdateAction = { type: "modelUpdate" } & (
   | { action: "check" }
-  | { action: "review" | "stopCompare" | "hide" | "skip" | "unskip" | "never" | "watch" | "find" | "discard" | "swap" | "seen"; path: string }
+  | { action: "review" | "stopCompare" | "hide" | "skip" | "unskip" | "never" | "watch" | "find" | "discard" | "swap" | "recheck" | "seen"; path: string }
   | { action: "compare"; paths: string[] }
   | { action: "update"; path: string; keepOld: boolean }
   | { action: "updateAll" }

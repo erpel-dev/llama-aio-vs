@@ -85,6 +85,8 @@ export interface StagedUpdate {
   state: "downloading" | "ready";
   version: ModelVersion;
   parts: Array<{ dest: string; staged: string; size: number; sha256: string }>;
+  /** Stamps of the files to be replaced, in the order of `parts`, from when they were identified. */
+  originals?: string[];
   keepOld: boolean;
   /** An older version being put back, rather than a download. */
   restore?: boolean;
@@ -310,6 +312,19 @@ export class ModelUpdates {
     if (at && sum) await this.mutate((data) => void (data.checksums[path.resolve(filePath)] = { stamp: at.stamp, sha256: sum }));
   }
 
+  /** The checksum of a file as it is now; reads the file only when it is not known. */
+  private async checksumOf(filePath: string, options: { signal?: AbortSignal; onBytes?: (bytes: number) => void } = {}): Promise<string | undefined> {
+    const known = this.knownChecksum(this.read(), filePath);
+    if (known) return known;
+    const before = fileStamp(filePath)?.stamp;
+    if (!before) return undefined;
+    const sha256 = await fileSha256(filePath, options);
+    // A file that changed while it was read has no meaningful checksum.
+    if (fileStamp(filePath)?.stamp !== before) return undefined;
+    await this.rememberChecksum(filePath, sha256);
+    return sha256;
+  }
+
   private knownChecksum(data: ModelUpdateData, filePath: string): string | undefined {
     const known = data.checksums[path.resolve(filePath)];
     if (known && known.stamp === fileStamp(filePath)?.stamp) return known.sha256;
@@ -472,12 +487,7 @@ export class ModelUpdates {
 
   /** Read the files whose checksum decides, then check the model again. */
   async compare(modelPath: string, options: { signal?: AbortSignal; onBytes?: (bytes: number) => void } = {}): Promise<void> {
-    for (const part of this.localParts(this.read(), modelPath)) {
-      if (part.sha256 || !part.stamp) continue;
-      const sha256 = await fileSha256(part.file, options);
-      // A file that changed while it was read has no meaningful checksum.
-      if (fileStamp(part.file)?.stamp === part.stamp) await this.rememberChecksum(part.file, sha256);
-    }
+    for (const file of listShardPaths(modelPath)) await this.checksumOf(file, options);
     const { failed } = await this.check([modelPath], { signal: options.signal });
     if (failed[0]) throw new Error(failed[0].message);
   }
@@ -525,13 +535,23 @@ export class ModelUpdates {
 
   // ------------------------------------------------------- download and swap
 
+  /** Every part really is in the Llama AIO models folder, not just linked from it. */
+  canReplace(modelPath: string): boolean {
+    const { modelsDir } = this.place();
+    return [modelPath, ...listShardPaths(modelPath)].every((file) => isOwnedModelPath(file, modelsDir));
+  }
+
   /**
    * Prepare a download of `version`: where its files go until they are
    * verified. The names do not end in `.gguf`, so no app takes them for models.
+   * The local file must be a published version by its checksum: one that only
+   * has the size of a version may hold the user's own edits.
    */
   async stage(modelPath: string, version: ModelVersion, keepOld: boolean): Promise<StagedUpdate> {
-    if (!isOwnedModelPath(modelPath, this.place().modelsDir)) {
-      throw new Error("Only files in the Llama AIO models folder are replaced.");
+    if (!this.canReplace(modelPath)) throw new Error("Only files in the Llama AIO models folder are replaced.");
+    const result = this.resultFor(modelPath);
+    if (result?.status !== "update" || !result.byChecksum || result.remote?.id !== version.id) {
+      throw new Error("The local file was not identified by its checksum as an older version.");
     }
     const local = listShardPaths(modelPath);
     if (local.length !== version.parts.length) throw new Error("The new version is split into a different number of files.");
@@ -539,6 +559,7 @@ export class ModelUpdates {
       state: "downloading",
       version,
       keepOld,
+      originals: local.map((file) => fileStamp(file)?.stamp ?? ""),
       parts: version.parts.map((part, i) => {
         const dest = canonicalModelPath(local[i]!);
         return { dest, staged: `${dest}.update-${part.sha256.slice(0, 8)}`, size: part.size, sha256: part.sha256 };
@@ -547,7 +568,12 @@ export class ModelUpdates {
     const earlier = this.record(modelPath).staged;
     if (earlier?.swapping) throw new Error("The files of this model are being replaced right now.");
     if (earlier && earlier.version.id !== version.id) await this.discardStaged(modelPath);
-    else if (earlier?.state === "ready") return earlier;
+    else if (earlier?.state === "ready") {
+      // Downloaded before, for a local file that may have been another one.
+      const ready = { ...earlier, keepOld, originals: staged.originals };
+      await this.edit(modelPath, (record) => void (record.staged = ready));
+      return ready;
+    }
     await this.edit(modelPath, (record) => {
       record.staged = staged;
       delete record.skipped;
@@ -557,24 +583,46 @@ export class ModelUpdates {
 
   setKeepOld(modelPath: string, keepOld: boolean): Promise<void> {
     return this.edit(modelPath, (record) => {
-      if (record.staged && !record.staged.swapping) record.staged.keepOld = keepOld;
+      if (record.staged && !record.staged.swapping && !record.staged.restore) record.staged.keepOld = keepOld;
     });
+  }
+
+  /** The local file is not the one that the waiting version was meant to replace. */
+  stagedChanged(modelPath: string, data = this.read()): boolean {
+    const staged = data.models[modelKey(modelPath)]?.staged;
+    return staged?.state === "ready" && !staged.swapping && !this.originalsUnchanged(staged);
+  }
+
+  private originalsUnchanged(staged: StagedUpdate): boolean {
+    return !!staged.originals && staged.parts.every((part, i) => (fileStamp(part.dest)?.stamp ?? "") === staged.originals![i]);
+  }
+
+  /**
+   * Check the waiting files against their checksums; reads only those that
+   * changed since they were verified. Returns the stamps they were checked with.
+   */
+  private async verifyStaged(staged: StagedUpdate): Promise<Map<string, string>> {
+    const stamps = new Map<string, string>();
+    for (const part of staged.parts) {
+      if (staged.swapping && !exists(part.staged)) continue; // Moved before the interruption.
+      const at = fileStamp(part.staged);
+      if (at?.size !== part.size) throw new Error(`${path.basename(part.staged)} is missing or incomplete.`);
+      // An older version that was kept without ever being identified has no checksum to match.
+      if (part.sha256 && (await this.checksumOf(part.staged)) !== part.sha256) {
+        throw new Error(`${path.basename(part.staged)} changed after its download and no longer matches its checksum.`);
+      }
+      stamps.set(part.staged, at.stamp);
+    }
+    return stamps;
   }
 
   /** Every part was downloaded and matched its checksum. */
   async markReady(modelPath: string): Promise<void> {
     const staged = this.record(modelPath).staged;
     if (!staged) throw new Error("This update was cancelled.");
-    for (const part of staged.parts) {
-      if (fileStamp(part.staged)?.size !== part.size) throw new Error(`${path.basename(part.staged)} is missing or incomplete.`);
-    }
-    await this.edit(modelPath, (record, data) => {
-      if (!record.staged) return;
-      record.staged.state = "ready";
-      for (const part of staged.parts) {
-        const at = fileStamp(part.staged);
-        if (at) data.checksums[path.resolve(part.staged)] = { stamp: at.stamp, sha256: part.sha256 };
-      }
+    await this.verifyStaged(staged);
+    await this.edit(modelPath, (record) => {
+      if (record.staged) record.staged.state = "ready";
     });
   }
 
@@ -607,7 +655,8 @@ export class ModelUpdates {
   /**
    * Put a complete new version in place. The path stays the same, so settings
    * and profiles stay with it. Either every part is swapped or none is; a swap
-   * that a crash interrupted is finished by the next call.
+   * that a crash interrupted is finished by the next call. Both the new files
+   * and the ones they replace must still be the ones that were checked.
    */
   async swap(modelPath: string): Promise<void> {
     if (this.record(modelPath).staged?.state !== "ready") return;
@@ -627,15 +676,31 @@ export class ModelUpdates {
     if (staged?.state !== "ready") return;
     const suffix = staged.swapping ?? `.previous-${Date.now().toString(36)}`;
     const oldFile = (dest: string) => `${dest}${suffix}`;
+    let verified: Map<string, string>;
+    try {
+      verified = await this.verifyStaged(staged);
+    } catch (err) {
+      if (staged.swapping) this.rollBack(staged.parts, oldFile);
+      await this.edit(modelPath, (record) => {
+        delete record.staged?.swapping;
+        // The current file is fine; only the new one has to be fetched again.
+        if (record.staged && !record.staged.restore) record.staged.state = "downloading";
+      });
+      throw err;
+    }
     const before = this.read();
-    const oldSums = staged.parts.map((part) => this.knownChecksum(before, part.dest));
     const oldResult = this.resultFor(modelPath, before);
-    if (!staged.swapping) {
-      for (const part of staged.parts) {
-        if (fileStamp(part.staged)?.size !== part.size) {
-          throw new Error(`${path.basename(part.staged)} is missing or incomplete.`);
-        }
+    const requireUnchanged = () => {
+      const { modelsDir } = this.place();
+      if (!staged.parts.every((part) => isOwnedModelPath(part.dest, modelsDir))) {
+        throw new Error("Only files in the Llama AIO models folder are replaced.");
       }
+      if (!this.originalsUnchanged(staged)) {
+        throw new Error("The model file changed after this update was started, so it was not replaced.");
+      }
+    };
+    if (!staged.swapping) {
+      requireUnchanged();
       await this.edit(modelPath, (record) => {
         if (record.staged) record.staged.swapping = suffix;
       });
@@ -646,8 +711,16 @@ export class ModelUpdates {
       undo.push(() => fs.renameSync(to, from));
     };
     try {
+      // Again, with nothing awaited between this and the first rename.
+      if (!staged.swapping) requireUnchanged();
+      for (const [file, stamp] of verified) {
+        if (fileStamp(file)?.stamp !== stamp) throw new Error(`${path.basename(file)} changed while it was being checked.`);
+      }
       for (const part of staged.parts) {
         if (!exists(part.staged)) continue; // Moved before the interruption.
+        if (exists(part.dest) && exists(oldFile(part.dest))) {
+          throw new Error(`${path.basename(part.dest)} was added while its update was interrupted. Move it elsewhere and try again.`);
+        }
         if (exists(part.dest) && !exists(oldFile(part.dest))) rename(part.dest, oldFile(part.dest));
         rename(part.staged, part.dest);
       }
@@ -659,15 +732,22 @@ export class ModelUpdates {
     }
     const old = staged.parts.map((part) => ({ dest: part.dest, file: oldFile(part.dest) })).filter((part) => exists(part.file));
     // Deleting is the last step: until here the old version can be put back.
-    if (!staged.keepOld) for (const part of old) await fs.promises.rm(part.file, { force: true });
+    // Only what the user agreed to lose is deleted, also after an interruption.
+    const agreed = old.length === staged.parts.length && old.every((part, i) => fileStamp(part.file)?.stamp === staged.originals?.[i]);
+    const keepOld = staged.keepOld || !agreed;
+    if (!keepOld) for (const part of old) await fs.promises.rm(part.file, { force: true });
     await this.edit(modelPath, (record, data) => {
-      const moveSum = (from: string, to: string, sha256: string | undefined) => {
+      // A renamed file keeps its stamp. If it differs, nobody knows the checksum.
+      const moveSum = (from: string, to: string) => {
+        const known = data.checksums[path.resolve(from)];
         delete data.checksums[path.resolve(from)];
-        const at = fileStamp(to);
-        if (at && sha256) data.checksums[path.resolve(to)] = { stamp: at.stamp, sha256 };
+        delete data.checksums[path.resolve(to)];
+        if (known && known.stamp === fileStamp(to)?.stamp) data.checksums[path.resolve(to)] = known;
       };
-      if (staged.keepOld && old.length === staged.parts.length) {
-        const known = oldSums.every((sum): sum is string => !!sum) ? oldSums : undefined;
+      if (keepOld && old.length === staged.parts.length) {
+        old.forEach((part) => moveSum(part.dest, part.file));
+        const sums = old.map((part) => data.checksums[path.resolve(part.file)]?.sha256);
+        const known = sums.every((sum): sum is string => !!sum) ? sums : undefined;
         const kept = keptFrom(undefined, old);
         kept.date = oldResult?.localDate;
         if (known) {
@@ -679,9 +759,8 @@ export class ModelUpdates {
           };
         }
         (record.kept ??= []).push(kept);
-        old.forEach((part, i) => moveSum(part.dest, part.file, oldSums[i]));
       }
-      staged.parts.forEach((part) => moveSum(part.staged, part.dest, part.sha256 || undefined));
+      staged.parts.forEach((part) => moveSum(part.staged, part.dest));
       const stamp = staged.parts.map((part) => fileStamp(part.dest)?.stamp ?? "").join("|");
       const remote = oldResult?.remote ?? record.result?.remote;
       if (record.result && remote) {
@@ -691,13 +770,27 @@ export class ModelUpdates {
         else if (staged.restore) record.skipped = remote.id;
         record.result = {
           ...record.result, remote, status: current ? "current" : "update", localDate: staged.version.date, stamp,
-          byChecksum: staged.parts.every((part) => part.sha256),
+          byChecksum: staged.parts.every((part) => data.checksums[path.resolve(part.dest)]?.sha256 === part.sha256),
         };
+        // The new file is known by its checksum or, for an unidentified kept version, not at all.
+        if (!record.result.byChecksum && staged.parts.every((part) => part.sha256)) delete record.result;
       }
       delete record.staged;
     });
     for (const part of staged.parts) invalidateModelCapabilitiesCache(part.dest);
     invalidateModelLibraryCache();
+  }
+
+  /** Undo the part of an interrupted swap that was done. */
+  private rollBack(parts: StagedUpdate["parts"], oldFile: (dest: string) => string): void {
+    for (const part of parts) {
+      if (!exists(oldFile(part.dest))) continue;
+      if (exists(part.dest)) {
+        if (exists(part.staged)) throw new Error(`${path.basename(part.dest)} was added while its update was interrupted. Move it elsewhere and try again.`);
+        fs.renameSync(part.dest, part.staged);
+      }
+      fs.renameSync(oldFile(part.dest), part.dest);
+    }
   }
 
   /** Go back to a version that was kept: it takes the place of the current one at the next {@link swap}. */
@@ -716,6 +809,7 @@ export class ModelUpdates {
       }));
       current.staged = {
         state: "ready", restore: true, keepOld: true, parts,
+        originals: parts.map((part) => fileStamp(part.dest)?.stamp ?? ""),
         version: kept.version ?? {
           id: `kept-${kept.id}`, sizeBytes: kept.sizeBytes, date: kept.date,
           parts: parts.map((part) => ({ path: listingBaseName(part.dest), size: part.size, sha256: "" })),

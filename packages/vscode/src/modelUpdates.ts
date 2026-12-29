@@ -70,6 +70,11 @@ export class ModelUpdateController {
   /** Models with an update request that is being worked on in this window. */
   private readonly running = new Set<string>();
   private postTimer?: ReturnType<typeof setTimeout>;
+  /** Model files are read one after another; Stop also drops the ones that wait. */
+  private reads: Promise<unknown> = Promise.resolve();
+  private readStops = 0;
+  /** Verified checksums that are being written down. */
+  private remembering: Promise<unknown> = Promise.resolve();
 
   constructor(
     private readonly hf: HuggingFaceClient,
@@ -84,7 +89,8 @@ export class ModelUpdateController {
     }), stateFile);
     // Every checksum the downloader verifies is one the user need not wait for later.
     downloadManager.onVerified = (dest, sha256) => {
-      void this.updates.rememberChecksum(dest, sha256).catch(() => undefined);
+      const saved = this.updates.rememberChecksum(dest, sha256).catch(() => undefined);
+      this.remembering = Promise.all([this.remembering, saved]);
     };
   }
 
@@ -128,6 +134,12 @@ export class ModelUpdateController {
       load?.mmprojPath, load?.draftModelPath, load?.plePath].filter((file): file is string => !!file);
   }
 
+  /** The library lists it under the Llama AIO folder, but replacing it would write somewhere else. */
+  private isLinked(model: string): boolean {
+    const inside = path.relative(path.resolve(this.modelsDir()), path.resolve(model));
+    return !!inside && inside.split(path.sep)[0] !== ".." && !path.isAbsolute(inside) && !this.updates.canReplace(model);
+  }
+
   private item(model: Tracked, data: ModelUpdateData, inUse: string[]): ModelUpdateItem {
     const record = data.models[path.resolve(model.path)] ?? {};
     const result = this.updates.resultFor(model.path, data);
@@ -145,6 +157,7 @@ export class ModelUpdateController {
       selected: sameModelFile(model.path, this.store.getState().selectedModelPath),
       loaded: inUse.some((file) => sameModelFile(file, model.path)),
       owned: model.owned,
+      linked: this.isLinked(model.path),
       source: model.source,
       repo: source?.modelId,
       repoUrl: source && huggingfaceModelPage(source.modelId),
@@ -161,6 +174,7 @@ export class ModelUpdateController {
         keepOld: staged.keepOld,
         restore: !!staged.restore,
         date: staged.version.date,
+        changed: this.updates.stagedChanged(model.path, data),
         problem: this.swapProblems.get(path.resolve(model.path)),
       },
       kept: (record.kept ?? []).filter((kept) => kept.parts.some((part) => fs.existsSync(part.file)))
@@ -251,8 +265,15 @@ export class ModelUpdateController {
     }
   }
 
-  private async compare(paths: string[]): Promise<void> {
-    if (this.comparing) return;
+  /** Read the files whose checksum is not known and check them again. False when the user stopped it. */
+  private compare(paths: string[]): Promise<boolean> {
+    const stops = this.readStops;
+    const run = this.reads.then(() => stops === this.readStops && this.readAndCheck(paths));
+    this.reads = run.catch(() => undefined);
+    return run;
+  }
+
+  private async readAndCheck(paths: string[]): Promise<boolean> {
     const total = paths.reduce((sum, file) => sum + this.updates.bytesToCompare(file), 0);
     const job = (this.comparing = { name: "", done: 0, total, abort: new AbortController() });
     try {
@@ -267,8 +288,10 @@ export class ModelUpdateController {
           },
         });
       }
+      return true;
     } catch (e) {
       if (!job.abort.signal.aborted) throw e;
+      return false;
     } finally {
       this.comparing = undefined;
       await this.postView();
@@ -289,8 +312,11 @@ export class ModelUpdateController {
   private async run(msg: ModelUpdateAction): Promise<void> {
     switch (msg.action) {
       case "check": await this.check(); return;
-      case "compare": return this.compare(await this.known(msg.paths));
-      case "stopCompare": this.comparing?.abort.abort(); return;
+      case "compare": await this.compare(await this.known(msg.paths)); return;
+      case "stopCompare":
+        this.readStops++;
+        this.comparing?.abort.abort();
+        return;
       case "updateAll": return this.updateAll();
     }
     const [model] = await this.known([msg.path]);
@@ -315,6 +341,10 @@ export class ModelUpdateController {
       case "discard": await this.discard(model); break;
       case "keepOld": await this.updates.setKeepOld(model, msg.keepOld); break;
       case "swap": await this.trySwap(model); break;
+      case "recheck":
+        await this.compare([model]);
+        await this.postView();
+        return this.review(model);
       case "seen": await this.updates.markSeen(model); break;
       case "restore":
         await this.updates.restore(model, msg.id);
@@ -455,12 +485,23 @@ export class ModelUpdateController {
       // The repository may have changed since the check.
       const { failed } = await this.updates.check([model]);
       if (failed[0]) throw new Error(failed[0].message);
-      const result = this.updates.resultFor(model);
+      const owned = this.updates.canReplace(model);
+      if (!owned && this.isLinked(model)) {
+        throw new Error(`${path.basename(model)} is a link to a file outside the Llama AIO folder, so it is not replaced.`);
+      }
+      let result = this.updates.resultFor(model);
+      // The size alone does not tell an older version from one the user edited.
+      if (owned && result?.status === "update" && !result.byChecksum) {
+        if (!(await this.compare([model]))) return;
+        result = this.updates.resultFor(model);
+      }
       if (result?.status !== "update" || !result.remote || !result.source) {
-        void vscode.window.showInformationMessage(`Llama AIO: there is no update for ${path.basename(model)} any more.`);
+        void vscode.window.showInformationMessage(result?.status === "unknown-version"
+          ? `Llama AIO: ${path.basename(model)} matches no version in its repository. It may have been edited, so it was not updated.`
+          : `Llama AIO: there is no update for ${path.basename(model)} any more.`);
         return;
       }
-      if (isOwnedModelPath(model, this.modelsDir())) await this.replace(model, result.source.modelId, result.remote, keepOld);
+      if (owned) await this.replace(model, result.source.modelId, result.remote, keepOld);
       else await this.downloadBeside(model, result.source.modelId, result.remote);
     } finally {
       this.running.delete(key);
@@ -480,8 +521,10 @@ export class ModelUpdateController {
         if (e instanceof DownloadAbortError) await this.discard(model);
         throw e;
       }
+      await this.remembering;
       await this.updates.markReady(model);
     }
+    this.swapProblems.delete(path.resolve(model));
     await this.trySwap(model);
   }
 
@@ -514,7 +557,7 @@ export class ModelUpdateController {
     const data = this.updates.read();
     const inUse = this.filesInUse();
     const todo = (await this.tracked()).map((model) => this.item(model, data, inUse))
-      .filter((item) => item.status === "update" && !item.skipped && (!item.stage || item.stage.state === "stopped"));
+      .filter((item) => item.status === "update" && !item.skipped && !item.linked && (!item.stage || item.stage.state === "stopped"));
     if (!todo.length) return;
     const keep = "Update and keep old versions";
     const drop = "Update and delete old versions";
@@ -525,7 +568,7 @@ export class ModelUpdateController {
       {
         modal: true,
         detail: todo.map((item) => `${item.name} · ${item.next?.sizeLabel}`).join("\n") +
-          "\n\nEach file is replaced only after its download passes its checksum." +
+          "\n\nEach file is replaced only after its download passes its checksum. Files whose own checksum is not known yet are read first; one that matches no published version is left alone." +
           (others ? ` ${others === 1 ? "One file belongs" : `${others} files belong`} to another app and stays as it is; the new version is saved in the Llama AIO folder.` : ""),
       },
       keep, drop);
@@ -603,7 +646,9 @@ export class ModelUpdateController {
   /** No server runs and one is about to start. The old version still works, so nothing here stops the start. */
   async beforeLaunch(): Promise<void> {
     for (const model of this.updates.readyToSwap()) {
-      if (!(await this.swap(model))) {
+      const known = this.swapProblems.get(path.resolve(model));
+      // The library keeps showing the problem; say it once.
+      if (!(await this.swap(model)) && known !== this.swapProblems.get(path.resolve(model))) {
         void vscode.window.showWarningMessage(
           `Llama AIO: the new version of ${path.basename(model)} could not replace the old one, which stays in use. ${this.swapProblems.get(path.resolve(model))}`);
       }

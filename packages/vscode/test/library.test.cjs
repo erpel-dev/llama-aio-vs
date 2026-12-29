@@ -167,7 +167,7 @@ it('offers only download actions that do something in each state', () => {
 });
 
 const updateItem = (over = {}) => ({ path: '/models/a.gguf', name: 'a.gguf', status: 'update', skipped: false, noticeHidden: false,
-  selected: true, loaded: true, owned: true, source: 'Llama AIO', repo: 'acme/A', repoUrl: 'https://huggingface.co/acme/A',
+  selected: true, loaded: true, owned: true, linked: false, source: 'Llama AIO', repo: 'acme/A', repoUrl: 'https://huggingface.co/acme/A',
   sizeBytes: 1000, sizeLabel: '1.0 GB', date: '2025-04-29T12:00:00.000Z', checksum: 'aaaaaaaaaa', compareBytes: 0, kept: [],
   next: { id: 'n1', date: '2025-06-23T12:00:00.000Z', sizeBytes: 2 * 1024 ** 3, sizeLabel: '2.0 GB', checksum: 'bbbbbbbbbb' }, ...over });
 function withUpdates(...items) {
@@ -237,6 +237,21 @@ it('offers a reload only while the server uses the old file', () => {
   t.show([updateItem({ stage, loaded: false })]);
   assert.doesNotMatch(t.box(), /upd-reload/);
   assert.match(t.box(), /Replace now/);
+});
+
+it('asks for a new review when the model file changed, and does not offer linked files', () => {
+  const stage = { state: 'ready', keepOld: true, restore: false, changed: true };
+  const t = withUpdates(updateItem({ stage, status: 'unchecked', loaded: false }));
+  assert.match(t.box(), /Your model file changed/);
+  assert.doesNotMatch(t.box(), /upd-swap|upd-reload/);
+  t.click('upd-recheck', { 'data-path': '/models/a.gguf' });
+  assert.deepEqual({ ...t.messages.at(-1) }, { type: 'modelUpdate', action: 'recheck', path: '/models/a.gguf' });
+  t.show([updateItem({ stage, loaded: false })]);
+  assert.match(t.box(), /upd-update/);
+  t.click('upd-close');
+  t.show([updateItem({ owned: false, linked: true })]);
+  assert.equal(t.notice(), '');
+  assert.doesNotMatch(t.box(), /upd-all/);
 });
 
 it('groups the results of a check, and links an unknown file', () => {

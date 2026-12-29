@@ -230,6 +230,86 @@ describe("updating a model", () => {
     assert.ok(fs.readFileSync(model).equals(NEW));
   });
 
+  it("reads the local file before replacing it, and leaves an edited one alone", async (t) => {
+    const edited = Buffer.from(OLD); edited[edited.length - 1] = 7;
+    const { controller, model, served, folder, item } = await setup(t, { local: edited });
+    await controller.check();
+    assert.equal(item().status, "update", "the daily check only knows the size");
+    await controller.handle({ type: "modelUpdate", action: "update", path: model, keepOld: false });
+    assert.match(said.at(-1).message, /matches no version/);
+    assert.equal(item().status, "unknown-version");
+
+    // Update all takes the same way.
+    fs.writeFileSync(model, edited);
+    await controller.check();
+    answer = "Update and delete old versions";
+    await controller.handle({ type: "modelUpdate", action: "updateAll" });
+    assert.ok(said.some((s) => /Download 1 new version/.test(s.message)));
+    assert.ok(fs.readFileSync(model).equals(edited));
+    assert.deepEqual(fs.readdirSync(folder), [FILE]);
+    assert.deepEqual(served.requests, []);
+  });
+
+  it("does not install a waiting download that was changed, and offers to fetch it again", async (t) => {
+    const { controller, model, server, folder, item } = await setup(t);
+    await controller.check();
+    server.status = { running: true, modelPath: model };
+    await controller.handle({ type: "modelUpdate", action: "update", path: model, keepOld: false });
+    const staged = path.join(folder, fs.readdirSync(folder).find((name) => name.includes(".update-")));
+    const damaged = Buffer.from(NEW); damaged[damaged.length - 1] = 9;
+    fs.writeFileSync(staged, damaged);
+    server.status = { running: false };
+    await controller.resume();
+    assert.ok(fs.readFileSync(model).equals(OLD));
+    assert.equal(item().stage.state, "stopped");
+    assert.match(item().stage.problem, /no longer matches its checksum/);
+    await controller.handle({ type: "modelUpdate", action: "update", path: model, keepOld: false });
+    assert.ok(fs.readFileSync(model).equals(NEW));
+    assert.equal(item().checksum, sha(NEW).slice(0, 10));
+  });
+
+  it("keeps a model that was replaced while the update waited, and asks for a new review", async (t) => {
+    const { controller, model, server, item, served } = await setup(t);
+    await controller.check();
+    server.status = { running: true, modelPath: model };
+    await controller.handle({ type: "modelUpdate", action: "update", path: model, keepOld: false });
+    const mine = gguf("mine", 32);
+    fs.writeFileSync(model, mine);
+    server.status = { running: false };
+    await controller.beforeLaunch();
+    await controller.beforeLaunch();
+    assert.ok(fs.readFileSync(model).equals(mine));
+    assert.equal(said.filter((s) => s.kind === "warning").length, 1, "said once, not at every start");
+    await controller.postView();
+    assert.equal(item().stage.changed, true);
+    await controller.handle({ type: "modelUpdate", action: "recheck", path: model });
+    assert.equal(item().status, "unknown-version");
+    // Had it been a published version, the finished download would be used.
+    fs.writeFileSync(model, OLD);
+    await controller.handle({ type: "modelUpdate", action: "recheck", path: model });
+    assert.equal(item().status, "update");
+    await controller.handle({ type: "modelUpdate", action: "update", path: model, keepOld: true });
+    assert.ok(fs.readFileSync(model).equals(NEW));
+    assert.equal(served.requests.length, 1);
+  });
+
+  it("never writes through a link to a file outside the Llama AIO folder", async (t) => {
+    const { controller, model, dir, served, item } = await setup(t);
+    const target = path.join(dir, "elsewhere.gguf");
+    fs.renameSync(model, target);
+    fs.symlinkSync(target, model);
+    core.invalidateModelLibraryCache();
+    await controller.check();
+    assert.deepEqual([item().status, item().owned, item().linked], ["update", false, true]);
+    await controller.handle({ type: "modelUpdate", action: "updateAll" });
+    assert.deepEqual(said, [], "not part of Update all");
+    await controller.handle({ type: "modelUpdate", action: "update", path: model, keepOld: false });
+    assert.match(said.at(-1).message, /link to a file outside/);
+    assert.ok(fs.readFileSync(target).equals(OLD));
+    assert.ok(fs.lstatSync(model).isSymbolicLink());
+    assert.deepEqual(served.requests, []);
+  });
+
   it("does not start what does not fit on the disk", async (t) => {
     const { controller, model, served, folder } = await setup(t);
     await controller.check();
@@ -312,7 +392,7 @@ describe("files whose source or version is not known", () => {
     await controller.handle({ type: "modelUpdate", action: "compare", paths: [model, "/etc/passwd"] });
     assert.equal(item().status, "unknown-version", "same size, but edited: no update");
     await controller.handle({ type: "modelUpdate", action: "update", path: model, keepOld: true });
-    assert.match(said.at(-1).message, /no update/);
+    assert.match(said.at(-1).message, /matches no version/);
     assert.ok(fs.readFileSync(model).equals(sameSize));
   });
 

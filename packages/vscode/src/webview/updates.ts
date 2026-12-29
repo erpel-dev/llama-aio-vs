@@ -39,7 +39,7 @@ function itemOf(filePath: string): ModelUpdateItem | undefined {
 
 /** An update the user may still want. */
 function isOffered(it: ModelUpdateItem): boolean {
-  return it.status === 'update' && !it.skipped && !it.stage;
+  return it.status === 'update' && !it.skipped && !it.stage && !it.linked;
 }
 
 export function updatePaths(): string[] {
@@ -100,11 +100,13 @@ export function renderUpdateNotice() {
 function readyText(it: ModelUpdateItem): string {
   const what = it.stage!.restore ? 'The version' + (day(it.stage!.date) ? ' from ' + escText(day(it.stage!.date)) : '') + ' is ready.'
     : 'New version downloaded and verified.';
+  if (it.stage!.changed) return what + ' Your model file changed after this update was started, so it was not replaced.';
   if (it.stage!.problem) return what + ' ' + escText(it.stage!.problem);
   return it.loaded ? what + ' The server still uses the old file. Reloading swaps it.' : what + ' It replaces the old file when the server starts.';
 }
 
 function readyButtons(it: ModelUpdateItem): string {
+  if (it.stage!.changed) return it.stage!.restore ? '' : btn('upd-recheck', 'Review again…', { path: it.path });
   if (!it.loaded) return btn('upd-swap', 'Replace now', { path: it.path });
   return btn('upd-reload', 'Reload server', {}, 'primary') + btn('upd-later', 'On next start', { path: it.path });
 }
@@ -119,11 +121,11 @@ function stageHtml(it: ModelUpdateItem, named = true): string {
   if (stage.state === 'downloading') return '';
   let html = '<div class="upd-row">' + (named ? '<div class="upd-name">' + escText(it.name) + '</div>' : '');
   if (stage.state === 'stopped') {
-    html += '<div class="hint">The download of the new version stopped part-way. Your current file is unchanged.</div><div class="lib-actions">' +
+    html += '<div class="hint">' + (stage.problem ? escText(stage.problem) : 'The download of the new version stopped part-way.') + ' Your current file is unchanged.</div><div class="lib-actions">' +
       btn('upd-continue', 'Continue', { path: it.path, keep: stage.keepOld ? '1' : '' }) + btn('upd-discard', 'Discard', { path: it.path }) + '</div>';
   } else {
     html += '<div class="hint">' + readyText(it) + '</div>';
-    if (!stage.restore) html += keepBox(stage.keepOld, it.path, it.sizeLabel);
+    if (!stage.restore && !stage.changed) html += keepBox(stage.keepOld, it.path, it.sizeLabel);
     html += '<div class="lib-actions">' + (upd.later[it.path] && it.loaded ? '' : readyButtons(it)) + btn('upd-discard', stage.restore ? 'Keep the current one' : 'Discard', { path: it.path }) + '</div>';
   }
   return html + '</div>';
@@ -149,7 +151,9 @@ function reviewHtml(it: ModelUpdateItem): string {
     return html + '<div class="hint">This file matches no version in its repository. It may have been edited, so no update is offered.</div>' +
       '<div class="lib-actions">' + btn('upd-find', 'Choose another repository…', { path: it.path }) + btn('upd-never', 'Never check this file', { path: it.path }) + '</div>';
   }
-  if (it.stage) return html + stageHtml(it, false);
+  const reviewAgain = it.stage?.state === 'ready' && it.stage.changed && it.status === 'update';
+  if (it.stage && !reviewAgain) return html + stageHtml(it, false);
+  if (it.linked) return html + '<div class="hint">A newer version exists, but this model is a link to a file outside the Llama AIO folder, so it is not replaced.</div>';
   if (!next || it.status !== 'update') return html + '<div class="hint">This file is up to date.</div>';
   const row = (label: string, a: string, b: string) => '<tr><th scope="row">' + label + '</th><td>' + escText(a) + '</td><td>' + escText(b) + '</td></tr>';
   html += '<table class="upd-table"><thead><tr><td></td><th scope="col">Yours</th><th scope="col">New</th></tr></thead><tbody>' +
@@ -168,6 +172,8 @@ function reviewHtml(it: ModelUpdateItem): string {
     html += '<ul class="upd-facts">' + facts.map(f => '<li>' + escText(f) + '</li>').join('') + '</ul><div class="hint">From the file headers. The weights are not compared.</div>';
   }
   if (it.owned) {
+    if (reviewAgain) html += '<div class="hint">The new version is already downloaded.</div>';
+    if (!it.checksum) html += '<div class="hint">Your file is read first: if its checksum matches no published version, it may have been edited and is not replaced.</div>';
     html += '<div class="hint">Downloads the whole file and replaces yours after its checksum matched.' +
       (details?.freeLabel ? ' ' + escText(details.freeLabel) + ' free on this disk.' : '') + '</div>' +
       '<div class="hint">Context, profiles and LoRA adapters stay as they are.</div>' + keepBox(upd.keepOld, '', it.sizeLabel);
@@ -213,7 +219,9 @@ function resultsHtml(): string {
   html += group('Same size, checksum needed', compare, it => btn('upd-compare', 'Compare', { path: it.path }),
     'The size matches the current version, but a re-upload can have the same size. Comparing reads ' + size(bytes) + ' once' +
     (compare.length > 1 ? '. <button type="button" class="link-btn" data-act="upd-compare-all">Compare all</button>' : '.'));
-  html += group('Skipped version', all.filter(it => it.status === 'update' && it.skipped && !it.stage), it => btn('upd-review', 'Review…', { path: it.path }));
+  html += group('Links to files elsewhere', all.filter(it => it.status === 'update' && it.linked), () => '',
+    'A newer version exists, but these point to files outside the Llama AIO folder, so they are not replaced.');
+  html += group('Skipped version', all.filter(it => it.status === 'update' && it.skipped && !it.stage && !it.linked), it => btn('upd-review', 'Review…', { path: it.path }));
   html += group('Source unknown', all.filter(it => it.status === 'unknown-source'), it => btn('upd-find', 'Find…', { path: it.path }));
   html += group('Unknown version', all.filter(it => it.status === 'unknown-version'), it => btn('upd-find', 'Change source…', { path: it.path }),
     'These match no version in their repository. They may have been edited, so no update is offered.');
@@ -315,14 +323,14 @@ function updateSignature(): string {
   return upd.view.items.map(it => it.path + '|' + it.status + '|' + it.skipped + '|' + (it.stage?.state || '')).join('\n');
 }
 
-function openPanel(filePath: string, panel: 'review' | 'find') {
+function openPanel(filePath: string, panel: 'review' | 'find', ask = true) {
   upd.open = filePath;
   upd.panel = panel;
   upd.keepOld = true;
   upd.repoText = '';
   upd.sources = null;
   upd.finding = false;
-  if (panel === 'review') send({ action: 'review', path: filePath });
+  if (panel === 'review' && ask) send({ action: 'review', path: filePath });
   for (const id of ['modelFold', 'libraryFold']) if ($(id)) $(id).open = true;
   renderUpdates();
   $('libraryUpdates')?.scrollIntoView?.({ block: 'nearest' });
@@ -365,6 +373,10 @@ export function onUpdateClick(button: Element): boolean {
   else if (act === 'upd-watch') send({ action: 'watch', path });
   else if (act === 'upd-discard') send({ action: 'discard', path });
   else if (act === 'upd-swap') send({ action: 'swap', path });
+  else if (act === 'upd-recheck') {
+    openPanel(path, 'review', false);
+    send({ action: 'recheck', path });
+  }
   else if (act === 'upd-seen') send({ action: 'seen', path });
   else if (act === 'upd-restore') send({ action: 'restore', path, id });
   else if (act === 'upd-delete-kept') send({ action: 'deleteKept', path, id });
