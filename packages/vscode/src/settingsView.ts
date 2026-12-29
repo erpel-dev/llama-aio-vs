@@ -4,6 +4,7 @@ import { dflashModelName, estimateRemoteFit, formatBytes, lazyModeReadsFromDisk,
 import { joinServerUrl, openChatStream, parseChatStream, serverJson, WebUiGateway } from "@llama-aio/core";
 import { explainLocalModelModes, explainRemoteModelModes, resolveServerModelModes, serverReasoningLevels, type ModelCapabilities } from "@llama-aio/core";
 import { readLocalApiKey } from "@llama-aio/core";
+import { ModelUpdateController } from "./modelUpdates";
 import { syncPerfTarget } from "./perfTarget";
 import type { LlamaAioChatProvider } from "./chatProvider";
 import { isReasoningControlUnavailable, requestReasoningEnd } from "./reasoningControl";
@@ -685,6 +686,16 @@ export class SettingsViewProvider implements vscode.WebviewViewProvider {
             }
             break;
           }
+          case "setCheckModelUpdates": {
+            const enabled = !!(msg.payload && (msg.payload as { enabled?: boolean }).enabled);
+            await this.store.getConfig().update("checkModelUpdates", enabled);
+            if (enabled) await this.modelUpdates.tick();
+            break;
+          }
+          case "modelUpdate":
+            // Not awaited: a download or a checksum takes minutes.
+            void this.modelUpdates.handle(msg);
+            break;
           case "setDuplicateToolCallGuardEnabled": {
             const enabled = !!(msg.payload && (msg.payload as { enabled?: boolean }).enabled);
             await this.store.getConfig().update("duplicateToolCallGuardEnabled", enabled);
@@ -1641,6 +1652,7 @@ export class SettingsViewProvider implements vscode.WebviewViewProvider {
         launchModeFallback: this.processManager.launchModeFallbackReason() || "",
         updateCheck,
         autoUpdateLlamaCpp: this.store.getConfig().get<boolean>("autoUpdateLlamaCpp") === true,
+        checkModelUpdates: this.store.getConfig().get<boolean>("checkModelUpdates") !== false,
         memoryView: memoryView ?? null,
         profile: this.profileInfo(caps, launched?.modelPath, state.selectedModelPath),
         modeSampling: remoteMode
@@ -1701,6 +1713,7 @@ export class SettingsViewProvider implements vscode.WebviewViewProvider {
       },
     }, only);
     if (library) {
+      void this.modelUpdates.postView().catch((e) => console.warn("Llama AIO: model updates:", e));
       void this.postLibraryFits(
         [...library.groups, ...library.hiddenGroups].flatMap((group) => group.quants.map((quant) => quant.path)),
         cpuOnly
@@ -2354,6 +2367,29 @@ export class SettingsViewProvider implements vscode.WebviewViewProvider {
     return this.hfClient;
   }
 
+  private modelUpdateController?: ModelUpdateController;
+
+  /** New versions of local models. */
+  get modelUpdates(): ModelUpdateController {
+    return (this.modelUpdateController ??= new ModelUpdateController(this.hf(), this.store, this.processManager, {
+      post: (msg) => this.post(msg),
+      refresh: async () => {
+        invalidateModelLibraryCache();
+        await this.pushState();
+      },
+      selectModel: (filePath) => this.modelActions.selectModel(filePath),
+    }));
+  }
+
+  /** Palette: the result shows in the library. */
+  async checkModelUpdates(): Promise<void> {
+    this.focusLibrary();
+    const { updates, failed } = await this.modelUpdates.check();
+    if (failed) return; // The library says which files and why.
+    vscode.window.setStatusBarMessage(
+      updates ? `Llama AIO: ${updates} model update${updates === 1 ? "" : "s"} available` : "Llama AIO: no model updates", 5000);
+  }
+
   private bindDownloads(): void {
     if (this.downloadsBound) {
       return;
@@ -2399,8 +2435,10 @@ export class SettingsViewProvider implements vscode.WebviewViewProvider {
         state: job.state,
         error: job.error || "",
         pageUrl: job.pageUrl || "",
+        ...(job.updates ? { updates: true } : {}),
       }));
     this.post({ type: "libraryDownloads", jobs });
+    this.modelUpdateController?.downloadsChanged();
   }
 
   private async searchLibraryHf(query: string, requestId: number): Promise<void> {
@@ -2548,6 +2586,11 @@ export class SettingsViewProvider implements vscode.WebviewViewProvider {
   async retryDownload(id: string): Promise<void> {
     const job = downloadManager.list().find((j) => j.id === id);
     if (!job?.modelId || !job.filePath || (job.state !== "error" && job.state !== "gated")) {
+      return;
+    }
+    // A new version of a model has its own way to the same file name.
+    if (job.updates) {
+      await this.modelUpdates.retry(job.updates);
       return;
     }
     // The failed row stays until the repository is listed again; ignore a second click until then.
@@ -2702,6 +2745,7 @@ export class SettingsViewProvider implements vscode.WebviewViewProvider {
     if (status.running && mapped) {
       await this.processManager.stop(true);
     }
+    await this.modelUpdateController?.forget(plan.files);
     for (const filePath of plan.files) {
       await this.deleteOwnedFile(filePath);
     }
@@ -2986,6 +3030,7 @@ export class SettingsViewProvider implements vscode.WebviewViewProvider {
 
   dispose(): void {
     this.testCancel?.cancel();
+    this.modelUpdateController?.dispose();
     this.webUiGateway?.close();
     this.webUiGateway = undefined;
   }

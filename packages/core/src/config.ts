@@ -66,6 +66,8 @@ export interface AppPreferences {
    * before a local start, and while no local server is running.
    */
   autoUpdateLlamaCpp: boolean;
+  /** Look once a day whether a GGUF has a newer version on Hugging Face. Only tells; never downloads. */
+  checkModelUpdates: boolean;
   autoStart: boolean;
   backend: string;
   launchMode: string;
@@ -130,6 +132,7 @@ export const DEFAULT_APP_PREFERENCES: AppPreferences = {
   showRouterModels: false,
   hfToken: "",
   autoUpdateLlamaCpp: false,
+  checkModelUpdates: true,
   autoStart: false,
   backend: "auto",
   launchMode: "externalTerminal",
@@ -225,6 +228,7 @@ function normalizePreferences(raw: Partial<AppPreferences> | undefined): AppPref
     showRouterModels: src.showRouterModels === true,
     hfToken: str(src.hfToken, ""),
     autoUpdateLlamaCpp: src.autoUpdateLlamaCpp === true,
+    checkModelUpdates: src.checkModelUpdates !== false,
     autoStart: src.autoStart === true,
     backend: str(src.backend, DEFAULT_APP_PREFERENCES.backend) || DEFAULT_APP_PREFERENCES.backend,
     launchMode:

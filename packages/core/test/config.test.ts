@@ -339,6 +339,19 @@ describe("extra server ports", () => {
   });
 });
 
+describe("checkModelUpdates preference", () => {
+  it("is on by default and only turns off for an explicit false", async (t) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "llama-config-modelupdates-"));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const file = path.join(dir, "config.json");
+    // A config written before the preference existed.
+    fs.writeFileSync(file, JSON.stringify({ version: 1, app: { port: 9000 } }));
+    assert.equal(new ConfigFile(file).getPreferences().checkModelUpdates, true);
+    await new ConfigFile(file).accessor().update("checkModelUpdates", false);
+    assert.equal(new ConfigFile(file).accessor().get<boolean>("checkModelUpdates"), false);
+  });
+});
+
 describe("autoUpdateLlamaCpp preference", () => {
   it("is off by default and only turns on for an explicit true", async (t) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "llama-config-autoupdate-"));

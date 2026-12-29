@@ -32,6 +32,7 @@ export * from "./memoryView";
 export * from "./settingsDiff";
 export * from "./settingsProfiles";
 export * from "./modelLibrary";
+export * from "./modelUpdates";
 export * from "./modelPickerInfo";
 export * from "./modelModes";
 export * from "./nixCompat";

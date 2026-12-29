@@ -410,6 +410,13 @@ export class ProcessManager {
     return configured === "externalTerminal" && this.launchModeFallbackReason() ? "background" : configured;
   }
 
+  /**
+   * Runs while no server is up, right before one starts: the moment to swap in
+   * a new version of a model file, which Windows refuses while it is mapped.
+   * Must not throw for a swap that has to wait.
+   */
+  beforeLaunch?: () => Promise<void>;
+
   constructor(private readonly store: SettingsStore) {
     this.remote = new RemoteServerMonitor(() => (this.store.isRemote() ? this.store.getEndpoint() : undefined));
   }
@@ -1002,6 +1009,11 @@ export class ProcessManager {
     }
   }
 
+  private serverProcessAlive(): boolean {
+    const lock = this.readLock();
+    return !!lock && this.lockPidIsOurs(lock);
+  }
+
   /** True when the active install / setting is a CPU-only binary (no GPU). */
   isCpuBackend(): boolean {
     return new LlamaInstaller(this.store).resolveActiveUiBackend() === "cpu";
@@ -1021,6 +1033,7 @@ export class ProcessManager {
     let fileLock: LaunchLockHandle | undefined;
     try {
       fileLock = acquireLaunchLock("start");
+      if (this.beforeLaunch && !this.serverProcessAlive() && !(await this.isHttpReady())) await this.beforeLaunch();
       const status = await this.startInner(modelPath, report);
       await this.applyLoraScalesOrStop();
       // Stop during the LoRA step has already stopped the server via its lock.
@@ -1676,6 +1689,7 @@ export class ProcessManager {
       report("Stopping server for reload…");
       await this.stopServer(true);
       await sleep(400);
+      await this.beforeLaunch?.();
       // Keep boot active across inner start — don't nest beginBoot/endBoot via start().
       const status = await this.startInner(undefined, report);
       await this.applyLoraScalesOrStop();

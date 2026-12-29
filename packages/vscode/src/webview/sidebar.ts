@@ -54,6 +54,7 @@ import {
   shortModelLabel,
   startLibrarySearch,
 } from "./library";
+import { applyUpdateMessage, checkForUpdates, onUpdateClick, onUpdateInput, renderUpdates, upd } from "./updates";
 
 
 
@@ -3747,6 +3748,7 @@ function applyState(payload) {
   setChecked('wikipediaLookupEnabled', !!payload.wikipediaLookupEnabled);
   setChecked('duplicateToolCallGuardEnabled', !!payload.duplicateToolCallGuardEnabled);
   setChecked('autoUpdateLlamaCpp', !!payload.autoUpdateLlamaCpp);
+  setChecked('checkModelUpdates', payload.checkModelUpdates !== false);
   const prStats = $('replacementStats');
   if (prStats) {
     const pr = perf.promptReplacements;
@@ -4561,6 +4563,12 @@ if (autoUpdateToggle) {
     });
   });
 }
+const modelUpdatesToggle = $('checkModelUpdates');
+if (modelUpdatesToggle) {
+  modelUpdatesToggle.addEventListener('change', () => {
+    vscode.postMessage({ type: 'setCheckModelUpdates', payload: { enabled: !!modelUpdatesToggle.checked } });
+  });
+}
 const dupToggle = $('duplicateToolCallGuardEnabled');
 if (dupToggle) {
   dupToggle.addEventListener('change', () => {
@@ -4918,6 +4926,21 @@ document.addEventListener('keydown', function (e) {
 $('attachMmprojBtn').addEventListener('click', () => vscode.postMessage({ type: 'pickMmproj' }));
 $('libraryList').addEventListener('click', onLibraryClick);
 $('libraryJobs').addEventListener('click', onLibraryClick);
+for (const id of ['modelUpdateNotice', 'libraryUpdates']) {
+  $(id).addEventListener('click', function (e) {
+    const b = e.target.closest ? e.target.closest('[data-act]') : null;
+    if (b) onUpdateClick(b);
+  });
+  $(id).addEventListener('input', (e) => onUpdateInput(e.target));
+}
+$('libraryUpdates').addEventListener('keydown', function (e) {
+  if (e.key === 'Enter' && e.target.id === 'updRepoInput') e.target.parentElement.querySelector('button').click();
+});
+$('modelUpdatesCheckBtn').addEventListener('click', checkForUpdates);
+$('modelUpdatesResultsBtn').addEventListener('click', () => {
+  upd.results = !upd.results;
+  renderUpdates();
+});
 $('libraryPartials').addEventListener('click', function (e) {
   const btn = e.target.closest ? e.target.closest('[data-act]') : null;
   if (btn && btn.getAttribute('data-act') === 'clean-partials') {
@@ -5041,6 +5064,7 @@ window.addEventListener('message', (event: MessageEvent<ToWebviewMessage>) => {
     renderLibraryJobs();
     renderSetup();
   }
+  if (msg.type === 'modelUpdates' || msg.type === 'modelUpdateDetails' || msg.type === 'modelUpdateSources') applyUpdateMessage(msg);
   if (msg.type === 'libraryHfResults' || msg.type === 'libraryHfFiles' || msg.type === 'libraryHfError') {
     applyLibraryHfMessage(msg);
   }

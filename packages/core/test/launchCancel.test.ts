@@ -69,6 +69,22 @@ describe("ProcessManager stop during start", { skip: process.platform === "win32
     fs.rmSync(home, { recursive: true, force: true });
   });
 
+  it("swaps files in before a server starts, never while one runs", async () => {
+    const events: string[] = [];
+    const running = () => fs.existsSync(pidFile) && isPidAlive(Number(fs.readFileSync(pidFile, "utf8").trim()));
+    pm.beforeLaunch = async () => { events.push(running() ? "while running" : "before"); };
+    try {
+      const outcome = pm.start().catch((e: unknown) => e);
+      for (let i = 0; i < 100 && !running(); i++) await new Promise((r) => setTimeout(r, 50));
+      assert.deepEqual(events, ["before"]);
+      await pm.stop(true);
+      await outcome;
+    } finally {
+      pm.beforeLaunch = undefined;
+      fs.rmSync(pidFile, { force: true });
+    }
+  });
+
   it("ends the start with LaunchCancelledError and kills the child", async () => {
     const starting = pm.start();
     const outcome = starting.then(

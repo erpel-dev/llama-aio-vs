@@ -27,6 +27,70 @@ export type ProfileAction = { model: string; payload?: SettingsPatch; request?: 
   | { type: "undoProfile" }
 );
 
+/** One local GGUF (or split set) and what is known about newer versions of it. */
+export type ModelUpdateItem = {
+  /** Identifies the model in every message about it. */
+  path: string;
+  name: string;
+  status:
+    | "update" | "compare" | "current" | "unknown-source" | "unknown-version" | "removed"
+    /** Not checked yet, or the file changed since. */
+    | "unchecked"
+    /** The user asked not to check this file. */
+    | "never";
+  /** The user does not want the version in `next`. */
+  skipped: boolean;
+  /** The notice on the Model card was closed for the version in `next`. */
+  noticeHidden: boolean;
+  selected: boolean;
+  /** The running server uses this file. */
+  loaded: boolean;
+  /** In the Llama AIO models folder. Files of other apps are never replaced. */
+  owned: boolean;
+  source: string;
+  repo?: string;
+  repoUrl?: string;
+  sizeBytes: number;
+  sizeLabel: string;
+  date?: string;
+  checksum?: string;
+  next?: { id: string; date?: string; sizeBytes: number; sizeLabel: string; checksum: string };
+  /** Bytes a checksum comparison would read. */
+  compareBytes: number;
+  stage?: {
+    /** `stopped`: partly downloaded, nothing is transferring now. */
+    state: "downloading" | "stopped" | "ready";
+    keepOld: boolean;
+    restore: boolean;
+    date?: string;
+    problem?: string;
+  };
+  /** Older versions still on disk. */
+  kept: Array<{ id: string; date?: string; sizeLabel: string; seen: boolean }>;
+  /** Why the last check of this file failed. */
+  error?: string;
+};
+
+export type ModelUpdatesView = {
+  /** Epoch ms of the last complete check. */
+  lastCheckedAt?: number;
+  checking?: { done: number; total: number };
+  comparing?: { name: string; done: number; total: number };
+  error?: string;
+  items: ModelUpdateItem[];
+};
+
+export type ModelUpdateAction = { type: "modelUpdate" } & (
+  | { action: "check" }
+  | { action: "review" | "stopCompare" | "hide" | "skip" | "unskip" | "never" | "watch" | "find" | "discard" | "swap" | "seen"; path: string }
+  | { action: "compare"; paths: string[] }
+  | { action: "update"; path: string; keepOld: boolean }
+  | { action: "updateAll" }
+  | { action: "keepOld"; path: string; keepOld: boolean }
+  | { action: "link"; path: string; repo: string; file?: string }
+  | { action: "restore" | "deleteKept"; path: string; id: string }
+);
+
 /** Webview → extension host. */
 export type ToHostMessage =
   // Lifecycle
@@ -82,6 +146,8 @@ export type ToHostMessage =
   | { type: "setWikipediaLookupEnabled"; payload: { enabled: boolean } }
   | { type: "setDuplicateToolCallGuardEnabled"; payload: { enabled: boolean } }
   | { type: "setAutoUpdateLlamaCpp"; payload: { enabled: boolean } }
+  | { type: "setCheckModelUpdates"; payload: { enabled: boolean } }
+  | ModelUpdateAction
   // Remote server
   | { type: "refreshRemote" }
   | { type: "testRemote"; url: string; apiKey?: string; keyOrigin?: string; requestId: number }
@@ -200,7 +266,25 @@ export type ToWebviewMessage =
         state: string;
         error: string;
         pageUrl: string;
+        /** The download is a new version of a model that stays in place until it is verified. */
+        updates?: boolean;
       }>;
+    }
+  | { type: "modelUpdates"; view: ModelUpdatesView }
+  | {
+      type: "modelUpdateDetails";
+      path: string;
+      /** The version in `next` that this is about. */
+      id: string;
+      freeLabel: string;
+      /** Undefined when the headers could not be compared. */
+      header?: { chatTemplate: "same" | "changed" | "added" | "removed"; tokenizer: "same" | "changed"; tensors?: "same" | "changed"; other: string[] };
+    }
+  | {
+      type: "modelUpdateSources";
+      path: string;
+      candidates: Array<{ repo: string; file: string; sizeLabel: string; match: "checksum" | "size" | "name" }>;
+      error?: string;
     }
   | {
       type: "libraryHfResults";
