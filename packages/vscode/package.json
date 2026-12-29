@@ -150,6 +150,10 @@
         "title": "Llama AIO: Clean Incomplete Downloads"
       },
       {
+        "command": "llamaAio.checkModelUpdates",
+        "title": "Llama AIO: Check for Model Updates"
+      },
+      {
         "command": "llamaAio.switchProfile",
         "title": "Llama AIO: Switch Profile\u2026"
       },

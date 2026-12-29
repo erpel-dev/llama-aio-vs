@@ -93,6 +93,36 @@ describe("Hugging Face metadata transport", { timeout: 5000 }, () => {
     assert.deepEqual(seen, ["Bearer SYNTHETIC_TEST_TOKEN", "Bearer SYNTHETIC_TEST_TOKEN", undefined]);
   });
 
+  it("asks for file versions with a POST that survives a renamed repository", async (t) => {
+    const seen: Array<{ url: string; method?: string; auth: unknown; body: unknown }> = [];
+    t.mock.method(https, "request", (url: string, options: https.RequestOptions, cb: (res: http.IncomingMessage) => void) => {
+      const req = new EventEmitter() as EventEmitter & { end(body: Buffer): void };
+      req.end = (body) => {
+        seen.push({ url, method: options.method, auth: (options.headers as http.OutgoingHttpHeaders).Authorization, body: JSON.parse(String(body)) });
+        const first = seen.length === 1;
+        const reply = [
+          { type: "file", path: "Q4/a.gguf", size: 10, lfs: { oid: "a".repeat(64), size: 10 }, lastCommit: { id: "c0ffee", date: "2025-06-23T00:24:03.000Z" } },
+          { type: "directory", path: "Q4" },
+        ];
+        queueMicrotask(() => {
+          const res = Readable.from([Buffer.from(first ? "" : JSON.stringify(reply))]) as http.IncomingMessage;
+          res.statusCode = first ? 307 : 200;
+          res.headers = first ? { location: "/api/models/new/name/paths-info/main" } : {};
+          cb(res);
+        });
+      };
+      return req;
+    });
+    assert.deepEqual(await client().fileVersions("old/name", ["Q4/a.gguf"]), [
+      { path: "Q4/a.gguf", size: 10, sha256: "a".repeat(64), commit: "c0ffee", date: "2025-06-23T00:24:03.000Z" },
+    ]);
+    const body = { paths: ["Q4/a.gguf"], expand: true };
+    assert.deepEqual(seen, [
+      { url: `${origin}/api/models/old/name/paths-info/main`, method: "POST", auth: "Bearer SYNTHETIC_TEST_TOKEN", body },
+      { url: `${origin}/api/models/new/name/paths-info/main`, method: "POST", auth: "Bearer SYNTHETIC_TEST_TOKEN", body },
+    ]);
+  });
+
   it("rejects malformed pagination URLs as a handled error", async (t) => {
     intercept(t, () => ({ headers: { link: '<https://[invalid>; rel="next"' } }));
     await assert.rejects(client().listGgufFiles("org/model"), /Invalid URL/);

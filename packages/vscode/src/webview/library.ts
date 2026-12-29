@@ -6,6 +6,7 @@
 import { $, vscode } from "./api";
 import { escAttr, escText, fmtBytes, fmtCount, fmtEta, friendlyNetworkError } from "./format";
 import type { ToWebviewMessage } from "./protocol";
+import { onUpdateClick, updatePaths, updateTag } from "./updates";
 
 const LIBRARY_PAGE_SIZE = 50;
 
@@ -105,6 +106,8 @@ export function refreshLibrarySum() {
     const bits = [st.total + ' GGUF'];
     if (Object.keys(lib.fits).length) bits.push(st.fits + ' fit');
     if (st.drafts) bits.push(st.drafts + ' draft' + (st.drafts === 1 ? '' : 's'));
+    const updates = updatePaths().length;
+    if (updates) bits.push(updates + ' update' + (updates === 1 ? '' : 's'));
     label = bits.join(' · ');
   } else if (lib.budgetLabel && lib.countLabel) {
     label = lib.countLabel + ' · ' + lib.budgetLabel;
@@ -186,6 +189,7 @@ export function passesLibraryFilter(g, quant) {
   if (lib.filterMode === 'fits') return lib.fits[quant.path] === 'fits';
   if (lib.filterMode === 'draft') return !!lib.drafts[quant.path];
   if (lib.filterMode === 'vision') return groupHasVision(g);
+  if (lib.filterMode === 'updates') return updatePaths().includes(quant.path);
   return true;
 }
 
@@ -198,12 +202,15 @@ export function renderLibraryFilters() {
   $('libraryRefreshBtn').hidden = browsingHf;
   if (browsingHf) return;
   const st = libraryStats();
+  // Projectors and drafters have updates too, but no row of their own.
+  const updates = updatePaths().filter(p => findLibraryQuant(p)).length;
   if (lib.filterMode === 'hidden' && !st.hidden) lib.filterMode = 'all';
   const items: Array<[string, string, number]> = [
     ['all', 'All', st.total],
     ['fits', 'Fits', st.fits],
     ['draft', 'Drafts', st.drafts],
     ['vision', 'Vision', st.vision],
+    ['updates', 'Updates', updates],
     ['hidden', 'Hidden', st.hidden],
   ];
   root.innerHTML = items
@@ -253,6 +260,7 @@ export function renderLibraryJobs() {
     if (job.state !== 'gated' && job.state !== 'error') {
       html += '<div class="lib-bar' + (job.state === 'paused' ? ' paused' : '') + '"><span style="width:' + pct + '%"></span></div>';
     }
+    if (job.updates) html += '<div class="hint">Your current file is replaced only after the download passes its checksum.</div>';
     html += '<div class="lib-job-meta"><span>';
     if (job.state === 'running' || job.state === 'verifying' || job.state === 'queued') {
       const bits = [];
@@ -298,6 +306,7 @@ export function renderLibraryList() {
   // Reset before filtering, so unhiding the last hidden model renders All
   // immediately instead of briefly rendering an empty Hidden view.
   if (lib.filterMode === 'hidden' && !libraryStats().hidden) lib.filterMode = 'all';
+  if (lib.filterMode === 'updates' && !updatePaths().some(p => findLibraryQuant(p))) lib.filterMode = 'all';
   let html = '';
   if (lib.hfBusy) {
     html += '<div class="hint">' + (lib.hfMode === 'files' ? 'Listing GGUF files…' : 'Searching Hugging Face…') + '</div>';
@@ -412,9 +421,9 @@ export function renderLibraryList() {
           const tip = quant.path + (quant.shardCount > 1 ? '\n' + quant.shardCount + ' shards' : '') + (fit ? '\n' + fitText(fit) : '');
           html += '<div class="lib-quant' + (sel ? ' selected' : '') + (fit === 'wont-fit' ? ' nofit' : '') + '" role="button" tabindex="0" title="' + escAttr(tip) + '" data-path="' + escAttr(quant.path) + '" data-current="' + (quant.current ? '1' : '0') + '">';
           html += '<span class="lib-dot' + (quant.loaded ? ' live' : '') + '"' + (quant.loaded ? ' title="Running on the server"' : '') + '></span>';
-          html += '<span class="lib-label">' + escText(quant.label);
+          html += '<span class="lib-cell"><span class="lib-label">' + escText(quant.label);
           if (draft) html += '<span class="lib-tag draft" title="DFlash draft model: use it for speculative decoding, not as the main model">draft</span>';
-              html += '</span>';
+          html += '</span>' + updateTag(quant.path) + '</span>';
           html += '<span class="lib-meta">' + escText(quant.sizeLabel || '') + '</span>';
           html += fitBarHtml(quant.path);
           html += '<button type="button" class="lib-more" data-menu-path="' + escAttr(quant.path) + '" title="More actions" aria-haspopup="menu">⋯</button>';
@@ -534,6 +543,7 @@ export function onLibraryClick(e) {
   }
   const btn = e.target.closest ? e.target.closest('[data-act]') : null;
   if (btn) {
+    if (onUpdateClick(btn)) return;
     const act = btn.getAttribute('data-act');
     const filePath = btn.getAttribute('data-path') || '';
     if (btn.closest('.lib-menu')) lib.menuPath = '';

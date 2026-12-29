@@ -30,6 +30,8 @@ export interface DownloadJobSnapshot {
   error?: string;
   pageUrl?: string;
   resumable: boolean;
+  /** Set when this file is a new version of the model at this path. */
+  updates?: string;
 }
 
 export interface EnqueueDownload {
@@ -44,6 +46,8 @@ export interface EnqueueDownload {
   /** Path inside the `modelId` repository, so a failed download can be requested again. */
   filePath?: string;
   headers?: Record<string, string>;
+  /** Set when this file is a new version of the model at this path. */
+  updates?: string;
 }
 
 type Listener = (jobs: DownloadJobSnapshot[]) => void;
@@ -73,6 +77,8 @@ export class DownloadManager {
   private readonly activeDestinations = new Set<string>();
   private readonly cleaningPartials = new Set<string>();
   private readonly concurrency: number;
+  /** Told about every finished file whose sha256 was checked, so nobody has to read it again. */
+  onVerified?: (dest: string, sha256: string) => void;
 
   constructor(concurrency = 1) {
     this.concurrency = Math.max(1, concurrency);
@@ -211,6 +217,7 @@ export class DownloadManager {
       error: job.error,
       pageUrl: job.pageUrl,
       resumable: job.state === "paused",
+      ...(job.updates ? { updates: job.updates } : {}),
     };
   }
 
@@ -316,6 +323,14 @@ export class DownloadManager {
       if (!controller.signal.aborted) {
         next.state = "done";
         next.received = next.total || next.received;
+        const sha256 = normalizeSha256(next.expectedSha256);
+        if (sha256) {
+          try {
+            this.onVerified?.(dest, sha256);
+          } catch {
+            // Bookkeeping must not fail a finished download.
+          }
+        }
         next.resolve(dest);
       }
     } catch (e) {

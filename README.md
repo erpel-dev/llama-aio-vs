@@ -112,13 +112,25 @@ When enabled, VS Code sends 4,000 to about 5,500 characters before the cursor an
 - **One shared server** at `http://127.0.0.1:8742` for all VS Code windows. It starts in an external terminal (logs visible) or in the background, and always requires a per-user API key (`~/.llama-aio-vs/runtime/local-api.key`, created on first launch) so loopback stays a transport detail, not an authentication boundary. The extension and TUI send the key automatically.
 - **Backends** include Vulkan (default), ROCm, CUDA, SYCL, CPU, and a `llama-server` already on your `PATH`. For managed builds, Install and Upgrade look through up to 150 recent releases for the newest archive matching your backend, operating system, and CPU architecture. If a nightly skips Linux ROCm, for example, the sidebar offers the newest available Linux ROCm build. Upgrades never downgrade an installed build.
 - **Update llama.cpp automatically** (off by default) checks for a matching upgrade before the server starts and while it is stopped. Installing a specific tag or archive turns automatic updates off. A requested tag stays exact, even if its archive is missing. If a model needs a newer llama.cpp than the installed one, Llama AIO says so before starting and offers the update.
+- **Model updates:** see [Updating models](#updating-models).
 - **Licences:** the Hugging Face picker shows each model's licence and warns before downloading anything that isn't clearly permissive.
 - **FP8 KV cache:** select **f8_e4m3** for K, V or both in the **Advanced settings** editor. Llama AIO estimates one byte per element and uses **q8_0** for a cache side when the detected build lacks FP8 support.
 - **Expert cache CPU share:** after enabling the GPU expert cache for a MoE model, set **Expert cache CPU share (%)** to control the share of misses computed on the CPU once the cache fills on supported builds.
 - **Vision:** attach an `mmproj` projector to send images (added automatically when one sits next to the model).
 - **PLE tables:** for a model with per-layer embeddings, use **PLE table → Choose…** to pick from the PLE-only GGUFs found in your model folders (fitting tables first) or browse for one, then **Reload**. **Clear** restores the built-in table; a PLE-less backbone needs an attachment. Requires llama.cpp b12233 or a compatible build with `--shard` / `--ple`. Use a table from the same checkpoint; its precision may differ from the backbone. Memory estimates include the replacement table once. See [PLE settings](docs/performance-settings.md#external-ple-tables).
 - **LoRA adapters:** under **Model → LoRA adapters**, **Add…** lists the LoRA adapter GGUFs found in your model folders and next to the model, best match first, and attaches the one you choose; **Browse for a file…** opens any other GGUF. Adding or removing a file needs **Reload**; strength and on/off apply to the running server at once. An adapter made for a different model family is refused, one that does not name its base model gets a warning, and llama-server makes the final check when it loads. Adapters belong to the model they were added to, and come back when you select it again. Adapter files are kept out of the model list. Files in `.safetensors` format must be converted to GGUF with llama.cpp first. The Model card also notes adapters built into a model file, and the base model a file names for itself; a LoRA that was merged into a model's weights cannot be detected.
-- **Files:** everything lives under `~/.llama-aio-vs/` — binaries, models, `config.json`, saved profiles (`profiles.json`), and the server log.
+- **Files:** everything lives under `~/.llama-aio-vs/` — binaries, models, `config.json`, saved profiles (`profiles.json`), what is known about model updates (`model-updates.json`), and the server log.
+
+## Updating models
+
+Once a day, while VS Code is open, Llama AIO looks whether the GGUFs in your library have a newer version on Hugging Face. It only tells you: an **update** tag in the library and a notice on the Model card for the selected model. Nothing is downloaded until you choose **Update**. **Check now** and the switch for the daily check are at the bottom of the library.
+
+- **What counts as an update:** your file's size and SHA-256 checksum are looked up in the history of its repository. File dates are only shown, never used to decide. If a file has the size of the current version but its checksum isn't known yet, **Compare** reads it once. A file that matches no version may have been edited, so no update is offered.
+- **Updating** first reads your file if its checksum isn't known yet, so a file you edited is never replaced. It then downloads the whole new file, checks its SHA-256, and only then replaces yours. If either file changes while the update waits, nothing is replaced and you are asked to review it again. A running server keeps the old file until you reload it or it starts the next time. Settings, profiles and LoRA adapters stay.
+- **The old version** stays on disk until you delete it, unless you clear that box. **Switch to it** brings it back.
+- **Files of other apps** (LM Studio, Hugging Face cache, Unsloth, …) are never changed, also not through a link in the Llama AIO folder. Their new version is saved in the Llama AIO folder and takes over your settings and profiles.
+- **Models without a known source** can be linked to a repository with **Find…**, or left out of the check for good.
+- **What is sent:** the check asks Hugging Face about the repositories and file names of your models, with your Hugging Face token if you set one. Models without a known repository are not part of it; their name is only sent when you press the search button. Hidden models are not checked.
 
 ## Settings
 
@@ -131,6 +143,7 @@ Run **Llama AIO: Open Configuration File** to edit `~/.llama-aio-vs/config.json`
 | `extraServerPorts` | More ports on this machine to look on for a server to connect to, e.g. `[8001, 9000]` |
 | `hfToken` | Token for gated or private Hugging Face models. VS Code stores the token in Secret Storage (sidebar → Hugging Face token) and migrates an existing value out of `config.json`; the TUI reads `HF_TOKEN` / `HUGGING_FACE_HUB_TOKEN` or this key. |
 | `backend` | `auto`, `vulkan`, `cuda`, `cpu`, `rocm`, … |
+| `checkModelUpdates` | Look once a day for new versions of local models on Hugging Face (default `true`); see [Updating models](#updating-models) |
 | `launchMode` | `externalTerminal` (default) or `background` |
 | `autoStart` | Start the server when VS Code opens |
 

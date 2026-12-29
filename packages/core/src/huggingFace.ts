@@ -3,10 +3,11 @@
  * Progress uses the same ProgressReporter shape as LlamaInstaller.
  */
 import * as fs from "fs";
+import type * as http from "http";
 import * as https from "https";
 import * as path from "path";
 import { downloadHttpFile, resolveRedirect, sendsTokenTo } from "./httpDownload";
-import { draftFromPrefix, heuristicPleShare, isQwen4expArchitecture, pleBytesFromGgufPrefix, shardFileNames } from "./ggufMetadata";
+import { compareGgufHeader, draftFromPrefix, heuristicPleShare, isQwen4expArchitecture, pleBytesFromGgufPrefix, shardFileNames } from "./ggufMetadata";
 import {
   licenseFromModelDetail,
   licenseFromTags,
@@ -344,11 +345,20 @@ function hfHeaders(token?: string): Record<string, string> {
 
 const MAX_METADATA_REDIRECTS = 8;
 
-/** One page, following redirects without moving the credential's origin. */
+/** An answer from the Hub that is an error, as opposed to no answer at all. */
+export class HubHttpError extends Error {
+  constructor(public readonly status: number, message: string) {
+    super(message);
+    this.name = "HubHttpError";
+  }
+}
+
+/** One page, following redirects without moving the credential's origin. `body` makes it a JSON POST. */
 async function requestJsonPage<T>(
   initialUrl: string,
   credentialUrl: string,
-  token?: string
+  token?: string,
+  body?: unknown
 ): Promise<{ value: T; url: string; next?: string }> {
   let url = initialUrl;
   for (let hops = 0; ; hops++) {
@@ -358,7 +368,8 @@ async function requestJsonPage<T>(
     }>((resolve, reject) => {
       // Promise construction catches synchronous https.get errors on every
       // hop. URL resolution and JSON parsing below run in the async function.
-      https.get(url, { headers: hfHeaders(sendsTokenTo(credentialUrl, url) ? token : undefined) }, (res) => {
+      const headers = hfHeaders(sendsTokenTo(credentialUrl, url) ? token : undefined);
+      const onResponse = (res: http.IncomingMessage) => {
         const status = res.statusCode || 0;
         res.on("error", reject);
         res.on("aborted", () => reject(new Error("HF response aborted")));
@@ -380,14 +391,25 @@ async function requestJsonPage<T>(
         res.on("end", () => resolve({
           status, body: Buffer.concat(chunks).toString("utf8"), link: res.headers.link,
         }));
-      }).on("error", reject);
+      };
+      if (body === undefined) {
+        https.get(url, { headers }, onResponse).on("error", reject);
+        return;
+      }
+      // Hugging Face answers a renamed repository with 307, which keeps the method and the body.
+      const payload = Buffer.from(JSON.stringify(body));
+      const request = https.request(url, {
+        method: "POST", headers: { ...headers, "Content-Type": "application/json", "Content-Length": payload.length },
+      }, onResponse);
+      request.on("error", reject);
+      request.end(payload);
     });
     if (response.location) {
       url = resolveRedirect(url, response.location);
       continue;
     }
     if (!response.status || response.status >= 400) {
-      throw new Error(`HF HTTP ${response.status}: ${response.body.slice(0, 200)}`);
+      throw new HubHttpError(response.status, `HF HTTP ${response.status}: ${response.body.slice(0, 200)}`);
     }
     return { value: JSON.parse(response.body) as T, url, next: parseNextLink(response.link) };
   }
@@ -499,6 +521,16 @@ export function combineHostPleProbe(
   }
   const share = heuristicPleShare(architecture);
   return share > 0 && rowBytes > 0 ? { bytes: rowBytes * share, measured: false } : undefined;
+}
+
+/** One file of a repository at some revision. */
+export interface HubFileVersion {
+  path: string;
+  size: number;
+  sha256?: string;
+  /** The commit that last changed it, and when. */
+  commit?: string;
+  date?: string;
 }
 
 export class HuggingFaceClient {
@@ -634,6 +666,57 @@ export class HuggingFaceClient {
       if (estimate) out.set(row.path, estimate);
     }
     return out;
+  }
+
+  /**
+   * The given files as they are at `revision`, each with the commit that last
+   * changed it. Files that do not exist there are left out.
+   */
+  async fileVersions(modelId: string, paths: string[], revision = "main"): Promise<HubFileVersion[]> {
+    const out: HubFileVersion[] = [];
+    for (let i = 0; i < paths.length; i += 100) {
+      const { value } = await requestJsonPage<Array<{
+        path: string; type: string; size?: number;
+        lfs?: { oid?: string; size?: number };
+        lastCommit?: { id?: string; date?: string };
+      }>>(
+        huggingfaceUrl(`/api/models/${modelId}/paths-info/${encodeURIComponent(revision)}`),
+        huggingfaceUrl(`/api/models/${modelId}`),
+        this.token(),
+        { paths: paths.slice(i, i + 100), expand: true }
+      );
+      for (const f of Array.isArray(value) ? value : []) {
+        if (f.type !== "file") continue;
+        out.push({
+          path: f.path,
+          size: f.lfs?.size || f.size || 0,
+          sha256: lfsSha256(f.lfs?.oid),
+          commit: f.lastCommit?.id,
+          date: f.lastCommit?.date,
+        });
+      }
+    }
+    return out;
+  }
+
+  /** Commit ids of the main branch, newest first. */
+  async commitIds(modelId: string): Promise<string[]> {
+    const commits = await requestJsonPages<{ id?: string }>(
+      huggingfaceUrl(`/api/models/${modelId}/commits/main?limit=1000`), this.token());
+    return commits.map((c) => c.id).filter((id): id is string => !!id);
+  }
+
+  /** What differs between the header of a local GGUF and one on the Hub. Undefined when it cannot be read. */
+  async compareHeader(localPath: string, modelId: string, filePath: string, revision: string, size: number) {
+    const url = huggingfaceUrl(`/${modelId}/resolve/${encodeURIComponent(revision)}/${filePath}`);
+    // Mostly the tokenizer: 6–13 MB in current models, more in a few.
+    for (const prefix of [16 * 1024 * 1024, 64 * 1024 * 1024]) {
+      const bytes = await requestPrefix(url, Math.min(prefix, size), this.token());
+      const result = compareGgufHeader(localPath, bytes);
+      if (result !== "truncated") return result;
+      if (bytes.length >= size) break;
+    }
+    return undefined;
   }
 
   async listGgufFiles(modelId: string): Promise<HfFileHit[]> {

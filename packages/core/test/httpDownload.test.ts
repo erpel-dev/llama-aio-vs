@@ -85,6 +85,30 @@ describe("a partial that already holds every byte", () => {
   });
 });
 
+describe("an existing file that is not the wanted one", () => {
+  it("is only replaced by a download that passed its checksum", async (t) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "llama-replace-"));
+    const dest = path.join(dir, "model.gguf");
+    fs.writeFileSync(dest, "the copy the user has");
+    let body = Buffer.from("damaged on the way");
+    const good = Buffer.from("the new version !!");
+    const server = http.createServer((_req, res) => { res.writeHead(200, { "Content-Length": body.length }); res.end(body); });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    t.after(async () => {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      fs.rmSync(dir, { recursive: true, force: true });
+    });
+    const url = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+    const spec = { url, dest, expectedSize: good.length, expectedSha256: createHash("sha256").update(good).digest("hex") };
+    await assert.rejects(downloadHttpFile(spec), DownloadVerifyError);
+    assert.equal(fs.readFileSync(dest, "utf8"), "the copy the user has");
+    body = good;
+    await downloadHttpFile(spec);
+    assert.ok(fs.readFileSync(dest).equals(good));
+  });
+});
+
 describe("downloadHttpFile", () => {
   it("protects another process's direct download from cleanup and duplicate writers", { timeout: 5000 }, async (t) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "llama-cross-window-download-"));

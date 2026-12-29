@@ -62,6 +62,32 @@ describe("settings per model", () => {
     assert.equal(current(store).contextLength, 32768);
   });
 
+  it("gives a new version in another folder the settings, profiles and chat template of the old one", async (t) => {
+    const { store, a, b, model, config, opts } = await setup(t);
+    await store.applySelectedModel(a, opts);
+    await store.updateLoadSettings({ contextLength: 98304, cpuThreads: 3, chatTemplateSource: "builtin", chatTemplateName: "chatml" });
+    await store.saveProfile("Long context", false);
+    await store.updateLoadSettings({ cpuThreads: 5 });
+    const tuned = current(store);
+    // While it is selected: its settings are the live ones.
+    const copy = model("copy");
+    await store.copyModelSettings(a, copy);
+    assert.equal(store.getState().selectedModelPath, a, "copying selects nothing");
+    await store.applySelectedModel(copy, opts);
+    assert.deepEqual(current(store), tuned);
+    assert.deepEqual(config.getProfiles().models[path.resolve(copy)]?.profiles.map(p => p.name), ["Long context"]);
+    assert.equal(config.get().app.chatTemplates[path.resolve(copy)]?.name, "chatml");
+    // And when another model is selected.
+    await store.applySelectedModel(b, opts);
+    const second = model("second");
+    await store.copyModelSettings(copy, second);
+    await store.applySelectedModel(second, opts);
+    assert.deepEqual(current(store), tuned);
+    // A model nobody configured has nothing to copy.
+    await store.copyModelSettings(model("untouched"), model("other"));
+    assert.equal(config.getProfiles().models[path.resolve(model("other"))], undefined);
+  });
+
   it("starts on the strongest card", async (t) => {
     const { store, a, opts } = await setup(t);
     await store.applySelectedModel(a, opts);

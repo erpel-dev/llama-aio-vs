@@ -406,6 +406,37 @@ export class SettingsStore {
     return next;
   }
 
+  /**
+   * Give another file the settings, profiles and chat template of this one, as
+   * they are now. For a new version of a model that is saved in another folder.
+   */
+  async copyModelSettings(from: string, to: string): Promise<void> {
+    const source = modelMemoryKey(from);
+    const target = modelMemoryKey(to);
+    if (source === target) return;
+    const isSelected = (cfg: AppConfig) =>
+      !!cfg.state.selectedModelPath && modelMemoryKey(cfg.state.selectedModelPath) === source;
+    const cards = isSelected(this.config.get()) ? await this.knownCards(this.getState().loadSettings) : [];
+    await this.config.transaction((cfg) => {
+      const known = cfg.profiles.models[source];
+      const selected = isSelected(cfg);
+      const chatTemplates = { ...cfg.app.chatTemplates };
+      const template = chatTemplates[source] ?? chatTemplates[from];
+      if (template) chatTemplates[target] = template;
+      if (!known && !selected) return template ? { ...cfg, app: { ...cfg.app, chatTemplates } } : cfg;
+      const memory: ModelMemory = {
+        ...structuredClone(known ?? newModelMemory()),
+        ...(selected ? { last: this.currentSettings(cfg, cards) } : {}),
+        usedAt: Date.now(),
+      };
+      return {
+        ...cfg,
+        app: { ...cfg.app, chatTemplates },
+        profiles: { ...cfg.profiles, models: { ...cfg.profiles.models, [target]: memory } },
+      };
+    });
+  }
+
   /** Projector and drafter for this model: its own ones, else a draft that also fits it. */
   private withCompanions(
     load: LlamaLoadSettings, modelPath: string, caps: ModelCapabilities, attach: boolean

@@ -88,6 +88,21 @@ describe("DownloadManager", () => {
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
+  it("reports the checksum of a verified download, and which model it updates", async (t) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "llama-verified-"));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const mgr = new DownloadManager();
+    const seen: string[][] = [];
+    mgr.onVerified = (dest, sha256) => { seen.push([dest, sha256]); throw new Error("listener trouble"); };
+    const dest = path.join(dir, "model.gguf.update-1");
+    const { job, done } = mgr.enqueue({ dest, label: "m", url: base, expectedSize: payload.length, expectedSha256: `sha256:${sha}`, updates: "/m/model.gguf" });
+    assert.equal(job.updates, "/m/model.gguf");
+    await done;
+    const plain = path.join(dir, "unchecked.gguf");
+    await mgr.enqueue({ dest: plain, label: "p", url: base }).done;
+    assert.deepEqual(seen, [[dest, sha]]);
+  });
+
   it("revalidates completed files after deletion or replacement", async (t) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "llama-redownload-"));
     t.after(() => fs.rmSync(dir, { recursive: true, force: true }));

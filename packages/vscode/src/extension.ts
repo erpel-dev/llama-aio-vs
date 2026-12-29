@@ -1371,6 +1371,15 @@ export function activate(context: vscode.ExtensionContext): void {
   const autoUpdateFirst = setTimeout(() => void autoUpdateLlamaCpp().catch(() => undefined), 90_000);
   const autoUpdateInterval = setInterval(() => void autoUpdateLlamaCpp().catch(() => undefined), 6 * 60 * 60 * 1000);
   context.subscriptions.push({ dispose: () => { clearTimeout(autoUpdateFirst); clearInterval(autoUpdateInterval); } });
+  // New versions of local models: a check a day while VS Code is open, counted
+  // across windows. A download that finished under a running server is swapped
+  // in when the next one starts.
+  processManager.beforeLaunch = () => settingsView.modelUpdates.beforeLaunch();
+  void settingsView.modelUpdates.resume().catch(() => undefined);
+  const modelUpdateTick = () => void settingsView.modelUpdates.tick().catch(() => undefined);
+  const modelUpdateFirst = setTimeout(modelUpdateTick, 60_000);
+  const modelUpdateInterval = setInterval(modelUpdateTick, 60 * 60 * 1000);
+  context.subscriptions.push({ dispose: () => { clearTimeout(modelUpdateFirst); clearInterval(modelUpdateInterval); } });
 
   let sidebarPerfTimer: NodeJS.Timeout | undefined;
   context.subscriptions.push(
@@ -1468,6 +1477,7 @@ export function activate(context: vscode.ExtensionContext): void {
       settingsView.removeSelectedModel()
     ),
     vscode.commands.registerCommand("llamaAio.hideModel", () => settingsView.hideSelectedModel()),
+    vscode.commands.registerCommand("llamaAio.checkModelUpdates", () => settingsView.checkModelUpdates()),
     vscode.commands.registerCommand("llamaAio.cleanPartialDownloads", () =>
       settingsView.cleanPartialDownloads()
     ),

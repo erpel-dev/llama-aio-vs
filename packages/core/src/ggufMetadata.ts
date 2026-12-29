@@ -1,3 +1,4 @@
+import { createHash } from "crypto";
 import * as fs from "fs";
 import * as path from "path";
 import { LLAMA_BUILD_GUARD_KEYS } from "./llamaBuildRequirements";
@@ -959,6 +960,78 @@ function readModelCapabilitiesUncached(filePath: string): ModelCapabilities {
 export function draftFromPrefix(prefix: Buffer, filePath: string, size: number): ModelCapabilities {
   const header = readGgufHeader(new GgufReader(prefixSource(prefix, prefix.length)), true);
   return capabilitiesFromHeader(filePath, header, size);
+}
+
+export interface GgufHeaderComparison {
+  chatTemplate: "same" | "changed" | "added" | "removed";
+  tokenizer: "same" | "changed";
+  /** Names, shapes and quantization types of the tensors. Says nothing about the weights in them. */
+  tensors: "same" | "changed";
+  /** Other metadata keys that differ. */
+  other: string[];
+}
+
+/** Exact fingerprints of everything ahead of the weights. */
+function headerFingerprint(source: GgufByteSource): { values: Map<string, string>; tensors: string } {
+  const r = new GgufReader(source);
+  const digest = (from: number, to: number): string => {
+    const hash = createHash("sha256");
+    for (let at = from; at < to; at += GGUF_READ_CHUNK) {
+      hash.update(r.readBytes(at, Math.min(GGUF_READ_CHUNK, to - at)).buf);
+    }
+    return hash.digest("hex");
+  };
+  if (r.readU32(0).value !== GGUF_MAGIC) throw new Error("Not a GGUF file");
+  const tensorCount = checkedCount(r.readU64(8).value, MAX_TENSORS, "tensor");
+  const valueCount = checkedCount(r.readU64(16).value, MAX_KV_ENTRIES, "metadata");
+  let pos = 24;
+  const values = new Map<string, string>();
+  for (let i = 0; i < valueCount; i++) {
+    const key = readString(r, pos);
+    const type = r.readU32(key.next);
+    const end = skipValue(r, type.next, type.value);
+    values.set(key.value, digest(key.next, end));
+    pos = end;
+  }
+  const start = pos;
+  for (let i = 0; i < tensorCount; i++) {
+    const name = readString(r, pos);
+    const dims = r.readU32(name.next);
+    if (dims.value > MAX_TENSOR_DIMS) throw new Error("Invalid GGUF tensor dimensions");
+    pos = r.skipBytes(dims.next, dims.value * 8 + 4 + 8);
+  }
+  return { values, tensors: digest(start, pos) };
+}
+
+/**
+ * Compare the header of a local GGUF with the first bytes of another one.
+ * "truncated" when those bytes end before the header does.
+ */
+export function compareGgufHeader(localPath: string, otherPrefix: Buffer): GgufHeaderComparison | "truncated" {
+  let other: ReturnType<typeof headerFingerprint>;
+  try {
+    other = headerFingerprint(prefixSource(otherPrefix, Number.MAX_SAFE_INTEGER));
+  } catch (err) {
+    if (err instanceof Error && err.message.startsWith("Unexpected EOF")) return "truncated";
+    throw err;
+  }
+  const fd = fs.openSync(localPath, "r");
+  let own: ReturnType<typeof headerFingerprint>;
+  try {
+    own = headerFingerprint(fdSource(fd));
+  } finally {
+    fs.closeSync(fd);
+  }
+  const template = "tokenizer.chat_template";
+  const differing = [...new Set([...own.values.keys(), ...other.values.keys()])]
+    .filter((key) => own.values.get(key) !== other.values.get(key));
+  return {
+    chatTemplate: !differing.includes(template) ? "same"
+      : !own.values.has(template) ? "added" : !other.values.has(template) ? "removed" : "changed",
+    tokenizer: differing.some((key) => key.startsWith("tokenizer.") && key !== template) ? "changed" : "same",
+    tensors: own.tensors === other.tensors ? "same" : "changed",
+    other: differing.filter((key) => !key.startsWith("tokenizer.")).sort(),
+  };
 }
 
 function capabilitiesFromHeader(filePath: string, header: GgufHeaderScan, remoteSize?: number): ModelCapabilities {

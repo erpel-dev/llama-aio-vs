@@ -104,17 +104,28 @@ export function sendsTokenTo(originalUrl: string, url: string): boolean {
   }
 }
 
-function hashFile(filePath: string, hash: Hash = createHash("sha256")): Promise<Hash> {
+function hashFile(
+  filePath: string,
+  hash: Hash = createHash("sha256"),
+  options: { signal?: AbortSignal; onBytes?: (bytes: number) => void } = {}
+): Promise<Hash> {
   return new Promise((resolve, reject) => {
-    const stream = fs.createReadStream(filePath);
-    stream.on("data", (chunk) => hash.update(chunk));
+    const stream = fs.createReadStream(filePath, { highWaterMark: 1024 * 1024, signal: options.signal });
+    stream.on("data", (chunk) => {
+      hash.update(chunk);
+      options.onBytes?.(chunk.length);
+    });
     stream.on("error", reject);
     stream.on("end", () => resolve(hash));
   });
 }
 
-async function fileSha256(filePath: string): Promise<string> {
-  return (await hashFile(filePath)).digest("hex");
+/** Hex sha256 of a file. Reads all of it, so minutes for a big GGUF on a slow disk. */
+export async function fileSha256(
+  filePath: string,
+  options?: { signal?: AbortSignal; onBytes?: (bytes: number) => void }
+): Promise<string> {
+  return (await hashFile(filePath, undefined, options)).digest("hex");
 }
 
 async function existingIsComplete(
@@ -169,14 +180,9 @@ async function downloadHttpFileUnlocked(options: HttpDownloadOptions): Promise<s
   if (await existingIsComplete(dest, expectedSize, expectedSha256)) {
     return dest;
   }
-  if (fs.existsSync(dest) && expectedSize) {
-    try {
-      fs.unlinkSync(dest);
-    } catch {
-      // replace via rename later
-    }
-  }
-
+  // An existing file that is not this one stays until the verified download is
+  // renamed over it: a failed or cancelled transfer must not cost the user the
+  // copy they had.
   const partial = partialDownloadPath(dest);
   ensureDirs(path.dirname(partial));
 

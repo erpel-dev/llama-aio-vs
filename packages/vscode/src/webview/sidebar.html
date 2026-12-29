@@ -209,6 +209,7 @@
           <button class="primary small" type="button" id="modelReloadBtn" data-model-reload>Reload server</button>
         </div>
       </div>
+      <div class="model-reload upd-notice hidden" id="modelUpdateNotice" role="status"></div>
       <div class="cfg-profile hidden" id="cfgProfile">
         <div class="place-wrap">
           <div class="cfg-row">
@@ -284,6 +285,7 @@
             <button type="button" id="libraryRefreshBtn" class="icon-btn" title="Refresh model library" aria-label="Refresh model library">⟳</button>
           </div>
           <div class="lib-filters" id="libraryFilters"></div>
+          <div id="libraryUpdates"></div>
           <div id="libraryJobs"></div>
           <div id="libraryList"></div>
           <div class="lib-partial hidden" id="libraryPartials"></div>
@@ -292,6 +294,8 @@
             <span class="meta" id="modelsDirMeta"></span>
             <button class="secondary small" id="openFileBtn" type="button">Open GGUF…</button>
           </div>
+          <div class="toggle"><label for="checkModelUpdates" title="Looks once a day whether a file in the library has a newer version on Hugging Face. It only tells you; nothing is downloaded until you choose to. Sends the repository names of your models to Hugging Face. On by default.">Check for model updates daily</label><input type="checkbox" id="checkModelUpdates" checked /></div>
+          <div class="upd-foot"><span class="meta" id="modelUpdatesChecked" role="status">Not checked yet</span><button class="link-btn hidden" id="modelUpdatesResultsBtn" type="button">Results</button><button class="link-btn" id="modelUpdatesCheckBtn" type="button">Check now</button></div>
         </div>
       </details>
       <div class="lib-quick hidden" id="libraryQuick"></div>

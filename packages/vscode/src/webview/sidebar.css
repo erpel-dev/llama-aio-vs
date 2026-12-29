@@ -1176,6 +1176,7 @@ button.link-btn:hover { color: var(--link); }
 .lib-quant.nofit .lib-label, .lib-quant.nofit .lib-meta { opacity: 0.55; }
 .lib-dot { width: 7px; height: 7px; border-radius: 50%; justify-self: center; }
 .lib-dot.live { background: var(--ok); box-shadow: 0 0 0 2px color-mix(in srgb, var(--ok) 25%, transparent); }
+.lib-cell { display: flex; align-items: center; gap: 4px; min-width: 0; }
 .lib-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .lib-label .sub { color: var(--muted); font-size: 10.5px; margin-left: 4px; }
 .lib-tag { font-size: 9.5px; padding: 0 4px; border-radius: 3px; margin-left: 4px; border: 1px solid var(--border); color: var(--muted); vertical-align: 1px; }
@@ -1227,6 +1228,36 @@ button.link-btn:hover { color: var(--link); }
 .lib-partial { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin: 0 0 8px; font-size: 12px; color: var(--muted); }
 .lib-dialog { margin: 0 0 8px; border: 1px solid color-mix(in srgb, #f85149 45%, var(--border)); border-radius: 6px; padding: 8px; background: color-mix(in srgb, #f85149 8%, transparent); }
 .lib-dialog-title { font-weight: 600; margin-bottom: 4px; }
+/* New versions of local models */
+.upd-notice { border-color: color-mix(in srgb, var(--link) 40%, var(--border)); background: color-mix(in srgb, var(--link) 8%, transparent); }
+.upd-notice > span { flex: 1 1 150px; min-width: 0; }
+.upd-notice .btn-row { align-items: center; }
+.upd-box { border: 1px solid var(--border); border-radius: 6px; padding: 8px 10px; margin: 0 0 8px; }
+.upd-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+.upd-top .icon-btn, .upd-notice .icon-btn { flex: none; width: 20px; height: 20px; background: transparent; color: var(--muted); font-size: 11px; }
+.upd-top .icon-btn:hover, .upd-notice .icon-btn:hover { background: color-mix(in srgb, var(--fg) 10%, transparent); color: var(--fg); }
+.upd-name { font-weight: 600; min-width: 0; overflow-wrap: anywhere; }
+.upd-box .lib-actions { padding: 8px 0 0; }
+.upd-row + .upd-row { border-top: 1px solid var(--border); margin-top: 8px; padding-top: 8px; }
+.upd-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 0 0 8px; font-size: 12px; }
+.upd-bar button { flex: none; }
+.upd-repo.link-btn { color: var(--link); overflow-wrap: anywhere; text-align: left; }
+.upd-table { width: 100%; border-collapse: collapse; margin: 4px 0 6px; font-size: 11px; font-variant-numeric: tabular-nums; }
+.upd-table th, .upd-table td { text-align: left; font-weight: 400; padding: 2px 8px 2px 0; overflow-wrap: anywhere; }
+.upd-table th { color: var(--muted); }
+.upd-sub { font-weight: 600; font-size: 11px; margin: 8px 0 2px; }
+.upd-facts { margin: 2px 0; padding-left: 16px; font-size: 11px; overflow-wrap: anywhere; }
+.upd-line { display: flex; align-items: center; gap: 8px; padding: 2px 0; font-size: 12px; min-height: 22px; }
+.upd-line .grow { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.upd-line button { flex: none; }
+.upd-link { display: flex; gap: 6px; margin-top: 8px; }
+.upd-link input[type="text"] { flex: 1; min-width: 0; width: auto; }
+.upd-box .hint .link-btn { padding: 0; color: var(--link); }
+.upd-foot { display: flex; align-items: center; gap: 10px; }
+.upd-foot .meta { flex: 1; min-width: 0; }
+button.upd-tag { flex: none; margin-left: 0; background: transparent; font-weight: 400; line-height: 1.4; cursor: pointer; }
+button.upd-tag.on { color: var(--link); border-color: color-mix(in srgb, var(--link) 50%, transparent); }
+button.upd-tag:hover { background: color-mix(in srgb, var(--fg) 10%, transparent); }
 .lib-check { display: flex; gap: 6px; align-items: flex-start; font-size: 12px; margin: 4px 0; }
 button.danger { background: color-mix(in srgb, #f85149 18%, transparent); border: 1px solid color-mix(in srgb, #f85149 55%, var(--border)); color: var(--fg); border-radius: 4px; padding: 3px 8px; cursor: pointer; }
 button.danger:disabled { opacity: 0.5; cursor: default; }
