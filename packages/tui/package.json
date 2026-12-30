@@ -1,6 +1,6 @@
 {
   "name": "@llama-aio/tui",
-  "version": "0.3.24",
+  "version": "0.3.25",
   "private": true,
   "description": "Terminal UI for Llama AIO: manage llama.cpp, models, load settings, and chat \u2014 sharing the extension's configuration.",
   "license": "MIT",
