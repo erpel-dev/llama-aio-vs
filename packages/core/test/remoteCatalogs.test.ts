@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import catalogs from "./fixtures/remote-model-catalogs.json";
+import type { ModelCapabilities } from "../src/ggufMetadata";
 import { remoteModelIdentity } from "../src/remoteServer";
 import { applyModeToRequestBody, mergeEffortCaps, reportedEffortCaps, resolveModelModes, resolveServerModelModes, resolveModeParams, resolveRemoteModelModes } from "../src/modelModes";
 
@@ -110,13 +111,39 @@ describe("pinned Strata and Project Maya catalog identities", () => {
       "Muse-Glimmer-1.5-30B-DFlash2", "Muse-Glimmer-1.5-30B-IQ4R-DFlash2.gguf", "deepseek41", "muse15"]) {
       assert.equal(resolveRemoteModelModes({ modelId: name }), undefined, name);
     }
-    // The served id names the fine-tune, the container only its base.
+    // The served id names the fine-tune, the container only its base, or the release that base came from.
+    for (const [modelId, modelCheckpoint] of [["Swift-Qwen4-35B-A3B-Uncensored", "Qwen4-35B-A3B"], ["Qwen4-35B-A3B-Uncensored", "swift-qwen4-iq4r-v4.rad"],
+      ["DeepSeek-V4.1-Flash-1214-heretic", "DeepSeek-V4.1-Flash"], ["Hy4.1-flash-iq2_ch-abliterated", "Hy4.1-flash"], ["hy4-flash-abliterated", "Hy4.1-flash"]]) {
+      assert.equal(resolveRemoteModelModes({ modelId, modelCheckpoint }), undefined, modelId);
+      assert.equal(resolveRemoteModelModes({ modelId, modelAliases: [modelCheckpoint] }), undefined, `${modelId} alias`);
+    }
+    for (const id of ["Inkling-2-Mini-i8-abliterated", "Inkling-2-Mini-u6e-heretic", "Inkling-2-Mini-Q4_K_M-abliterated", "Inkling-2-Mini uncensored"]) {
+      assert.equal(resolveModelModes(undefined, id), undefined, id);
+    }
     assert.equal(resolveRemoteModelModes({ modelId: "Swift-Qwen4-35B-A3B-Uncensored", modelCheckpoint: "/models/swift-qwen4-iq4r-v4.rad" }), undefined);
+  });
+  it("treats a purpose word as a name for the deployment unless the served file has it", () => {
+    for (const modelId of ["retrieval", "my-asr"]) {
+      assert.equal(resolveRemoteModelModes({ modelId, modelCheckpoint: "Qwen4-35B-A3B" })?.familyLabel, "Qwen4 35B-A3B");
+      assert.equal(resolveModelModes({ path: "/m/Qwen4-35B-A3B-Q4_K_M.gguf" } as ModelCapabilities, modelId)?.familyLabel, "Qwen4 35B-A3B");
+    }
+    assert.equal(resolveRemoteModelModes({ modelId: "Qwen3-8B", modelPath: "Qwen3-Embedding-8B-Q8_0.gguf" }), undefined);
+    assert.equal(resolveRemoteModelModes({ modelId: "Qwen3-Embedding-8B", modelAliases: ["qwen3"] }), undefined);
+    assert.equal(resolveModelModes({ path: "/m/Qwen3-Embedding-8B-Q8_0.gguf", architecture: "qwen3" } as ModelCapabilities, "chat"), undefined);
+  });
+  it("keeps the dated release when aliases name it and its undated id", () => {
+    assert.equal(resolveRemoteModelModes({ modelId: "x", modelAliases: ["deepseek-v4.1-flash", "deepseek-v4.1-flash-1214"] })?.familyLabel, "DeepSeek V4.1 Flash 1214");
   });
   it("gives an unprofiled Radiance or Strata model the effort levels the server reports", () => {
     const radiance = (efforts: unknown) => reportedEffortCaps(efforts, "radiance");
-    assert.equal(radiance(null), undefined);
-    assert.equal(radiance(["none", "minimal"]), undefined, "both are served for every model");
+    assert.equal(radiance(undefined), undefined);
+    assert.deepEqual(radiance(null), { reasoning_effort_levels: [] });
+    assert.equal(resolveServerModelModes(undefined, radiance(null)), undefined);
+    assert.equal(resolveServerModelModes(undefined, radiance(["none", "minimal"])), undefined, "both are served for every model");
+    const unknownHy4 = resolveServerModelModes(undefined, reportedEffortCaps(["no_think", "high"], "strata"))!;
+    assert.deepEqual(unknownHy4.modes, { "Think (High)": { chat_template_kwargs: { reasoning_effort: "high" } },
+      "No Think": { chat_template_kwargs: { reasoning_effort: "no_think" } } });
+    assert.equal(unknownHy4.defaultMode, "Think (High)");
     const caps = radiance(["none", "minimal", "low", "high", "xhigh"]);
     assert.deepEqual(Object.keys(resolveServerModelModes(undefined, caps)!.modes), ["Think (Low)", "Think (High)", "Think (XHigh)"]);
     const profile = (id: string) => resolveModelModes(undefined, id)!;

@@ -227,7 +227,8 @@ describe("probeRemoteServer", () => {
     mode = "limited";
     assert.deepEqual((await probeRemoteServer(base)).chatTemplateCaps?.reasoning_effort_levels, ["low", "high", "max"]);
     modelOverrides = { owned_by: "radiance", capabilities: { reasoning_efforts: null } };
-    assert.equal((await probeRemoteServer(base)).chatTemplateCaps, undefined);
+    // Known to have no fixed levels, unlike a server that reports nothing.
+    assert.deepEqual((await probeRemoteServer(base)).chatTemplateCaps, { reasoning_effort_levels: [] });
     mode = "ready";
   });
 

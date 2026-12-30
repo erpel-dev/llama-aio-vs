@@ -654,6 +654,23 @@ describe("LlamaAioChatProvider requests", () => {
     assert.deepEqual(model.configurationSchema.properties.reasoningEffort.enum, ["low", "high"]);
   });
 
+  for (const [what, next] of [["reports no levels", { chatTemplateCaps: { reasoning_effort_levels: [] } }],
+    ["serves another checkpoint", { modelCheckpoint: "/models/b.rad", chatTemplateCaps: undefined }]]) {
+    it(`drops remembered effort levels when the same id ${what}, but not in an outage`, async () => {
+      servedModelId = "chat"; propsStatus = 404;
+      const remoteInfo = { modelId: "chat", modelCheckpoint: "/models/a.rad", chatTemplateCaps: { reasoning_effort_levels: ["low", "high"] } };
+      const { provider } = setup({ remote: true, remoteInfo });
+      const schema = async () => (await provider.provideLanguageModelChatInformation({}, cancelToken().token))[0].configurationSchema;
+      assert.deepEqual((await schema()).properties.reasoningEffort.enum, ["low", "high"]);
+      remoteInfo.chatTemplateCaps = undefined;
+      provider.notifyChanged();
+      assert.deepEqual((await schema()).properties.reasoningEffort.enum, ["low", "high"], "outage");
+      Object.assign(remoteInfo, next);
+      provider.notifyChanged();
+      assert.equal(await schema(), undefined);
+    });
+  }
+
   it("uses the server's actual image capability for an audio-only projector", async () => {
     servedProps = { modalities: { vision: false, audio: true } };
     const { provider, state } = setup();

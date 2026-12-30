@@ -59,6 +59,8 @@ export interface ChatTemplateCaps {
    * they say nothing about this template. They keep a profile's mode, never add one.
    */
   reasoning_effort_always_accepted?: readonly string[];
+  /** The effort word that turns thinking off (Hy4: `no_think`), when the server lists it. */
+  reasoning_effort_off?: "no_think";
   supports_preserve_reasoning?: boolean;
 }
 
@@ -76,22 +78,24 @@ export function serverReasoningLevels(caps?: ChatTemplateCaps): string[] {
  * (`capabilities.reasoning_efforts`: `none`, `minimal`, then the levels the
  * template accepts; null when it takes any word). Strata lists Hy4's in /props
  * and in its engine metrics (`no_think`, `high`, and `low` / `max` for the
- * AngelSlim template). Undefined when the list names no level.
+ * AngelSlim template). An empty list means known to have no levels, undefined not reported.
  */
 export function reportedEffortCaps(efforts: unknown, servedBy: string | undefined): ChatTemplateCaps | undefined {
+  const radiance = servedBy === "radiance";
+  // Null is Radiance's answer for a template without fixed levels: known to have none.
+  if (radiance && efforts === null) return { reasoning_effort_levels: [] };
   if (!Array.isArray(efforts)) return undefined;
-  const always = servedBy === "radiance" ? ["minimal"] : [];
+  const always = radiance ? ["minimal"] : [];
   const levels = SERVER_EFFORTS.filter(level => efforts.includes(level) && !always.includes(level));
-  if (!levels.length) return undefined;
-  return { reasoning_effort_levels: levels, ...(always.length ? { reasoning_effort_always_accepted: always } : {}) };
+  return { reasoning_effort_levels: levels, ...(always.length ? { reasoning_effort_always_accepted: always } : {}),
+    // Only Hy4's own word: Radiance's `none` may just mean the lowest level.
+    ...(efforts.includes("no_think") ? { reasoning_effort_off: "no_think" as const } : {}) };
 }
 
 /** `/props` caps completed by levels the server reported elsewhere; llama-server's own list wins. */
 export function mergeEffortCaps(caps: ChatTemplateCaps | undefined, reported: ChatTemplateCaps | undefined): ChatTemplateCaps | undefined {
-  if (!reported || Array.isArray(caps?.reasoning_effort_levels)) return caps;
-  if (!Array.isArray(reported.reasoning_effort_levels)) return caps;
-  return { ...caps, reasoning_effort_levels: reported.reasoning_effort_levels,
-    ...(reported.reasoning_effort_always_accepted ? { reasoning_effort_always_accepted: reported.reasoning_effort_always_accepted } : {}) };
+  if (!Array.isArray(reported?.reasoning_effort_levels) || Array.isArray(caps?.reasoning_effort_levels)) return caps;
+  return { ...reported, ...caps };
 }
 
 /** Discover template controls without inventing samplers or replacing numeric/strength controls. */
@@ -133,6 +137,9 @@ export function resolveServerModelModes(profile: ModelModeSet | undefined, caps?
     if (!Object.values(modes).some(params => params.chat_template_kwargs?.reasoning_effort === level)) {
       modes[label(level)] = { ...recipe, chat_template_kwargs: { ...recipe.chat_template_kwargs, reasoning_effort: level } };
     }
+  }
+  if (!profile && caps?.reasoning_effort_off) {
+    modes["No Think"] = { chat_template_kwargs: { reasoning_effort: caps.reasoning_effort_off } };
   }
   return { ...profile, familyLabel: profile?.familyLabel ?? "Server reasoning",
     preserveReasoning: profile?.preserveReasoning ?? caps?.supports_preserve_reasoning === true,
@@ -1027,6 +1034,8 @@ const NAMED_CHECKPOINTS: ReadonlyArray<NamedCheckpoint> = [
   { name: /ernie[-_ ]4[._]5[-_ ](?:0[._]3b|21b[-_ ]a3b|300b[-_ ]a47b)[-_ ]pt/, profile: ERNIE45_PT_MODES },
   { name: /hy[-_ ]memory[-_ ]30b[-_ ]a3b/, profile: HY_MEMORY_MODES },
   // Radiance spells the architecture `ernie55` (`ernie55-iqr-v4.rad`); it serves only the Flash Preview.
+  // Strata's own quantizations are `SQ-10`, `SQ-15` and `SQ-20`.
+  { name: /inkling[-_ ]?2[-_ ]mini(?:[-_ ]sq[-_](?:10|15|20)(?=$|[-_ .:]))?/, profile: INKLING_2_MINI_MODES },
   { name: /ernie(?:[-_ ]5[._]5[-_ ]flash|55(?:[-_ ]flash)?)(?:[-_ ]preview)?/, profile: ERNIE55_FLASH_MODES },
   // GLM-5.3 and Spark X2.x: strict, so a fine-tune (`glm53-flash-uncensored.rad`)
   // is a variant. Radiance spells them `glm53-flash` and `spark-x26-4b`. The
@@ -1249,7 +1258,6 @@ function namedProfile(h: string): ModelModeSet | undefined {
   if (/\bdeepseek[-_ ]v4[._]1[-_ ]flash(?=$|[.\s]|[-_](?:gguf|qengine|(?:ud[-_ ])?(?:iq|q|fp|bf|mxfp|gsq)[\w.-]*)(?:$|[-_.\s]))/.test(h)) return DEEPSEEK41_MODES;
   if (/\bqwen3[._]8[-_ ]35b[-_ ]a3b[-_ ]distill(?:\b|_)/.test(h)) return QWEN38_DISTILL_MODES;
   if (/\bgpt[-_ ]oss(?:\b|_)/.test(h)) return GPT_OSS_MODES;
-  if (/\binkling[- ]?2[- ]mini(?=$|[\s:]|\.gguf(?:$|\s)|-(?:gguf\b|(?:ud-)?(?:iq|q|fp|bf|mxfp|nvfp)\d|i8\b|u[2-8]e?\b))/.test(h)) return INKLING_2_MINI_MODES;
   if (/\b(?:ternary[-_ ])?bonsai[-_ ]?2[-_ ]27b(?:\b|_)/.test(h)) return BONSAI2_MODES;
   if (/\bornith[-_ ]1[._]5[-_ ](?:9b|35b(?:[-_ ]a3b)?|122b)(?:\b|_)/.test(h)) return ORNITH15_MODES;
   if (/\bnemotron[-_ ]3[._]5[-_ ]bolt[-_ ]e4b(?:\b|_)/.test(h)) return NEMOTRON_BOLT_MODES;
@@ -1401,11 +1409,25 @@ const SURVEY_ARCHITECTURE_PROFILES: Readonly<Record<string, ModelModeSet>> = {
   nemochonk: MISTRAL5_MODES,
 };
 
+/**
+ * Checkpoints released on top of, or under the same served name as, another
+ * profiled one. A name that modifies either (`Swift-Qwen4-35B-A3B-Uncensored`
+ * beside a `Qwen4-35B-A3B` checkpoint) contradicts both.
+ */
+const PROFILE_LINEAGE: ReadonlyMap<string, string> = new Map([
+  [SWIFT_QWEN4_MODES, QWEN4_MODES], [AGENT_VENUS_35_MODES, QWEN4_MODES],
+  [HY41_FLASH_MODES, HY4_FLASH_MODES], [HY41_FLASH_ANGELSLIM_MODES, HY4_FLASH_MODES],
+  [DEEPSEEK41_1017_MODES, DEEPSEEK41_MODES], [DEEPSEEK41_1214_MODES, DEEPSEEK41_MODES],
+].map(([derived, root]) => [derived.familyLabel, root.familyLabel]));
+const lineage = (label: string): string => PROFILE_LINEAGE.get(label) ?? label;
+
 /** `resolveModelModes` with the reason; the single implementation of profile matching. */
 export function explainModelModes(caps?: ModelCapabilities, modelId?: string): ProfileMatch {
   const h = haystack(caps, modelId);
   const arch = (caps?.architecture || "").toLowerCase();
-  if (/^(?:dflash|gemma4[-_]assistant)$/.test(arch) || profileVariantExcluded(h)) return { via: "excluded" };
+  if (/^(?:dflash|gemma4[-_]assistant)$/.test(arch) || profileVariantExcluded(h)
+    // With a file at hand, a served id such as `retrieval` may be only its purpose.
+    || namesNonChatModel(caps?.path ? haystack(caps) : h)) return { via: "excluded" };
   // Strictly named checkpoints. A named variant stops here: neither the base
   // recipe nor the architecture fallback is verified for it (Qwen4 shares
   // qwen4exp with Flash-Next, whose Medium mode the Qwen4 template rejects).
@@ -1467,6 +1489,11 @@ function withoutBundledRadianceDrafters(h: string): string {
     : word).join(" ");
 }
 
+/** Not chat models, though their names start like one (`Qwen3-Embedding-8B`). */
+function namesNonChatModel(h: string): boolean {
+  return /(?:^|[-_.\s])(?:embed(?:ding)?s?|rerank(?:er)?|retrieval|asr|forced-?aligner)(?:$|[-_.\s])/.test(h);
+}
+
 function profileVariantExcluded(hay: string): boolean {
   const h = withoutBundledRadianceDrafters(hay);
   // These published Swift and NemoChonk packages contain the full model plus an MTP head,
@@ -1482,8 +1509,6 @@ function profileVariantExcluded(hay: string): boolean {
     || /(?:^|[-_.\s])dflash\d*(?:$|[-_.\s])/.test(h)
     || /(?:^|[-_.\s])dspark\d*(?:$|[-_.\s])/.test(h)
     || /(?:^|[-_.\s])draft(?:$|[-_.\s])/.test(h)
-    // Not chat models, though their names start like one (`Qwen3-Embedding-8B`).
-    || /(?:^|[-_.\s])(?:embed(?:ding)?s?|rerank(?:er)?|retrieval|asr|forced-?aligner)(?:$|[-_.\s])/.test(h)
     // Meta's standalone DFlash drafters for Glimmer 1.0 and 1.5
     // (`Muse-Glimmer-1.5-30B-INT4-assistant`, `Muse-Glimmer-30B-assistant`).
     || /\bmuse[-_ ]?glimmer[^\s]*?[-_]assistant(?=$|[-_.\s])/.test(h)
@@ -1542,7 +1567,10 @@ export function explainRemoteModelModes(
   const fields = [["alias", info.modelAlias], ["path", info.modelPath], ["checkpoint", info.modelCheckpoint],
     ["name", info.modelName], ["id", info.modelId]] as const;
   // Canonical Base/draft identities take precedence over generic chat aliases.
-  const excluded = fields.find(([, identity]) => identity && profileVariantExcluded(haystack(undefined, identity)));
+  // An embedding or ASR name counts at once only for the served file: an id
+  // such as `retrieval` may be a deployment's purpose for a chat checkpoint.
+  const excluded = fields.find(([field, identity]) => identity && (profileVariantExcluded(haystack(undefined, identity))
+    || ((field === "path" || field === "checkpoint") && namesNonChatModel(haystack(undefined, identity)))));
   if (excluded) return { via: "excluded", identityField: excluded[0], identity: excluded[1] };
   // A bare architecture tag (e.g. `qwen4exp`) is shared by several checkpoints.
   // Order: specific fields, specific advertised aliases, then any bare tag.
@@ -1565,9 +1593,11 @@ export function explainRemoteModelModes(
   // checkpoint `Qwen/Qwen4-35B-A3B`) vetoes its recipe, in whichever field.
   // A merely unrecognised name (`qwen3-coder-30b-iq1m`) does not.
   if (specific) {
-    const veto = variants.find(v => v.variantOf === specific!.profile!.familyLabel);
+    const veto = variants.find(v => lineage(v.variantOf) === lineage(specific!.profile!.familyLabel));
     return veto ? { via: "unverified", identityField: veto.identityField, identity: veto.identity, variantOf: veto.variantOf } : specific;
   }
+  const nonChat = fields.find(([, identity]) => identity && namesNonChatModel(haystack(undefined, identity)));
+  if (nonChat) return { via: "excluded", identityField: nonChat[0], identity: nonChat[1] };
   const aliasList = info.modelAliases ?? [];
   const aliases = aliasList.filter(alias => !isBareArchitectureIdentity(alias))
     .map(alias => ({ alias, match: explainModelModes(undefined, alias) }))
@@ -1581,10 +1611,15 @@ export function explainRemoteModelModes(
   // An arbitrary alias list may name different families. Leave sampling free
   // if it contradicts itself instead of choosing whichever alias appeared first.
   if (aliases.length) {
+    // `deepseek-v4.1-flash` beside `deepseek-v4.1-flash-1214` agrees: keep the more specific one.
+    const derived = aliases.filter(hit => PROFILE_LINEAGE.has(hit.profile.familyLabel));
+    if (derived.length && aliases.every(hit => lineage(hit.profile.familyLabel) === lineage(derived[0].profile.familyLabel))) {
+      aliases.splice(0, aliases.length, ...derived);
+    }
     if (aliases.every(hit => hit.profile.familyLabel === aliases[0].profile.familyLabel)) {
       // The same veto as for specific fields: `modelId: Bienenelfe-Mini-SFT`
       // (or another alias naming it) beside the alias `Bienenelfe-Mini`.
-      const veto = variants.find(v => v.variantOf === aliases[0].profile.familyLabel);
+      const veto = variants.find(v => lineage(v.variantOf) === lineage(aliases[0].profile.familyLabel));
       if (veto) return { via: "unverified", identityField: veto.identityField, identity: veto.identity, variantOf: veto.variantOf };
       return { profile: aliases[0].profile, via: "name", identityField: "aliases", identity: aliases[0].alias };
     }

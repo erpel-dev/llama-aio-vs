@@ -357,7 +357,8 @@ serves the container under a name without `.rad`; there a Radiance format before
 the tag (`…-IQ4R-V4-DFlash2`) marks it as a container.
 
 Embedding, reranker, speech-recognition and aligner models are excluded even
-where their name starts like a chat model (`Qwen3-Embedding-8B`).
+where their name starts like a chat model (`Qwen3-Embedding-8B`). A served id
+such as `retrieval` does not exclude a chat checkpoint the server names.
 
 GLM-5.3 (Flash and full) and Spark X2.5 / X2.6 use the strict parser too, in
 Radiance's spellings as well (`glm53-flash`, `spark-x26-4b`). So
@@ -378,7 +379,8 @@ served checkpoint, name, id) is checked on its own. The served checkpoint is
 what a model card names besides llama-server's model path: vLLM's and
 Radiance's `root`, or Lemonade's `checkpoint`. The first one that matches gives
 the profile, unless another names a variant of that same checkpoint
-(`modelName: Qwen4-35B-A3B-Uncensored` beside `Qwen/Qwen4-35B-A3B`). Then
+(`modelName: Qwen4-35B-A3B-Uncensored` beside `Qwen/Qwen4-35B-A3B`), or of a
+release related to it (`Swift-Qwen4-35B-A3B-Uncensored`). Then
 none is trusted, as for a contradicting alias list. This applies in any order,
 so a llama-server `--alias` that extends the full checkpoint name with a word
 (`my-qwen4-35b-a3b-test`) also withholds the recipe from the official file.
