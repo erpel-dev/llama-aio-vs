@@ -54,6 +54,11 @@ export interface ModelModeSet {
 
 export interface ChatTemplateCaps {
   reasoning_effort_levels?: unknown;
+  /**
+   * Effort words the server takes for every model (Radiance: `minimal`), so
+   * they say nothing about this template. They keep a profile's mode, never add one.
+   */
+  reasoning_effort_always_accepted?: readonly string[];
   supports_preserve_reasoning?: boolean;
 }
 
@@ -63,6 +68,30 @@ const SERVER_EFFORTS = ["minimal", "low", "medium", "high", "xhigh", "max"];
 export function serverReasoningLevels(caps?: ChatTemplateCaps): string[] {
   if (!Array.isArray(caps?.reasoning_effort_levels)) return [];
   return SERVER_EFFORTS.filter(level => (caps.reasoning_effort_levels as unknown[]).includes(level));
+}
+
+/**
+ * Levels reported outside llama-server's `chat_template_caps`, in that shape.
+ * Radiance probes its template and lists the result on the model card
+ * (`capabilities.reasoning_efforts`: `none`, `minimal`, then the levels the
+ * template accepts; null when it takes any word). Strata lists Hy4's in /props
+ * and in its engine metrics (`no_think`, `high`, and `low` / `max` for the
+ * AngelSlim template). Undefined when the list names no level.
+ */
+export function reportedEffortCaps(efforts: unknown, servedBy: string | undefined): ChatTemplateCaps | undefined {
+  if (!Array.isArray(efforts)) return undefined;
+  const always = servedBy === "radiance" ? ["minimal"] : [];
+  const levels = SERVER_EFFORTS.filter(level => efforts.includes(level) && !always.includes(level));
+  if (!levels.length) return undefined;
+  return { reasoning_effort_levels: levels, ...(always.length ? { reasoning_effort_always_accepted: always } : {}) };
+}
+
+/** `/props` caps completed by levels the server reported elsewhere; llama-server's own list wins. */
+export function mergeEffortCaps(caps: ChatTemplateCaps | undefined, reported: ChatTemplateCaps | undefined): ChatTemplateCaps | undefined {
+  if (!reported || Array.isArray(caps?.reasoning_effort_levels)) return caps;
+  if (!Array.isArray(reported.reasoning_effort_levels)) return caps;
+  return { ...caps, reasoning_effort_levels: reported.reasoning_effort_levels,
+    ...(reported.reasoning_effort_always_accepted ? { reasoning_effort_always_accepted: reported.reasoning_effort_always_accepted } : {}) };
 }
 
 /** Discover template controls without inventing samplers or replacing numeric/strength controls. */
@@ -81,6 +110,7 @@ export function resolveServerModelModes(profile: ModelModeSet | undefined, caps?
   if (Object.values(profile?.modes ?? {}).some(params =>
     typeof params.chat_template_kwargs?.reasoning_effort === "number" ||
     params.chat_template_kwargs?.reasoning_strength !== undefined)) return profile;
+  const accepted = [...levels, ...(caps?.reasoning_effort_always_accepted ?? [])];
   const label = (level: string) => `Think (${level === "xhigh" ? "XHigh" : level[0].toUpperCase() + level.slice(1)})`;
   const modes: Record<string, ModelModeParams> = {};
   if (profile) {
@@ -89,7 +119,7 @@ export function resolveServerModelModes(profile: ModelModeSet | undefined, caps?
       // ladder (e.g. a renamed Qwen3.8 GGUF whose architecture is qwen35).
       if (!effortEntries.length && name !== "No Think") continue;
       const effort = params.chat_template_kwargs?.reasoning_effort;
-      if (typeof effort !== "string" || isOff(params) || levels.includes(effort)) modes[name] = params;
+      if (typeof effort !== "string" || isOff(params) || accepted.includes(effort)) modes[name] = params;
       else if (name === profile.defaultMode && effort === "max") {
         // The server probe omits levels identical to the template's unknown-value
         // fallback (e.g. GLM Max). Retain its verified recipe, including an
@@ -431,6 +461,8 @@ function deepSeek41Modes(familyLabel: string, topP: number): ModelModeSet {
 // Both cards permit top-p 1; Strata/Maya use this undated ID for 1017 too.
 const DEEPSEEK41_MODES = deepSeek41Modes("DeepSeek V4.1 Flash", 1);
 const DEEPSEEK41_1017_MODES = deepSeek41Modes("DeepSeek V4.1 Flash 1017", 1);
+// 1214: generation_config 1/1; low | high | max mean budgets 50 / 75 / 100.
+const DEEPSEEK41_1214_MODES = deepSeek41Modes("DeepSeek V4.1 Flash 1214", 1);
 
 // GrootTeam's four releases use different templates and sampling recipes.
 const GROOT19_MODES: ModelModeSet = {
@@ -585,6 +617,8 @@ const HY4_FLASH_MODES: ModelModeSet = {
     "No Think": { ...HY4_FLASH_SAMPLING, chat_template_kwargs: { reasoning_effort: "no_think" } },
   },
 };
+// Hy4.1-flash: the same sampler, and a template with the same two values.
+const HY41_FLASH_MODES: ModelModeSet = { ...HY4_FLASH_MODES, familyLabel: "Hy4.1-flash" };
 // AngelSlim's Hy4.1-flash GGUFs embed a template that also takes low and max;
 // the official, ISTA-DASLab and Xylolabs ones keep the two levels above.
 const HY41_FLASH_ANGELSLIM_MODES: ModelModeSet = {
@@ -682,6 +716,11 @@ const GLM51_MODES = hybrid("GLM-5.1", { top_p: 0.95 });
 // GLM-5.2's template accepts reasoning_effort high, else max.
 const GLM52_MODES = effortModes("GLM-5.2", ["max", "high"], "max", sampling({ top_p: 0.95 }), { enable_thinking: true });
 GLM52_MODES.preserveReasoning = true;
+// GLM-5.4: 1.0/.95; reasoning_effort low | high, anything else is Max. The
+// template always opens <think> (no off switch) and keeps earlier reasoning
+// unless clear_thinking is set.
+const GLM54_MODES = effortModes("GLM-5.4", ["max", "high", "low"], "max", sampling({ top_p: 0.95 }), { clear_thinking: false });
+GLM54_MODES.preserveReasoning = true;
 GLM52_MODES.modes["No Think"] = { ...sampling({ top_p: 0.95 }), chat_template_kwargs: { enable_thinking: false } };
 const BITNET_2B4T_MODES = instructOnly("BitNet b1.58 2B4T", { temperature: 0.6, top_p: 0.9 });
 // LG: EXAONE 4.5 1.0/.95, presence 1.5; K-EXAONE 1.0/.95, presence 0.
@@ -690,6 +729,10 @@ const K_EXAONE_MODES = hybrid("K-EXAONE", { top_p: 0.95 });
 // inclusionAI Ling 3.x: 3.0-flash .6/.95/20; 3.1-flash 1.0/.95/20.
 const LING30_FLASH_MODES = hybrid("Ling-3.0-flash", { temperature: 0.6, top_p: 0.95, top_k: 20 });
 const LING31_FLASH_MODES = hybrid("Ling-3.1-flash", { top_p: 0.95, top_k: 20 });
+// Ling-3.2-air and the vision model Ling-3.0-flash-VL: generation_config
+// 1.0/.95/20, enable_thinking on by default.
+const LING32_AIR_MODES = hybrid("Ling-3.2-air", { top_p: 0.95, top_k: 20 });
+const LING30_FLASH_VL_MODES = hybrid("Ling-3.0-flash-VL", { top_p: 0.95, top_k: 20 });
 // Ling-3.0-tiny (7.9B-A1.3B): card and generation_config 1.0/.95/20 in both
 // modes; enable_thinking, on by default.
 const LING30_TINY_MODES = hybrid("Ling-3.0-tiny", { top_p: 0.95, top_k: 20 });
@@ -782,6 +825,12 @@ const MINIMAX_M3_MODES: ModelModeSet = {
     "No Think": { ...sampling({ top_p: 0.95 }), chat_template_kwargs: { thinking_mode: "disabled" } },
   },
 };
+// MiniMax-M3.1-Flash replaces thinking_mode with reasoning_effort (low … max)
+// at 1.0/.95. Neither the card nor the template names a default level or an off
+// switch, so High is this extension's choice.
+const MINIMAX_M31_FLASH_MODES = effortModes("MiniMax M3.1 Flash", ["max", "xhigh", "high", "medium", "low"], "high",
+  sampling({ top_p: 0.95 }));
+MINIMAX_M31_FLASH_MODES.preserveReasoning = true;
 // Mistral cards. Small 4's "none" may use 0.0–0.7; .7 is the card's reasoning value.
 const MISTRAL_SMALL32_MODES = instructOnly("Mistral Small 3.2", { temperature: 0.15 });
 const DEVSTRAL_SMALL2_MODES = instructOnly("Devstral Small 2", { temperature: 0.15 });
@@ -853,6 +902,43 @@ const METIS16_LOGOS_MODES = hybrid("Metis-1.6 Logos", { temperature: 0.8, top_p:
   { temperature: 0.3, top_p: 0.95, top_k: 20 });
 const MINICPM5_1B_MODES = hybrid("MiniCPM5 1B", { temperature: 0.9, top_p: 0.95 }, { temperature: 0.7, top_p: 0.95 });
 
+// NVIDIA Nemotron-Labs-Cascade-3-30B-A3B: 1.0/.95 for both modes, earlier
+// reasoning kept (the card's server default).
+const CASCADE3_MODES = hybrid("Nemotron Labs Cascade 3 30B", { top_p: 0.95 }, { top_p: 0.95 },
+  { truncate_history_thinking: false });
+/** Fine-tunes on Qwen3.8's template (xhigh | medium | low, or off): 1.0/.95/20 in every mode. */
+function qwen38TemplateModes(label: string): ModelModeSet {
+  const recipe = sampling({ top_p: 0.95, top_k: 20 });
+  const set = effortModes(label, ["xhigh", "medium", "low"], "xhigh", recipe, { enable_thinking: true, preserve_thinking: true });
+  set.preserveReasoning = true;
+  set.modes["No Think"] = { ...recipe, chat_template_kwargs: { enable_thinking: false } };
+  return set;
+}
+const MATILDA_QUOKKA_MODES = qwen38TemplateModes("Matilda Quokka 1 40B");
+const HEMMINGWAY15_MODES = qwen38TemplateModes("Hemmingway 1.5");
+const AGENT_VENUS_125_MODES = qwen38TemplateModes("Agent-Venus 125B-A6B");
+// Qwen4 fine-tunes whose own cards publish the recipe. Swift keeps Qwen4's
+// template byte for byte, Agent-Venus changes only its default effort; both
+// recommend XHigh at 1.0/.95/20.
+const SWIFT_QWEN4_MODES: ModelModeSet = { ...QWEN4_MODES, familyLabel: "Swift Qwen4 35B-A3B", defaultMode: "Think (XHigh)" };
+const AGENT_VENUS_35_MODES: ModelModeSet = {
+  ...QWEN4_MODES, familyLabel: "Agent-Venus 35B-A3B", defaultMode: "Think (XHigh)",
+  modes: { ...QWEN4_MODES.modes, "No Think": { ...sampling({ top_p: 0.95, top_k: 20 }),
+    chat_template_kwargs: { enable_thinking: false, reasoning_effort: "off" } } },
+};
+// Terminus-1: greedy generation_config; Spark's effort levels high | low and an off switch.
+const TERMINUS1_MODES = effortModes("Terminus 1", ["high", "low"], "high", sampling({ temperature: 0 }), { enable_thinking: true });
+TERMINUS1_MODES.preserveReasoning = true;
+TERMINUS1_MODES.modes["No Think"] = { ...sampling({ temperature: 0 }), chat_template_kwargs: { enable_thinking: false } };
+// Quark 150M: trained on its own samples at temperature 1; the GGUF card runs it without thinking.
+const QUARK_MODES: ModelModeSet = { ...hybrid("Quark 150M", {}), defaultMode: "No Think" };
+// MiniCPM-o 5.5: generation_config .6/.95/20 with enable_thinking false.
+const MINICPM_O55_MODES: ModelModeSet = {
+  ...hybrid("MiniCPM-o 5.5", { temperature: 0.6, top_p: 0.95, top_k: 20 }), defaultMode: "No Think",
+};
+// Mage-VL-Cowork (computer use): the card's OSWorld recipe, .7/.8.
+const MAGE_VL_COWORK_MODES = hybrid("Mage-VL Cowork", { temperature: 0.7, top_p: 0.8 });
+
 interface NamedCheckpoint {
   name: RegExp;
   profile: ModelModeSet;
@@ -862,6 +948,11 @@ interface NamedCheckpoint {
 
 /** Checkpoints matched by {@link classifyCheckpointByFile} / {@link classifyCheckpointByMetadata}: base name plus publishing suffixes only. */
 const NAMED_CHECKPOINTS: ReadonlyArray<NamedCheckpoint> = [
+  // Swift before Qwen4, whose name it contains. Strata calls it UkisAI, after its
+  // author: `Qwen Qwen4-35B-A3B UkisAI-GSQ-RCO-IQ3_S`; Radiance files drop the size.
+  { name: /swift[-_ ]qwen4(?:[-_ ]35b[-_ ]a3b)?|(?:qwen (?=qwen))?qwen4[-_ ]35b[-_ ]a3b[-_ ](?:ukisai|swift)/, profile: SWIFT_QWEN4_MODES },
+  { name: /agent[-_ ]venus[-_ ]35b[-_ ]?a3b/, profile: AGENT_VENUS_35_MODES },
+  { name: /agent[-_ ]venus[-_ ]125b[-_ ]?a6b/, profile: AGENT_VENUS_125_MODES },
   // Strata labels it `Qwen Qwen4-35B-A3B …`; Compact, Balanced and Ultra are its own quantizations.
   { name: /(?:qwen (?=qwen))?qwen[-_ ]?4[-_ ]35b[-_ ]a3b(?:[-_ ](?:compact|balanced|ultra)(?=$|[-_ .:]))?/, profile: QWEN4_MODES },
   { name: /ergo/, profile: ERGO_MODES },
@@ -872,8 +963,11 @@ const NAMED_CHECKPOINTS: ReadonlyArray<NamedCheckpoint> = [
   // The official 3B GGUF reports `general.name = Nanbeige4.3 3B AA`.
   { name: /nanbeige[-_ ]?4[._]3[-_ ]3b/, profile: NANBEIGE43_3B_MODES, metadataName: /^nanbeige4\.3 3b aa$/ },
   { name: /raon[-_ ]?1[-_ ]mini/, profile: RAON1_MINI_MODES },
-  // Only AngelSlim publishes these two mixes; the first match decides.
-  { name: /hy[-_ ]?4[-_ ]flash[-_ ]iq2[-_](?:ch|ah)/, profile: HY41_FLASH_ANGELSLIM_MODES },
+  // Only AngelSlim publishes these two mixes; the first match decides. Strata
+  // serves Hy4.1 as `hy4-flash-*`, labelled `Tencent Hy4.1-Flash …`; Radiance
+  // files also spell it `hy41-flash`.
+  { name: /(?:tencent )?hy[-_ ]?4(?:[._]?1)?[-_ ]flash[-_ ]iq2[-_](?:ch|ah)/, profile: HY41_FLASH_ANGELSLIM_MODES },
+  { name: /(?:tencent )?hy[-_ ]?4[._]?1[-_ ]flash/, profile: HY41_FLASH_MODES },
   { name: /hy[-_ ]?4[-_ ]flash/, profile: HY4_FLASH_MODES },
   // Architecture survey. A name that prefixes another (GLM-4.7 / -Flash,
   // Hy4 / -flash) is listed after it: the first match decides.
@@ -895,6 +989,7 @@ const NAMED_CHECKPOINTS: ReadonlyArray<NamedCheckpoint> = [
   { name: /(?:nvidia[-_ ])?nemotron[-_ ]labs[-_ ]3[-_ ]puzzle[-_ ]75b[-_ ]a9b/, profile: NEMOTRON3_PUZZLE_MODES },
   { name: /(?:nvidia[-_ ])?nemotron[-_ ]3[-_ ]ultra[-_ ]550b[-_ ]a55b/, profile: NEMOTRON3_ULTRA_MODES },
   { name: /(?:nvidia[-_ ])?nemotron[-_ ]3[._]5[-_ ]bolt[-_ ]74b[-_ ]a9b/, profile: NEMOTRON35_BOLT74_MODES },
+  { name: /(?:nvidia[-_ ])?(?:nemotron[-_ ](?:labs[-_ ])?)?cascade[-_ ]?3(?:[-_ ]30b[-_ ]a3b)?/, profile: CASCADE3_MODES },
   { name: /(?:nvidia[-_ ])?nemotron[-_ ]3[._]5[-_ ]lightning[-_ ]30b[-_ ]a3b/, profile: NEMOTRON35_LIGHTNING_MODES },
   { name: /falcon[-_ ]h1r[-_ ]7b/, profile: FALCON_H1R_MODES },
   { name: /north[-_ ]mini[-_ ]code[-_ ]1[._]0/, profile: NORTH_MINI_CODE_MODES },
@@ -908,11 +1003,15 @@ const NAMED_CHECKPOINTS: ReadonlyArray<NamedCheckpoint> = [
   { name: /glm[-_ ]4[._]7/, profile: GLM47_MODES },
   { name: /glm[-_ ]4[._]6/, profile: GLM46_MODES },
   { name: /glm[-_ ]z1[-_ ](?:9|32)b[-_ ]0414/, profile: GLM_Z1_MODES },
+  { name: /glm(?:[-_ ]?5[._]4|54)/, profile: GLM54_MODES },
   { name: /glm[-_ ]5[._]2/, profile: GLM52_MODES },
   { name: /glm[-_ ]5[._]1/, profile: GLM51_MODES },
   { name: /bitnet[-_ ]b1[._]58[-_ ]2b[-_ ]4t/, profile: BITNET_2B4T_MODES },
   { name: /exaone[-_ ]4[._]5[-_ ]33b/, profile: EXAONE45_MODES },
   { name: /k[-_ ]exaone[-_ ](?:236b[-_ ]a23b|2[._]0[-_ ]750b[-_ ]a37b)/, profile: K_EXAONE_MODES },
+  // Strata: `inclusionAI Ling-3.2-Air SQ-96`, its own quantization.
+  { name: /(?:inclusionai )?ling[-_ ]3[._]2[-_ ]air(?:[-_ ]sq[-_]96)?/, profile: LING32_AIR_MODES },
+  { name: /ling[-_ ]3[._]0[-_ ]flash[-_ ]vl/, profile: LING30_FLASH_VL_MODES },
   { name: /ling[-_ ]3[._]0[-_ ]flash/, profile: LING30_FLASH_MODES },
   { name: /ling[-_ ]3[._]1[-_ ]flash/, profile: LING31_FLASH_MODES },
   { name: /ling[-_ ]3[._]0[-_ ]tiny/, profile: LING30_TINY_MODES },
@@ -922,7 +1021,7 @@ const NAMED_CHECKPOINTS: ReadonlyArray<NamedCheckpoint> = [
   { name: /trinity[-_ ]large[-_ ]thinking/, profile: TRINITY_LARGE_THINKING_MODES },
   { name: /trinity[-_ ]large[-_ ]preview/, profile: TRINITY_LARGE_PREVIEW_MODES },
   { name: /laguna[-_ ]xs[._]2/, profile: LAGUNA_XS2_MODES },
-  { name: /laguna[-_ ](?:xs|s)[-_ ]2[._]1/, profile: LAGUNA_21_MODES },
+  { name: /laguna[-_ ](?:xs|s)[-_ ]?2[._]1/, profile: LAGUNA_21_MODES },
   { name: /laguna[-_ ]m[._]1/, profile: LAGUNA_M1_MODES },
   { name: /ernie[-_ ]4[._]5[-_ ]21b[-_ ]a3b[-_ ]thinking/, profile: ERNIE45_THINKING_MODES },
   { name: /ernie[-_ ]4[._]5[-_ ](?:0[._]3b|21b[-_ ]a3b|300b[-_ ]a47b)[-_ ]pt/, profile: ERNIE45_PT_MODES },
@@ -943,6 +1042,7 @@ const NAMED_CHECKPOINTS: ReadonlyArray<NamedCheckpoint> = [
   { name: /seed[-_ ]oss[-_ ]36b[-_ ]instruct/, profile: SEED_OSS_MODES },
   { name: /apertus[-_ ](?:8b[-_ ]instruct[-_ ]2509|v1[._]1[-_ ]4b[-_ ]instruct)/, profile: APERTUS_MODES },
   { name: /minimax[-_ ]m2(?:[._][157])?/, profile: MINIMAX_M2_MODES },
+  { name: /minimax[-_ ]m3[._]1[-_ ]flash/, profile: MINIMAX_M31_FLASH_MODES },
   { name: /minimax[-_ ]m3/, profile: MINIMAX_M3_MODES },
   { name: /mistral[-_ ]small[-_ ]3[._]2[-_ ]24b[-_ ]instruct[-_ ]2506/, profile: MISTRAL_SMALL32_MODES },
   { name: /devstral[-_ ]small[-_ ]2[-_ ]24b[-_ ]instruct[-_ ]2512/, profile: DEVSTRAL_SMALL2_MODES },
@@ -957,7 +1057,7 @@ const NAMED_CHECKPOINTS: ReadonlyArray<NamedCheckpoint> = [
   // Strata's label carries both names (`Mistral 5 Nano NemoChonk-Nano-95B-A7B GSQ-RCO-IQ3_S`)
   // beside an id without the size (`nemochonk-gsq-rco-iq3_s`); Ultra and Compact are its
   // own quantizations of the release.
-  { name: /(?:mistral[-_ ]?5[-_ ]nano[-_ ](?=nemo))?(?:nemo[-_ ]?chonk|mistral[-_ ]?5)[-_ ]nano(?:[-_ ]95b[-_ ]a7b)?(?:[-_ ]preview)?(?:[-_ ](?:ultra|compact)(?=$|[-_ .:]))?/, profile: MISTRAL5_NANO_MODES },
+  { name: /(?:mistral[-_ ]?5[-_ ]nano[-_ ](?=nemo))?(?:nemo[-_ ]?chonk|mistral[-_ ]?5)[-_ ]nano(?:[-_ ]95b(?:[-_ ]a7b)?)?(?:[-_ ]preview)?(?:[-_ ](?:ultra|compact)(?=$|[-_ .:]))?/, profile: MISTRAL5_NANO_MODES },
   { name: /(?:nemo[-_ ]?chonk|mistral[-_ ]?5)[-_ ]flash(?:[-_ ]422b[-_ ]a24b)?(?:[-_ ]preview)?/, profile: MISTRAL5_FLASH_MODES },
   { name: /mimo[-_ ]v2[._](?:5|6[-_ ](?:flash|pro)[-_ ](?:rl|mopd))/, profile: MIMO_V2_MODES },
   { name: /step[-_ ]3[._]5[-_ ]flash/, profile: STEP35_FLASH_MODES },
@@ -972,6 +1072,17 @@ const NAMED_CHECKPOINTS: ReadonlyArray<NamedCheckpoint> = [
   { name: /xing[-_ ]?4[._]0[-_ ]29b[-_ ]a4b/, profile: XING40_MODES },
   { name: /metis[-_ ]1[._]6[-_ ]logos/, profile: METIS16_LOGOS_MODES },
   { name: /minicpm[-_ ]?5[-_ ]1b/, profile: MINICPM5_1B_MODES },
+  { name: /minicpm[-_ ]o[-_ ]5[._]5/, profile: MINICPM_O55_MODES },
+  { name: /matilda[-_ ]quokka[-_ ]1(?:[-_ ]40b)?/, profile: MATILDA_QUOKKA_MODES },
+  { name: /hemmingway[-_ ]1[._]5/, profile: HEMMINGWAY15_MODES },
+  { name: /terminus[-_ ]1/, profile: TERMINUS1_MODES },
+  { name: /quark[-_ ]150m[-_ ]1m[-_ ]rl/, profile: QUARK_MODES },
+  { name: /mage[-_ ]vl[-_ ]cowork/, profile: MAGE_VL_COWORK_MODES },
+  // Radiance file names that shorten the release. `deepseek41` alone is an
+  // architecture, so something must follow it.
+  { name: /deepseek(?:41(?:[-_ ]flash)?|[-_ ]v4[._]1[-_ ]flash)[-_ ]1214/, profile: DEEPSEEK41_1214_MODES },
+  { name: /deepseek41(?:[-_ ]flash)?(?=[-_ .]\S)/, profile: DEEPSEEK41_MODES },
+  { name: /muse15(?=[-_ .]\S)/, profile: GLIMMER15_THINKING_MODES },
 ];
 
 const BONSAI2_MODES = effortModes("Ternary Bonsai 2 27B", ["xhigh", "medium"], "xhigh",
@@ -1013,20 +1124,24 @@ const CHECKPOINT_SUFFIX_TOKEN =
  * Radiance `.rad` container tokens, from its data/recipes names and published
  * repos. Each names how the same weights are stored, never a retrained model:
  * - `rad`, `radiance`: the container or its publisher tag.
- * - IQR formats `iq2r`..`iq8r` and `iqr` (docs/IQR.md); EXL3 trellis `exl3`.
+ * - IQR formats `iq2r`..`iq8r`, `iqr` and `iqr4` (docs/IQR.md); EXL3 trellis
+ *   `exl3`; `ktq` (Knapsack Trellis Quant, EXL3-V3 with per-layer widths).
  * - Weight / activation widths: `w4a8`, `w4a16`, `w8a8`, `w4a8g`, codebook
- *   `w4nl64` / `w6nl`, `w5dn64`; asymmetric `u2`..`u8`; GGUF-imported `q4k`, `q4kxl`.
- * - int8 forms: `i8`, `i8a8`, `i8a16`, `i8g` (grouped), `i8e` (experts), `i8vision`.
- * - BF16: `bf16ple` (n-gram PLE table), `bf16dit`, `bf16x12`; `mxfp8`.
+ *   `w4nl64` / `w6nl` / `4nl`, `w5dn64`; asymmetric `u2`..`u8` (`u6e`: experts);
+ *   GGUF-imported `q4k`, `q4kxl`, `iq3xxs`.
+ * - int8 forms: `i8`, `int8`, `i8a8`, `i8a16`, `i8g` (grouped), `i8e` (experts), `i8vision`.
+ * - Which tensors a format covers: `trunk`, `head`, `i8head`, `bf16trunk`,
+ *   `bf16lite`, and the PLE table `bf16ple`, `i8ple`, `w4nlple`.
+ * - BF16: `bf16dit`, `bf16x12`; `mxfp8`. Mixed 2-5 bit experts: `mx28`, `mx32`.
  * - Quantisers: `rtn`, `gptq`, `awq`, `autoround`.
- * - Bundled drafters: `df` / `df2` (DFlash2), `dflash`, `dspark`.
+ * - Bundled drafters: `df` / `df2` / `df21` (DFlash2), `dflash`, `dspark`.
  * - Recipe options: `protected` (high-energy experts left unquantised),
  *   `native` (the release's own encoding), `yarnN` (YaRN context scale),
  *   `keepN` (first N layers kept BF16), `hc8m` (hyper-connection mixing
  *   matrices in E4M3).
  */
 const RADIANCE_SUFFIX_TOKEN =
-  /^(?:rad|radiance|iq[1-8]?r|exl[23]|i8(?:a8|a16|g|e|vision)?|w[2-8](?:a(?:8|16))?(?:g|nl|dn)?\d*|u[2-8]|q[2-8]k?(?:xl|[sml])?|bf16(?:ple|dit|x\d+)?|mxfp8|rtn|gptq|awq|autoround|df\d?|dflash\d?|dspark\d?|protected|native|yarn\d+|keep\d+|hc8m)$/;
+  /^(?:rad|radiance|iq[1-8]?r|iqr\d|iq[1-4](?:xxs|xs|s|m)|mx[2-8]\d|exl[23]|ktq|i(?:nt)?8|i8(?:a8|a16|g|e|vision|head|ple)|w[2-8](?:a(?:8|16))?(?:g|nl|dn)?\d*|w4nlple|4nl|u[2-8]e?|q[2-8]k?(?:xl|[sml])?|bf16(?:ple|dit|trunk|lite|x\d+)?|trunk|head|mxfp8|rtn|gptq|awq|autoround|df\d{0,2}|dflash\d?|dspark\d?|protected|native|yarn\d+|keep\d+|hc8m)$/;
 /**
  * Lemonade names a model after the backend recipe that serves the same
  * checkpoint (src/cpp/resources/server_models.json): `-NPU` ryzenai-llm,
@@ -1034,8 +1149,12 @@ const RADIANCE_SUFFIX_TOKEN =
  * `-DS4`, `-Gufo`, `-Halogen`, `-TheNoise`.
  */
 const RUNTIME_SUFFIX_TOKEN = /^(?:npu|onnx|loom|hrx|strata|vllm|ds4|gufo|halogen|thenoise)$/;
-/** Only after another suffix token: IQR / EXL3 versions (`iq4r-l-v4`, `exl3-v3`) and IQR sizes. */
-const RADIANCE_TRAILING_TOKEN = /^(?:v[1-4]|[sml])$/;
+/**
+ * Only after another suffix token: IQR / EXL3 versions (`iq4r-l-v4`, `exl3-v3`),
+ * IQR sizes, KTQ's mean width (`ktq-v1-m365`: 3.65 bits), the tensor groups of a
+ * split codebook (`iqr4-gu-w4nl-dn`) and a bundled picture reader.
+ */
+const RADIANCE_TRAILING_TOKEN = /^(?:v[1-4]|xs|xl|[sml]|m\d{3}|gu|dn|vision|vl)$/;
 const SEPARATOR = /[-_ .:]/;
 
 /**
@@ -1066,6 +1185,9 @@ function checkpointIdentity(identity: string | undefined, name: RegExp): "base" 
     .replace(/_mtp(?:_|$)/g, " mtp ")
     // ISTA-DASLab's quantization, only as the whole pair: `…-GSQ-RCO-IQ3_S`.
     .replace(/(^|[-\s.])gsq[-_]rco(?=$|[-\s.:])/g, "$1")
+    // A measured size (`iq8r-4.71bpw`) and the date of a bundled DFlash2 drafter (`df2-1215`).
+    .replace(/(^|[-_\s.])\d+(?:\.\d+)?bpw(?=$|[-_\s.:])/g, "$1")
+    .replace(/((?:^|[-_\s.])(?:df|dflash)2)-1215(?=$|[-_\s.:])/g, "$1")
     // Display names bracket the quant: llama-swap's `Qwen4 35B-A3B (Q4_K_M)`.
     .replace(/[()[\]]/g, " ")
     .replace(/^_/, "");
@@ -1127,7 +1249,7 @@ function namedProfile(h: string): ModelModeSet | undefined {
   if (/\bdeepseek[-_ ]v4[._]1[-_ ]flash(?=$|[.\s]|[-_](?:gguf|qengine|(?:ud[-_ ])?(?:iq|q|fp|bf|mxfp|gsq)[\w.-]*)(?:$|[-_.\s]))/.test(h)) return DEEPSEEK41_MODES;
   if (/\bqwen3[._]8[-_ ]35b[-_ ]a3b[-_ ]distill(?:\b|_)/.test(h)) return QWEN38_DISTILL_MODES;
   if (/\bgpt[-_ ]oss(?:\b|_)/.test(h)) return GPT_OSS_MODES;
-  if (/\binkling[- ]?2[- ]mini(?=$|[\s:]|\.gguf(?:$|\s)|-(?:gguf\b|(?:ud-)?(?:iq|q|fp|bf|mxfp|nvfp)\d))/.test(h)) return INKLING_2_MINI_MODES;
+  if (/\binkling[- ]?2[- ]mini(?=$|[\s:]|\.gguf(?:$|\s)|-(?:gguf\b|(?:ud-)?(?:iq|q|fp|bf|mxfp|nvfp)\d|i8\b|u[2-8]e?\b))/.test(h)) return INKLING_2_MINI_MODES;
   if (/\b(?:ternary[-_ ])?bonsai[-_ ]?2[-_ ]27b(?:\b|_)/.test(h)) return BONSAI2_MODES;
   if (/\bornith[-_ ]1[._]5[-_ ](?:9b|35b(?:[-_ ]a3b)?|122b)(?:\b|_)/.test(h)) return ORNITH15_MODES;
   if (/\bnemotron[-_ ]3[._]5[-_ ]bolt[-_ ]e4b(?:\b|_)/.test(h)) return NEMOTRON_BOLT_MODES;
@@ -1275,6 +1397,7 @@ const SURVEY_ARCHITECTURE_PROFILES: Readonly<Record<string, ModelModeSet>> = {
   limite: LIMITE_MODES,
   "mistral-large4": MISTRAL_LARGE4_MODES,
   ricursive: RIPPLE65_MODES,
+  "glm-loop": GLM54_MODES,
   nemochonk: MISTRAL5_MODES,
 };
 
@@ -1301,7 +1424,7 @@ export function explainModelModes(caps?: ModelCapabilities, modelId?: string): P
   }
   // An explicitly named, unverified variant must not inherit a misleading
   // profile just because its base architecture is supported.
-  if (/\b(?:frognano|spark[-_ ]?x?\d|ornith[-_ ]\d|lfm(?:2[._]\d|[-_ ]?3)|nemotron[-_ ]\d|(?:ternary[-_ ])?bonsai[-_ ]?\d|qwen3[-_ ]coder)/.test(h)) return { via: "unverified" };
+  if (/\b(?:frognano|spark[-_ ]?x?\d|ornith[-_ ]\d|lfm(?:2[._]\d|[-_ ]?3)|nemotron[-_ ]\d|(?:ternary[-_ ])?bonsai[-_ ]?\d|qwen3[-_ ]coder|mage[-_ ]vl|llava[-_ ]onevision)/.test(h)) return { via: "unverified" };
   const byArch = (profile: ModelModeSet): ProfileMatch => ({ profile, via: "architecture" });
   if (/^gpt[-_]oss$/.test(arch)) return byArch(GPT_OSS_MODES);
   if (arch === "qwen4exp" || arch === "qwen4_exp") return byArch(QWEN4EXP_THINKING_MODES);
@@ -1323,6 +1446,10 @@ export function explainModelModes(caps?: ModelCapabilities, modelId?: string): P
   return { via: "generic" };
 }
 
+/** A Radiance storage format, then a drafter tag, in one name. */
+const RADIANCE_FORMAT_BEFORE_DRAFTER =
+  /[-_.](?:radiance|native|iq[1-8]r|iqr\d?|iq[1-4](?:xxs|xs)|ktq|exl[23]|i8|u[2-8]e?|w[2-8]a(?:8|16))[-_.](?:\S*[-_.])?(?:dflash|dspark)\d*(?=$|[-_.])/;
+
 /**
  * A Radiance `.rad` container packs the model with its drafter
  * (`qwen3.8-27b-iq8r-dflash.rad`, `ernie-5.5-flash-iq8r-dspark-radiance.rad`).
@@ -1330,10 +1457,13 @@ export function explainModelModes(caps?: ModelCapabilities, modelId?: string): P
  * become `df` (DFlash2's container tag): no exclusion rule matches it, and it is
  * itself a {@link RADIANCE_SUFFIX_TOKEN}, so the rewritten name would still
  * classify as the checkpoint if it were ever fed to {@link checkpointIdentity}.
+ * Radiance serves the container under the name it declares, without `.rad`
+ * (`Muse-Glimmer-1.5-30B-IQ4R-V4-DFlash2`); there a Radiance format before the
+ * tag tells it from a standalone drafter (`Muse-Glimmer-1.5-30B-DFlash2`).
  */
 function withoutBundledRadianceDrafters(h: string): string {
-  return h.split(/\s+/).map(word => word.endsWith(".rad")
-    ? word.replace(/(^|[-_.])(?:dflash|dspark|mtp)\d*(?=[-_.])/g, "$1df")
+  return h.split(/\s+/).map(word => word.endsWith(".rad") || (!word.endsWith(".gguf") && RADIANCE_FORMAT_BEFORE_DRAFTER.test(word))
+    ? word.replace(/(^|[-_.])(?:dflash|dspark|mtp)\d*(?=$|[-_.])/g, "$1df")
     : word).join(" ");
 }
 
@@ -1352,6 +1482,8 @@ function profileVariantExcluded(hay: string): boolean {
     || /(?:^|[-_.\s])dflash\d*(?:$|[-_.\s])/.test(h)
     || /(?:^|[-_.\s])dspark\d*(?:$|[-_.\s])/.test(h)
     || /(?:^|[-_.\s])draft(?:$|[-_.\s])/.test(h)
+    // Not chat models, though their names start like one (`Qwen3-Embedding-8B`).
+    || /(?:^|[-_.\s])(?:embed(?:ding)?s?|rerank(?:er)?|retrieval|asr|forced-?aligner)(?:$|[-_.\s])/.test(h)
     // Meta's standalone DFlash drafters for Glimmer 1.0 and 1.5
     // (`Muse-Glimmer-1.5-30B-INT4-assistant`, `Muse-Glimmer-30B-assistant`).
     || /\bmuse[-_ ]?glimmer[^\s]*?[-_]assistant(?=$|[-_.\s])/.test(h)

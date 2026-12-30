@@ -4,7 +4,7 @@
  * is filled in from this machine's GPUs or model files.
  */
 import { Emitter, Event } from "./events";
-import type { ChatTemplateCaps } from "./modelModes";
+import { mergeEffortCaps, reportedEffortCaps, type ChatTemplateCaps } from "./modelModes";
 import {
   ConnectionError,
   type ConnectionErrorKind,
@@ -125,6 +125,8 @@ interface ModelsResponse {
       llamaswap?: { aliases?: unknown } };
     /** vLLM / Radiance: the checkpoint or container the id serves. */
     root?: unknown;
+    /** Radiance: what the served model takes, probed from its template. */
+    capabilities?: { reasoning_efforts?: unknown };
     /** llama-swap's display name. */
     name?: unknown;
     /** Lemonade's Hugging Face checkpoint (`unsloth/Qwen3-8B-GGUF:Q4_1`). */
@@ -190,6 +192,8 @@ export function remoteModelIdentity(model: {
 interface PropsResponse {
   role?: string;
   chat_template_caps?: ChatTemplateCaps;
+  /** Strata, Hy4 only: the efforts the template takes. */
+  reasoning_efforts?: unknown;
   default_generation_settings?: { n_ctx?: number };
   total_slots?: number;
   model_path?: string;
@@ -213,7 +217,7 @@ async function attachStrataContext(info: RemoteServerInfo, instanceId: string | 
   try {
     const native = await serverJson<{ instances?: Array<{
       id?: string; apiModelId?: string; status?: string; vision?: boolean; loadedAt?: string; label?: string; aliases?: unknown;
-      metrics?: { engine?: { max_context?: number; images?: boolean } };
+      metrics?: { engine?: { max_context?: number; images?: boolean; reasoning_efforts?: unknown } };
     }> }>(joinServerUrl(info.url, "/api/native"), {
       apiKey,
       timeoutMs: REMOTE_PROPS_TIMEOUT_MS,
@@ -242,6 +246,7 @@ async function attachStrataContext(info: RemoteServerInfo, instanceId: string | 
     if (vision !== undefined) {
       info.vision = vision;
     }
+    info.chatTemplateCaps = mergeEffortCaps(info.chatTemplateCaps, reportedEffortCaps(engine?.reasoning_efforts, "strata"));
     const bits = [
       context !== undefined && Number.isSafeInteger(context) ? `served context ${context}` : "no matching engine context reported",
       vision === true ? "vision" : "",
@@ -675,6 +680,7 @@ export async function probeRemoteServer(
     strataInstanceId = typeof first?.meta?.instanceId === "string" ? first.meta.instanceId : undefined;
     info.strataInstanceId = strataModel ? strataInstanceId : undefined;
     Object.assign(info, remoteModelIdentity(first));
+    info.chatTemplateCaps = reportedEffortCaps(first?.capabilities?.reasoning_efforts, info.servedBy);
     info.modelSizeBytes = positive(first?.meta?.size);
     info.modelParams = positive(first?.meta?.n_params);
     info.trainedContext = positive(first?.meta?.n_ctx_train);
@@ -708,9 +714,8 @@ export async function probeRemoteServer(
     info.buildInfo = typeof props.build_info === "string" && props.build_info ? props.build_info : undefined;
     info.vision = props.modalities?.vision === true;
     info.audio = props.modalities?.audio === true;
-    if (props.chat_template_caps && typeof props.chat_template_caps === "object") {
-      info.chatTemplateCaps = props.chat_template_caps;
-    }
+    const propsCaps = props.chat_template_caps && typeof props.chat_template_caps === "object" ? props.chat_template_caps : undefined;
+    info.chatTemplateCaps = mergeEffortCaps(propsCaps, reportedEffortCaps(props.reasoning_efforts, info.servedBy) ?? info.chatTemplateCaps);
     const bits = [
       info.buildInfo ? `llama.cpp ${shortBuild(info.buildInfo)}` : "llama.cpp",
       info.totalSlots ? `${info.totalSlots} slot${info.totalSlots === 1 ? "" : "s"}` : "",

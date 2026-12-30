@@ -28,10 +28,15 @@ export interface LlamaBuildRequirement {
 }
 
 export const LLAMA_BUILD_REQUIREMENTS: readonly LlamaBuildRequirement[] = [
+  { model: "GLM-5.4", minBuild: 13688, pullRequest: 35707, architectures: ["glm-loop"] },
+  { model: "Quark", minBuild: 13559, pullRequest: 34041, architectures: ["quark"] },
   // Merged as 80ca635e, two commits after b13442. There is no b13443 or b13444
   // tag, so b13445 is the first release with it. Its pre-tokenizer `tekken-num3`
   // is older.
   { model: "Mistral 5 (NemoChonk)", minBuild: 13445, pullRequest: 35028, architectures: ["nemochonk"] },
+  // Relic-Y2K GGUFs use this architecture too.
+  { model: "Microsoft Aion Instruct", minBuild: 13433, pullRequest: 34205, architectures: ["aion"] },
+  { model: "Cloudflare Clef-2", minBuild: 13298, pullRequest: 34533, architectures: ["clef2"] },
   // The 2026-12-10 rename: Bienenelfe-Mini GGUFs say `bienenelfe1`; older builds know only `kolibri1`.
   { model: "Aleph Alpha Bienenelfe", minBuild: 13172, pullRequest: 34301, architectures: ["bienenelfe1"] },
   { model: "Qwen4-35B-A3B", minBuild: 12969, pullRequest: 33626, tokenizerPres: ["qwen4"] },

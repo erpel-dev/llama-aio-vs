@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import catalogs from "./fixtures/remote-model-catalogs.json";
 import { remoteModelIdentity } from "../src/remoteServer";
-import { applyModeToRequestBody, resolveModelModes, resolveModeParams, resolveRemoteModelModes } from "../src/modelModes";
+import { applyModeToRequestBody, mergeEffortCaps, reportedEffortCaps, resolveModelModes, resolveServerModelModes, resolveModeParams, resolveRemoteModelModes } from "../src/modelModes";
 
 describe("pinned Strata and Project Maya catalog identities", () => {
   assert.equal(catalogs.rows.length, 39);
@@ -71,11 +71,74 @@ describe("pinned Strata and Project Maya catalog identities", () => {
     }
     assert.equal(resolveModelModes(undefined, "NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-IQ3_S.gguf")?.familyLabel, "Mistral 5 Nano Preview");
   });
+  it("recognizes Strata's Ling-3.2-Air, DeepSeek 1214 and UkisAI (Swift) builds", () => {
+    assert.equal(strata("ling-3.2-air-sq-96", "inclusionAI Ling-3.2-Air SQ-96")?.familyLabel, "Ling-3.2-air");
+    assert.equal(strata("deepseek-v4.1-flash-gsq-rco-iq1_s", "DeepSeek-V4.1-Flash-1214 GSQ-RCO-IQ1_S")?.familyLabel, "DeepSeek V4.1 Flash 1214");
+    assert.equal(strata("hy4-flash-q4_k_m", "Tencent Hy4.1-Flash Q4_K_M")?.familyLabel, "Hy4.1-flash");
+    for (const build of ["GSQ-RCO-IQ2_S", "GSQ-RCO-IQ3_XXS", "GSQ-RCO-IQ3_S"]) {
+      const set = strata(`qwen4-35b-a3b-ukisai-${build.toLowerCase()}`, `Qwen Qwen4-35B-A3B UkisAI-${build}`);
+      assert.equal(set?.familyLabel, "Swift Qwen4 35B-A3B", build);
+      assert.equal(set?.defaultMode, "Think (XHigh)", build);
+    }
+  });
+  // Radiance serves a container under the name it declares, with `root` only for the operator.
+  it("recognizes published Radiance containers with and without .rad", () => {
+    for (const [name, family] of [
+      ["qwen4-35b-a3b-iq2r-v4-df2-1215", "Qwen4 35B-A3B"], ["qwen4-35b-a3b-ktq-v1-m365-w4nlple-dflash2", "Qwen4 35B-A3B"],
+      ["qwen4-35b-a3b-mx28-df2", "Qwen4 35B-A3B"], ["swift-qwen4-iq4r-v4-mtp", "Swift Qwen4 35B-A3B"],
+      ["agent-venus-35b-a3b-iq4r-v4-df2", "Agent-Venus 35B-A3B"], ["agent-venus-125ba6b-bf16", "Agent-Venus 125B-A6B"],
+      ["nemochonk-nano-iq3r-xs-df2", "Mistral 5 Nano Preview"], ["nemochonk-nano-mxfp4-iq8r-trunk-mtp", "Mistral 5 Nano Preview"],
+      ["nemochonk-nano-95b-iq8r-4.71bpw-v1", "Mistral 5 Nano Preview"], ["nemochonk-nano-iq8r-iq3xxs", "Mistral 5 Nano Preview"],
+      ["Muse-Glimmer-1.5-30B-IQ4R-V4-DFlash2", "Glimmer 1.5"], ["muse15-iq4r-s-v4-i8head", "Glimmer 1.5"],
+      ["hy41-flash-iqr-4.66bpw-v1", "Hy4.1-flash"], ["hy4.1-flash-iq4r-v4-bf16ple-df21", "Hy4.1-flash"],
+      ["deepseek41-iq2xxs", "DeepSeek V4.1 Flash"], ["deepseek41-1214-exl3", "DeepSeek V4.1 Flash 1214"],
+      ["DeepSeek-V4.1-Flash-1214-1.75bpw-U6-INT8-4NL-DSpark-Vision-v2", "DeepSeek V4.1 Flash 1214"],
+      ["glm54-iq3r-v4", "GLM-5.4"], ["cascade3-iq6r", "Nemotron Labs Cascade 3 30B"], ["matilda-quokka-1-40b-iq8r", "Matilda Quokka 1 40B"],
+      ["inkling2-mini-i8-u6e-dflash2-vl", "Inkling 2 Mini"], ["ernie55-native-dspark", "ERNIE-5.5-Flash"],
+      ["spark-x2.6-4b-radiance-iq8r-bf16-head-dspark", "Spark X2.6"], ["minicpm5-15b-a2.5b-iq4r-dspark", "MiniCPM5 15B-A2.5B"],
+    ]) {
+      assert.equal(resolveRemoteModelModes({ modelId: name })?.familyLabel, family, name);
+      assert.equal(resolveRemoteModelModes({ modelId: name, modelCheckpoint: `/models/${name}.rad` })?.familyLabel, family, `${name}.rad`);
+      assert.equal(resolveRemoteModelModes({ modelId: "chat", modelCheckpoint: `/models/${name}.rad` })?.familyLabel, family, `root ${name}.rad`);
+    }
+  });
+  it("still refuses modified Radiance models, standalone drafters and bare architecture names", () => {
+    for (const name of ["swift-qwen4-heretic-iq4r-v4-df2", "huihui-qwen4-35b-a3b-iq8r-df2", "qwen4-35b-a3b-unbound-v2-iq4r-v4-df2",
+      "qwen4-35b-a3b-iq4r-v4-df2-mlfix-v32", "nemochonk-flash-422b-pruned-iq3r-4r-3.60bpw-v2", "nemochonk-nano-iq8r-s125-abliter8",
+      "cascade3-30b-a3b-heretic-iq4r-v4-df2", "deepseek-v4.1-flash-1214-uncensored", "hemmingway-1.5-unlocked-iq4r-v4-df2",
+      "hy4.1-flash-abliterated", "qwen4-35b-a3b-m365", "qwen4-35b-a3b-vl", "qwen4-35b-a3b-1215",
+      "Muse-Glimmer-1.5-30B-DFlash2", "Muse-Glimmer-1.5-30B-IQ4R-DFlash2.gguf", "deepseek41", "muse15"]) {
+      assert.equal(resolveRemoteModelModes({ modelId: name }), undefined, name);
+    }
+    // The served id names the fine-tune, the container only its base.
+    assert.equal(resolveRemoteModelModes({ modelId: "Swift-Qwen4-35B-A3B-Uncensored", modelCheckpoint: "/models/swift-qwen4-iq4r-v4.rad" }), undefined);
+  });
+  it("gives an unprofiled Radiance or Strata model the effort levels the server reports", () => {
+    const radiance = (efforts: unknown) => reportedEffortCaps(efforts, "radiance");
+    assert.equal(radiance(null), undefined);
+    assert.equal(radiance(["none", "minimal"]), undefined, "both are served for every model");
+    const caps = radiance(["none", "minimal", "low", "high", "xhigh"]);
+    assert.deepEqual(Object.keys(resolveServerModelModes(undefined, caps)!.modes), ["Think (Low)", "Think (High)", "Think (XHigh)"]);
+    const profile = (id: string) => resolveModelModes(undefined, id)!;
+    // Radiance cannot say whether `minimal` is the template's own: keep Inkling's, add none to Qwen4.
+    const inkling = profile("Inkling-2-Mini");
+    assert.deepEqual(Object.keys(resolveServerModelModes(inkling, radiance(["none", "minimal", "low", "medium", "high", "max"]))!.modes), Object.keys(inkling.modes));
+    assert.deepEqual(resolveServerModelModes(profile("Qwen4-35B-A3B"), caps)!.modes, profile("Qwen4-35B-A3B").modes);
+    // Strata's list for Hy4.1: the official template, then AngelSlim's under a name that does not say so.
+    const hy = profile("Hy4.1-flash");
+    assert.deepEqual(resolveServerModelModes(hy, reportedEffortCaps(["no_think", "high"], "strata"))!.modes, hy.modes);
+    assert.deepEqual(Object.keys(resolveServerModelModes(hy, reportedEffortCaps(["no_think", "low", "high", "max"], "strata"))!.modes).sort(),
+      ["No Think", "Think (High)", "Think (Low)", "Think (Max)"]);
+    // llama-server's own list, even an empty one, wins.
+    assert.deepEqual(mergeEffortCaps({ reasoning_effort_levels: [] }, caps), { reasoning_effort_levels: [] });
+    assert.equal(mergeEffortCaps(undefined, undefined), undefined);
+    assert.deepEqual(mergeEffortCaps({ supports_preserve_reasoning: true }, caps), { supports_preserve_reasoning: true, ...caps });
+  });
   it("still refuses the modified models in Strata's catalog", () => {
     for (const build of ["CHiPS-Ultra", "CHiPS-Compact", "Ultra-abliterated", "Compacted"]) {
       assert.equal(strata(`nemochonk-${build.toLowerCase()}`, `Mistral 5 Nano NemoChonk-Nano-95B-A7B ${build}`), undefined, build);
     }
-    for (const build of ["GSQ-RCO-IQ2_S-abliterated", "UkisAI-GSQ-RCO-IQ3_S"]) {
+    for (const build of ["GSQ-RCO-IQ2_S-abliterated", "UkisAI-GSQ-RCO-IQ3_S-abliterated"]) {
       assert.equal(strata(`qwen4-35b-a3b-${build.toLowerCase()}`, `Qwen Qwen4-35B-A3B ${build}`), undefined, build);
     }
     assert.equal(resolveModelModes(undefined, "abliterated NemoChonk-Nano-95B-A7B"), undefined);

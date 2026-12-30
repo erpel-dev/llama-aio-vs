@@ -645,6 +645,15 @@ describe("LlamaAioChatProvider requests", () => {
     assert.deepEqual(model.configurationSchema.properties.reasoningEffort.enum, ["low", "high"]);
   });
 
+  it("uses effort levels the probe found outside /props for a model without a profile (Radiance)", async () => {
+    servedModelId = "my-finetune";
+    servedProps = { chat_template_caps: { supports_preserve_reasoning: true } };
+    const { provider } = setup({ remote: true, remoteInfo: { modelId: "my-finetune",
+      chatTemplateCaps: { reasoning_effort_levels: ["low", "high"], reasoning_effort_always_accepted: ["minimal"] } } });
+    const [model] = await provider.provideLanguageModelChatInformation({}, cancelToken().token);
+    assert.deepEqual(model.configurationSchema.properties.reasoningEffort.enum, ["low", "high"]);
+  });
+
   it("uses the server's actual image capability for an audio-only projector", async () => {
     servedProps = { modalities: { vision: false, audio: true } };
     const { provider, state } = setup();

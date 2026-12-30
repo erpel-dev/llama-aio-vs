@@ -219,6 +219,28 @@ describe("probeRemoteServer", () => {
     assert.deepEqual(info.chatTemplateCaps?.reasoning_effort_levels, ["low", "xhigh"]);
   });
 
+  it("takes effort levels from Radiance's model card when /props lists none, or is missing", async () => {
+    modelOverrides = { owned_by: "radiance", capabilities: { reasoning_efforts: ["none", "minimal", "low", "high", "max"] } };
+    await listen();
+    // This fixture's /props names its own levels, which win.
+    assert.deepEqual((await probeRemoteServer(base)).chatTemplateCaps?.reasoning_effort_levels, ["low", "xhigh"]);
+    mode = "limited";
+    assert.deepEqual((await probeRemoteServer(base)).chatTemplateCaps?.reasoning_effort_levels, ["low", "high", "max"]);
+    modelOverrides = { owned_by: "radiance", capabilities: { reasoning_efforts: null } };
+    assert.equal((await probeRemoteServer(base)).chatTemplateCaps, undefined);
+    mode = "ready";
+  });
+
+  it("takes Hy4 effort levels from Strata Desktop's engine metrics", async () => {
+    mode = "desktop";
+    modelOverrides = { id: "hy4-flash-q4_k_m", meta: { label: "Tencent Hy4.1-Flash Q4_K_M" } };
+    nativeBody = { instances: [{ id: "a", apiModelId: "hy4-flash-q4_k_m", status: "ready", vision: false,
+      metrics: { engine: { max_context: 65536, reasoning_efforts: ["no_think", "low", "high", "max"] } } }] };
+    await listen();
+    assert.deepEqual((await probeRemoteServer(base)).chatTemplateCaps?.reasoning_effort_levels, ["low", "high", "max"]);
+    mode = "ready";
+  });
+
   it("reads a llama.cpp server as ready", async () => {
     mode = "ready";
     await listen();

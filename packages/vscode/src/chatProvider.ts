@@ -38,6 +38,7 @@ import {
   resolveModelModes,
   resolveLocalModelModes,
   resolveRemoteModelModes,
+  mergeEffortCaps,
   resolveServerModelModes,
   type ChatTemplateCaps,
   quickestModeName,
@@ -684,7 +685,9 @@ export class LlamaAioChatProvider implements vscode.LanguageModelChatProvider {
   private modeSetFor(modelId: string, props: ServerProps | undefined): ModelModeSet | undefined {
     const profile = this.curatedModeSetFor(modelId, props);
     const remote = this.remoteInfo();
-    const caps = props ? props.chat_template_caps : (remote?.modelId === modelId ? remote.chatTemplateCaps : undefined);
+    const probed = remote?.modelId === modelId ? remote.chatTemplateCaps : undefined;
+    // Radiance and Strata report effort levels outside /props' caps; the probe collects them.
+    const caps = props ? mergeEffortCaps(props.chat_template_caps, probed) : probed;
     const endpoint = this.store.getEndpoint();
     if (caps !== undefined) {
       const found = resolveServerModelModes(profile, caps);
