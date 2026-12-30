@@ -459,7 +459,8 @@ describe("profile identity boundaries", () => {
     "Nanbeige4.3-33B-Base-Q4_K_M.gguf", "Nanbeige4.1-3B", "Nanbeige4.3-3B-Base", "Nanbeige4.3-3B0", "Nanbeige4.3-3B-Dflash2", "Nanbeige4.4-3B", "Nanbeige4.4-33B",
     "Apertus-v1.5-8B-base", "Apertus-v1.5-70B-SFT", "Apertus-v1.5-8B-DPO", "Apertus-v1.5-8B-RL", "Apertus-v1.5-80B", "Apertus-v1.6-8B",
     "Nanbeige4.3-33B0", "Nanbeige4.3-33B-Unverified", "mtp-Nanbeige4.3-33B.gguf", "Nanbeige4.3-33B-DSpark.gguf",
-    "MiniCPM5-2B-DSpark-GGUF", "Mellum2.1-12B-A2.5B-Base", "DeepSeek-V4.1-Flash-1018", "GLM-5.4",
+    "MiniCPM5-2B-DSpark-GGUF", "Mellum2.1-12B-A2.5B-Base", "DeepSeek-V4.1-Flash-1018", "GLM-5.5", "GLM-5.4-heretic", "MiniMax-M3.1", "Mage-VL",
+    "Qwen3-Embedding-8B-Q8_0.gguf", "Qwen3-Reranker-4B", "qwen3-asr-1.7b", "qwen3-forcedaligner-0.6b", "Qwen3-VL-Embedding-2B",
     "gpt-oss-20b-Base", "Spark-X2.6-4B-Base", "mtp-Qwen3.8-27B.gguf", "mmproj-Qwen3.8.gguf",
     "Qwen3.8-Flash-Next-DFlash2", "/models/Qwen3.8/unknown.gguf", "C:\\models\\Qwen3.8\\unknown.gguf"]) {
     it(`does not invent a profile for ${id}`, () => assert.equal(resolveModelModes(undefined, id), undefined));

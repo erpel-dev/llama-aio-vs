@@ -40,7 +40,11 @@ describe("modelBuildRequirement", () => {
 
   it("covers each architecture added in the window, from the official GGUF metadata", () => {
     const cases: Array<[Parameters<typeof modelBuildRequirement>[0], number]> = [
+      [{ architecture: "glm-loop" }, 13688],
+      [{ architecture: "quark" }, 13559],
       [{ architecture: "nemochonk", tokenizerPre: "tekken-num3" }, 13445],
+      [{ architecture: "aion" }, 13433],
+      [{ architecture: "clef2" }, 13298],
       [{ architecture: "ergo", tokenizerPre: "default" }, 12938],
       [{ architecture: "clef-omni" }, 12920],
       [{ architecture: "minicpm5_moe", tokenizerPre: "minicpm5" }, 12847],

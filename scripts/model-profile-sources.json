@@ -1397,5 +1397,266 @@
         ]
       }
     }
+  },
+  {
+    "id": "compactintelligence-ai/Terminus-1",
+    "revision": "62c0b3d3e07873ac32989fb020dd3e7494993a53",
+    "expect": {
+      "Think (High)": {
+        "contains": [
+          "`thinking_effort=high`"
+        ]
+      },
+      "Think (Low)": {
+        "contains": [
+          "`thinking_effort=low`"
+        ]
+      },
+      "No Think": {
+        "excludes": [
+          "thinking_effort"
+        ]
+      }
+    }
+  },
+  {
+    "id": "deepseek-ai/DeepSeek-V4.1-Flash-1214",
+    "revision": "1589ebaad349c28fa53ee02584ff0b48c1728522"
+  },
+  {
+    "id": "empero-ai/Quark-150M-1M-RL",
+    "revision": "09fc28cd695b1e56a02e63266dff774d84ba6c31",
+    "expect": {
+      "Think": {
+        "endsWith": "[MONOLOGUE]"
+      },
+      "No Think": {
+        "endsWith": "[ASSISTANT]"
+      }
+    }
+  },
+  {
+    "id": "HemmingwayAI/Hemmingway-1.5",
+    "revision": "5a4fe0bf75fbcce720e5390252002f4f5189504c",
+    "expect": {
+      "Think (XHigh)": {
+        "endsWith": "<think>",
+        "contains": [
+          "Reasoning effort is set to xhigh."
+        ]
+      },
+      "Think (Medium)": {
+        "endsWith": "<think>",
+        "excludes": [
+          "Reasoning effort is set to"
+        ]
+      },
+      "Think (Low)": {
+        "endsWith": "<think>",
+        "contains": [
+          "Reasoning effort is set to low."
+        ]
+      },
+      "No Think": {
+        "endsWith": "</think>",
+        "excludes": [
+          "Reasoning effort is set to"
+        ]
+      }
+    }
+  },
+  {
+    "id": "inclusionAI/Agent-Venus-125BA6B",
+    "revision": "828b875dd47e297239e270d345e760f31ff36b6c",
+    "expect": {
+      "Think (XHigh)": {
+        "endsWith": "<think>",
+        "contains": [
+          "Reasoning effort is set to xhigh."
+        ]
+      },
+      "Think (Medium)": {
+        "endsWith": "<think>",
+        "excludes": [
+          "Reasoning effort is set to"
+        ]
+      },
+      "Think (Low)": {
+        "endsWith": "<think>",
+        "contains": [
+          "Reasoning effort is set to low."
+        ]
+      },
+      "No Think": {
+        "endsWith": "</think>",
+        "excludes": [
+          "Reasoning effort is set to"
+        ]
+      }
+    }
+  },
+  {
+    "id": "inclusionAI/Agent-Venus-35BA3B",
+    "revision": "f9604f120965577fa23fd3197cc1bd4ceaa011bd",
+    "template": "tokenizer-compat/chat_template.jinja"
+  },
+  {
+    "id": "inclusionAI/Ling-3.0-flash-VL",
+    "revision": "a360ff90144a86ba1843bc1661a38a87cc4ef226",
+    "expect": {
+      "Think": {
+        "endsWith": "<think>"
+      },
+      "No Think": {
+        "endsWith": "</think>"
+      }
+    }
+  },
+  {
+    "id": "inclusionAI/Ling-3.2-air",
+    "revision": "34edbe8dc354353e72129718c469d2caa268f3f2",
+    "expect": {
+      "Think": {
+        "endsWith": "<think>"
+      },
+      "No Think": {
+        "endsWith": "</think>"
+      }
+    }
+  },
+  {
+    "id": "Maincode/Matilda-Quokka-1-40B",
+    "revision": "5d529b8956d58702ed11a3fdec0ab2d8f789f290",
+    "expect": {
+      "Think (XHigh)": {
+        "endsWith": "<think>",
+        "contains": [
+          "Reasoning effort is set to xhigh."
+        ]
+      },
+      "Think (Medium)": {
+        "endsWith": "<think>",
+        "excludes": [
+          "Reasoning effort is set to"
+        ]
+      },
+      "Think (Low)": {
+        "endsWith": "<think>",
+        "contains": [
+          "Reasoning effort is set to low."
+        ]
+      },
+      "No Think": {
+        "endsWith": "</think>",
+        "excludes": [
+          "Reasoning effort is set to"
+        ]
+      }
+    }
+  },
+  {
+    "id": "microsoft/Mage-VL-Cowork",
+    "revision": "6fbe7f91da477c1c73790dbb1f08d001b8626be1",
+    "expect": {
+      "Think": {
+        "endsWith": "<think>"
+      },
+      "No Think": {
+        "endsWith": "</think>"
+      }
+    }
+  },
+  {
+    "id": "MiniMaxAI/MiniMax-M3.1-Flash",
+    "revision": "ce7f4df87d2e05262f5775f373dac4772f134041",
+    "expect": {
+      "Think (Max)": {
+        "endsWith": "]~b]ai",
+        "contains": [
+          "<effort>max</effort>"
+        ]
+      },
+      "Think (XHigh)": {
+        "endsWith": "]~b]ai",
+        "contains": [
+          "<effort>xhigh</effort>"
+        ]
+      },
+      "Think (High)": {
+        "endsWith": "]~b]ai",
+        "contains": [
+          "<effort>high</effort>"
+        ]
+      },
+      "Think (Medium)": {
+        "endsWith": "]~b]ai",
+        "contains": [
+          "<effort>medium</effort>"
+        ]
+      },
+      "Think (Low)": {
+        "endsWith": "]~b]ai",
+        "contains": [
+          "<effort>low</effort>"
+        ]
+      }
+    }
+  },
+  {
+    "id": "nvidia/Nemotron-Labs-Cascade-3-30B-A3B",
+    "revision": "382ac0c782af4bf77e1648df08cbfd219b99dcf1",
+    "expect": {
+      "Think": {
+        "endsWith": "<think>"
+      },
+      "No Think": {
+        "endsWith": "</think>"
+      }
+    }
+  },
+  {
+    "id": "openbmb/MiniCPM-o-5_5",
+    "revision": "360ce87c6f5b6d88a0744d1cf1c5e267f2ca91be",
+    "expect": {
+      "Think": {
+        "endsWith": "<think>"
+      },
+      "No Think": {
+        "endsWith": "</think>"
+      }
+    }
+  },
+  {
+    "id": "tencent/Hy4.1-flash",
+    "revision": "e08355106a4203e212bc512c809912a28d2509ff"
+  },
+  {
+    "id": "ukisai/Swift-Qwen4-35B-A3B",
+    "revision": "1b5a2e9eaf9d57d36a89038e9dfcf17cf603e10f",
+    "template": "tokenizer-compat/chat_template.jinja"
+  },
+  {
+    "id": "zai-org/GLM-5.4",
+    "revision": "e123c583d8cea643b7fec941d9b4b925a4ca4c2b",
+    "expect": {
+      "Think (Max)": {
+        "endsWith": "<|assistant|><think>",
+        "contains": [
+          "Reasoning Effort: Max"
+        ]
+      },
+      "Think (High)": {
+        "endsWith": "<|assistant|><think>",
+        "contains": [
+          "Reasoning Effort: High"
+        ]
+      },
+      "Think (Low)": {
+        "endsWith": "<|assistant|><think>",
+        "contains": [
+          "Reasoning Effort: Low"
+        ]
+      }
+    }
   }
 ]

@@ -80,9 +80,12 @@ def gguf_template(url):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cache", type=Path, default=Path("/tmp/llama-aio-model-templates"))
+    parser.add_argument("--only", default="", help="check only sources whose ID contains this text")
     args = parser.parse_args()
     root = Path(__file__).resolve().parent.parent
     sources = json.loads((root / "scripts/model-profile-sources.json").read_text())
+    sources = [source for source in sources if args.only.lower() in source["id"].lower()]
+    assert sources, f"no source matches {args.only}"
     env = ImmutableSandboxedEnvironment(trim_blocks=True, lstrip_blocks=True,
                                        extensions=[Generation, "jinja2.ext.loopcontrols"])
     env.globals.update(raise_exception=reject, strftime_now=lambda fmt: datetime.datetime(2026, 10, 24).strftime(fmt))
@@ -133,7 +136,9 @@ def main():
             encoder = namespace["encode_messages"]
         else:
             tokenizer = json.loads(fetch("tokenizer_config.json"))
-            template = fetch("chat_template.jinja", optional=True) or tokenizer["chat_template"]
+            # `template`: a repository that keeps its Jinja template in a subfolder.
+            template = fetch(source["template"]) if "template" in source else (
+                fetch("chat_template.jinja", optional=True) or tokenizer["chat_template"])
             if isinstance(template, list):
                 template = next(item["template"] for item in template if item["name"] == "default")
         compiled = env.from_string(template) if encoder is None else None

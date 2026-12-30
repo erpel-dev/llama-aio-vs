@@ -8,7 +8,12 @@ chat template, and its reasoning/tool-call format.
 Recent llama.cpp servers advertise `chat_template_caps.reasoning_effort_levels`
 through `/props`. Llama AIO uses these levels for unknown templates without
 overriding the user's sampling settings. The highest advertised level is the
-initial selection. For curated effort profiles it keeps the sampling recipe,
+initial selection. Radiance reports its levels on the model card
+(`capabilities.reasoning_efforts`) and Strata reports Hy4's as
+`reasoning_efforts` in `/props` or `/api/native`; both are read the same way, so
+a renamed or fine-tuned model without a profile still gets its effort picker.
+Radiance also lists `none` and `minimal` for every model, so those two add no
+level. For curated effort profiles it keeps the sampling recipe,
 filters out unsupported levels, and adds newly advertised ones. A curated
 default that the server probe omits as a fallback alias (such as GLM Max) keeps
 its verified recipe. A binary profile can gain
@@ -74,7 +79,7 @@ presets are likewise scenario recipes, not an effort ladder.
 | Amazon Ergo | **Think** only | 1/.99; the card states a fixed reasoning effort ("always reasons"), so the template's default is kept |
 | MiniCPM5 15B-A2.5B | **Think**, No Think | Think 1/.95, min-p 0; off .7/.8/20, presence 1.5 (the card's general-task set) |
 | Raon-1 mini | **Think**, No Think | 1/.95/20, presence 1.5 in both modes. The card's effort levels are steering vectors only Raon's forks apply |
-| Hy4-flash | **Think (High)**, No Think | .9/1; `reasoning_effort` `high` or `no_think`, the only values the template accepts |
+| Hy4-flash / Hy4.1-flash | **Think (High)**, No Think | .9/1; `reasoning_effort` `high` or `no_think`, the only values the template accepts. AngelSlim's Hy4.1 IQ2_CH / IQ2_AH also take Max and Low |
 | Gemma 4 | **Think**, No Think | 1/.95/64 |
 | Muse Glimmer | XHigh, **High**, Medium, Low | 1/.95/64; uses reasoning_strength; always thinks |
 | Muse Glimmer 1.5 | **XHigh**, High, Medium, Low | 1/.95/64; uses reasoning_effort (ignores reasoning_strength); always thinks |
@@ -102,11 +107,13 @@ presets are likewise scenario recipes, not an effort ladder.
 | GLM-4.7 / GLM-4.7-Flash / GLM-5.1 | **Think**, No Think | 1/.95 |
 | GLM-4.6 | **Think**, No Think | 1/.95/40 |
 | GLM-Z1 9B / 32B 0414 | **Think** only | .6/.95/40 |
+| GLM-5.4 | **Max**, High, Low | 1/.95; no off setting. The template keeps earlier reasoning (`clear_thinking` false) |
 | GLM-5.2 | **Max**, High, No Think | 1/.95; the template accepts only `high`, else Max |
 | BitNet b1.58 2B4T | **No Think** only | .6/.9 |
 | EXAONE 4.5 33B | **Think**, No Think | 1/.95, presence 1.5 |
 | K-EXAONE 236B / 2.0 750B | **Think**, No Think | 1/.95 |
 | Ling 3.0-flash / 3.1-flash | **Think**, No Think | 3.0: .6/.95/20; 3.1: 1/.95/20 |
+| Ling 3.2-air / 3.0-flash-VL | **Think**, No Think | 1/.95/20 |
 | Ling 3.0-tiny | **Think**, No Think | 1/.95/20 in both modes |
 | dots.llm1.inst | **No Think** only | .7/.8 |
 | AFM-4.5B | **No Think** only | .5/.95/50, repeat penalty 1.1 |
@@ -127,6 +134,7 @@ presets are likewise scenario recipes, not an effort ladder.
 | Apertus v1.5 8B / 70B | Think, **No Think** | Switches `enable_thinking` only and keeps your Sampling settings: the card publishes no sampler. No Think is the default because the card says tool calls are unsupported in thinking mode |
 | MiniMax M2 / M2.1 / M2.5 / M2.7 | **Think** only | 1/.95/40 |
 | MiniMax M3 | Think, **Adaptive**, No Think | 1/.95; `thinking_mode` enabled / adaptive / disabled |
+| MiniMax M3.1 Flash | Max, XHigh, **High**, Medium, Low | 1/.95; `reasoning_effort`, no off setting. The author names no default level; High is this extension's choice |
 | Mistral Small 3.2 / Devstral Small 2 | **No Think** only | Temperature .15 |
 | Ministral 3 Reasoning 3B / 8B / 14B | **Think** only | 3B / 8B .7/.95; 14B 1/.95 |
 | Leanstral 1.5 | **High**, No Think | Temperature 1; `reasoning_effort` high / none |
@@ -145,6 +153,14 @@ presets are likewise scenario recipes, not an effort ladder.
 | Xing4.0 29B-A4B | **Think**, No Think | 1/.95, repeat penalty 1.05 |
 | Metis-1.6 Logos | **Think**, No Think | Think .8/.95/20, repeat penalty 1.05; off .3/.95/20 |
 | MiniCPM5 1B | **Think**, No Think | Think .9/.95; off .7/.95 |
+| MiniCPM-o 5.5 | Think, **No Think** | .6/.95/20; the generation config turns thinking off |
+| Nemotron Labs Cascade 3 30B-A3B | **Think**, No Think | 1/.95; earlier reasoning is kept |
+| Swift Qwen4 35B-A3B (UkisAI) | **XHigh**, High, Low, No Think | Qwen4's template and sampler; its card recommends XHigh |
+| Agent-Venus 35B-A3B | **XHigh**, High, Low, No Think | 1/.95/20 in every mode; Qwen4's template with XHigh as default |
+| Agent-Venus 125B-A6B / Matilda Quokka 1 40B / Hemmingway 1.5 | **XHigh**, Medium, Low, No Think | 1/.95/20 in every mode; Qwen3.8's template |
+| Terminus 1 | **High**, Low, No Think | Greedy (temperature 0) |
+| Quark 150M 1M RL | Think, **No Think** | 1/1; the GGUF card runs it without thinking |
+| Mage-VL Cowork | **Think**, No Think | .7/.8, the card's computer-use recipe |
 
 Slash-separated numeric recipes above mean temperature / top-p / top-k.
 Profiles reset frequency penalty to 0 and repeat penalty to 1 unless specified.
@@ -336,7 +352,13 @@ the same weights are stored:
   `Qwen4 35B-A3B (Q4_K_M)`.
 
 A `.rad` container packs its drafter, so its `dflash`, `dspark` or `mtp` tag
-does not exclude it the way a standalone drafter GGUF is excluded.
+does not exclude it the way a standalone drafter GGUF is excluded. Radiance
+serves the container under a name without `.rad`; there a Radiance format before
+the tag (`…-IQ4R-V4-DFlash2`) marks it as a container.
+
+Embedding, reranker, speech-recognition and aligner models are excluded even
+where their name starts like a chat model (`Qwen3-Embedding-8B`). A served id
+such as `retrieval` does not exclude a chat checkpoint the server names.
 
 GLM-5.3 (Flash and full) and Spark X2.5 / X2.6 use the strict parser too, in
 Radiance's spellings as well (`glm53-flash`, `spark-x26-4b`). So
@@ -357,7 +379,8 @@ served checkpoint, name, id) is checked on its own. The served checkpoint is
 what a model card names besides llama-server's model path: vLLM's and
 Radiance's `root`, or Lemonade's `checkpoint`. The first one that matches gives
 the profile, unless another names a variant of that same checkpoint
-(`modelName: Qwen4-35B-A3B-Uncensored` beside `Qwen/Qwen4-35B-A3B`). Then
+(`modelName: Qwen4-35B-A3B-Uncensored` beside `Qwen/Qwen4-35B-A3B`), or of a
+release related to it (`Swift-Qwen4-35B-A3B-Uncensored`). Then
 none is trusted, as for a contradicting alias list. This applies in any order,
 so a llama-server `--alias` that extends the full checkpoint name with a word
 (`my-qwen4-35b-a3b-test`) also withholds the recipe from the official file.

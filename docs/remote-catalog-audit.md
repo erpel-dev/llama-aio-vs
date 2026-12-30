@@ -83,6 +83,35 @@ they spell a profiled checkpoint. QEngine's `dsv4_app` serves DeepSeek V4.1 Flas
 as `deepseek-v4.1-flash-qengine` (its `--served-name` default) whatever model
 folder it loads, so a fine-tune served under that default gets DeepSeek's profile.
 
+## Recheck, December 30, 2026
+
+Checked against Strata 0.2.47 (03bfd7f, plus the live catalog of 0.2.46),
+Radiance 2.14.0 (9de96b5), the 377 `.rad` files published on Hugging Face, and
+llama.cpp master 627e27c65 (b13842). The author templates of all newly profiled
+models are pinned in `scripts/model-profile-sources.json`, and every mode was
+rendered with `scripts/verify-model-templates.py`.
+
+- **Strata:** Ling-3.2-Air had no profile, the UkisAI (Swift-Qwen4) builds were
+  refused, and Hy4.1-Flash and DeepSeek 1214 were shown as their predecessors.
+  What stays refused is modified: `-abliterated` and `CHiPS` builds.
+- **Radiance names:** containers with a bundled `DFlash2` / `DSpark` drafter were
+  excluded as drafters when served without `.rad`, and storage tags such as
+  `df2-1215`, `ktq-v1-m365`, `mxfp4-iq8r-trunk`, `iq3r-xs`, `mx28` and `4.71bpw`
+  made official weights look like fine-tunes. Short names (`swift-qwen4-*`,
+  `cascade3-*`, `glm54-*`, `hy41-flash-*`, `deepseek41-*`, `muse15-*`) are known.
+- **Radiance effort levels:** read from the model card, so fine-tunes without a
+  profile get a picker with the levels their template accepts.
+- **llama.cpp since b13172:** GLM-5.4, Quark, MiniMax-M3.1-Flash (which lost M3's
+  `thinking_mode`), Terminus-1, MiniCPM-o 5.5 and Mage-VL-Cowork have profiles.
+  Aion Instruct and Relic-Y2K-20B-Chat publish neither a sampler nor a thinking
+  switch, so they keep your Sampling settings. Clef-2 is a decision model.
+- **False matches:** Qwen3 embedding, reranker, ASR and aligner models no longer
+  get the Qwen3 chat profile.
+
+Not recognised on purpose: tags whose effect on the weights is unclear
+(`mlfix`, `s125`, `keystones`, `pruned`, `long`, `self`), and `ling3-*`, which
+several models share.
+
 ## Limits and verification
 
 An opaque ID without identifying metadata cannot be recognized reliably.

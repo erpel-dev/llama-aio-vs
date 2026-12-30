@@ -38,6 +38,7 @@ import {
   resolveModelModes,
   resolveLocalModelModes,
   resolveRemoteModelModes,
+  mergeEffortCaps,
   resolveServerModelModes,
   type ChatTemplateCaps,
   quickestModeName,
@@ -679,16 +680,21 @@ export class LlamaAioChatProvider implements vscode.LanguageModelChatProvider {
    * UI) reports neither the label nor the path, and the picker would otherwise
    * drop the thinking modes until VS Code is reloaded.
    */
-  private serverModeSet: { endpoint: string; modelId: string; modeSet: ModelModeSet } | undefined;
+  private serverModeSet: { endpoint: string; modelId: string; served?: string; modeSet: ModelModeSet } | undefined;
 
   private modeSetFor(modelId: string, props: ServerProps | undefined): ModelModeSet | undefined {
     const profile = this.curatedModeSetFor(modelId, props);
     const remote = this.remoteInfo();
-    const caps = props ? props.chat_template_caps : (remote?.modelId === modelId ? remote.chatTemplateCaps : undefined);
+    const probed = remote?.modelId === modelId ? remote.chatTemplateCaps : undefined;
+    // Radiance and Strata report effort levels outside /props' caps; the probe collects them.
+    const caps = props ? mergeEffortCaps(props.chat_template_caps, probed) : probed;
     const endpoint = this.store.getEndpoint();
+    // One id can serve another checkpoint later; an outage keeps the last known one.
+    const served = remote?.modelId === modelId
+      ? JSON.stringify([remote.modelCheckpoint, remote.modelPath, remote.modelName, remote.strataInstanceId, remote.strataLoadedAt]) : undefined;
     if (caps !== undefined) {
       const found = resolveServerModelModes(profile, caps);
-      this.serverModeSet = found ? { endpoint, modelId, modeSet: found } : undefined;
+      this.serverModeSet = found ? { endpoint, modelId, served, modeSet: found } : undefined;
       return found;
     }
     if (props) {
@@ -696,7 +702,8 @@ export class LlamaAioChatProvider implements vscode.LanguageModelChatProvider {
       return profile;
     }
     const last = this.serverModeSet;
-    return last?.endpoint === endpoint && last.modelId === modelId ? last.modeSet : profile;
+    return last?.endpoint === endpoint && last.modelId === modelId
+      && (!served || !last.served || last.served === served) ? last.modeSet : profile;
   }
 
   private curatedModeSetFor(modelId: string, props: ServerProps | undefined): ModelModeSet | undefined {
