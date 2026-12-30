@@ -585,6 +585,17 @@ const HY4_FLASH_MODES: ModelModeSet = {
     "No Think": { ...HY4_FLASH_SAMPLING, chat_template_kwargs: { reasoning_effort: "no_think" } },
   },
 };
+// AngelSlim's Hy4.1-flash GGUFs embed a template that also takes low and max;
+// the official, ISTA-DASLab and Xylolabs ones keep the two levels above.
+const HY41_FLASH_ANGELSLIM_MODES: ModelModeSet = {
+  ...HY4_FLASH_MODES, familyLabel: "Hy4.1-flash (AngelSlim)",
+  modes: {
+    "Think (Max)": { ...HY4_FLASH_SAMPLING, chat_template_kwargs: { reasoning_effort: "max" } },
+    "Think (High)": HY4_FLASH_MODES.modes["Think (High)"],
+    "Think (Low)": { ...HY4_FLASH_SAMPLING, chat_template_kwargs: { reasoning_effort: "low" } },
+    "No Think": HY4_FLASH_MODES.modes["No Think"],
+  },
+};
 
 // ---------------------------------------------------------------------------
 // Architecture survey (llama.cpp master a105b192, December 5, 2026). One
@@ -851,7 +862,8 @@ interface NamedCheckpoint {
 
 /** Checkpoints matched by {@link classifyCheckpointByFile} / {@link classifyCheckpointByMetadata}: base name plus publishing suffixes only. */
 const NAMED_CHECKPOINTS: ReadonlyArray<NamedCheckpoint> = [
-  { name: /qwen[-_ ]?4[-_ ]35b[-_ ]a3b/, profile: QWEN4_MODES },
+  // Strata labels it `Qwen Qwen4-35B-A3B …`; Compact, Balanced and Ultra are its own quantizations.
+  { name: /(?:qwen (?=qwen))?qwen[-_ ]?4[-_ ]35b[-_ ]a3b(?:[-_ ](?:compact|balanced|ultra)(?=$|[-_ .:]))?/, profile: QWEN4_MODES },
   { name: /ergo/, profile: ERGO_MODES },
   { name: /minicpm[-_ ]?5[-_ ]15b[-_ ]a2[._]5b/, profile: MINICPM5_MOE_MODES },
   // `-text`: the published text-only GGUF conversions embed the same template.
@@ -860,6 +872,8 @@ const NAMED_CHECKPOINTS: ReadonlyArray<NamedCheckpoint> = [
   // The official 3B GGUF reports `general.name = Nanbeige4.3 3B AA`.
   { name: /nanbeige[-_ ]?4[._]3[-_ ]3b/, profile: NANBEIGE43_3B_MODES, metadataName: /^nanbeige4\.3 3b aa$/ },
   { name: /raon[-_ ]?1[-_ ]mini/, profile: RAON1_MINI_MODES },
+  // Only AngelSlim publishes these two mixes; the first match decides.
+  { name: /hy[-_ ]?4[-_ ]flash[-_ ]iq2[-_](?:ch|ah)/, profile: HY41_FLASH_ANGELSLIM_MODES },
   { name: /hy[-_ ]?4[-_ ]flash/, profile: HY4_FLASH_MODES },
   // Architecture survey. A name that prefixes another (GLM-4.7 / -Flash,
   // Hy4 / -flash) is listed after it: the first match decides.
@@ -940,7 +954,10 @@ const NAMED_CHECKPOINTS: ReadonlyArray<NamedCheckpoint> = [
   // Mistral 5 (NemoChonk): strict, since fine-tunes (`-Uncensored`, `-abliterated`)
   // were published on release day. GGUF names may omit the size (`Nemochonk Nano`),
   // and the cards title them `Mistral 5 Nano` / `Mistral 5 Flash`.
-  { name: /(?:nemo[-_ ]?chonk|mistral[-_ ]?5)[-_ ]nano(?:[-_ ]95b[-_ ]a7b)?(?:[-_ ]preview)?/, profile: MISTRAL5_NANO_MODES },
+  // Strata's label carries both names (`Mistral 5 Nano NemoChonk-Nano-95B-A7B GSQ-RCO-IQ3_S`)
+  // beside an id without the size (`nemochonk-gsq-rco-iq3_s`); Ultra and Compact are its
+  // own quantizations of the release.
+  { name: /(?:mistral[-_ ]?5[-_ ]nano[-_ ](?=nemo))?(?:nemo[-_ ]?chonk|mistral[-_ ]?5)[-_ ]nano(?:[-_ ]95b[-_ ]a7b)?(?:[-_ ]preview)?(?:[-_ ](?:ultra|compact)(?=$|[-_ .:]))?/, profile: MISTRAL5_NANO_MODES },
   { name: /(?:nemo[-_ ]?chonk|mistral[-_ ]?5)[-_ ]flash(?:[-_ ]422b[-_ ]a24b)?(?:[-_ ]preview)?/, profile: MISTRAL5_FLASH_MODES },
   { name: /mimo[-_ ]v2[._](?:5|6[-_ ](?:flash|pro)[-_ ](?:rl|mopd))/, profile: MIMO_V2_MODES },
   { name: /step[-_ ]3[._]5[-_ ]flash/, profile: STEP35_FLASH_MODES },
@@ -1047,6 +1064,8 @@ function checkpointIdentity(identity: string | undefined, name: RegExp): "base" 
     .replace(/[-_]\d{5}-of-\d{5}$/, "")
     // A bundled MTP head: `Q4_K_M_MTP_Q8_0` → `Q4_K_M MTP Q8_0`.
     .replace(/_mtp(?:_|$)/g, " mtp ")
+    // ISTA-DASLab's quantization, only as the whole pair: `…-GSQ-RCO-IQ3_S`.
+    .replace(/(^|[-\s.])gsq[-_]rco(?=$|[-\s.:])/g, "$1")
     // Display names bracket the quant: llama-swap's `Qwen4 35B-A3B (Q4_K_M)`.
     .replace(/[()[\]]/g, " ")
     .replace(/^_/, "");
