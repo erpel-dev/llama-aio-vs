@@ -35,6 +35,7 @@ import {
 import { sparklineSvg } from "./perfChart";
 import {
   lib,
+  applyLibraryDraft,
   applyLibraryHfMessage,
   allLibraryGroups,
   closeLibraryMenu,
@@ -44,6 +45,8 @@ import {
   onLibraryClick,
   openLibraryMenu,
   refreshLibrarySum,
+  recheckDraftPanel,
+  refreshDraftPanel,
   resetLibraryNavigation,
   renderLibraryDialog,
   renderLibraryFilters,
@@ -1337,7 +1340,8 @@ function scheduleSaveLoad() {
   refreshAdvancedMarks();
   saveLoadTimer = setTimeout(() => {
     const changes = loadChanges();
-    if (Object.keys(changes).length) vscode.postMessage({ type: 'saveLoad', payload: changes, silent: true });
+    // The library shows which draft is in use, so it needs the answer to a changed method.
+    if (Object.keys(changes).length) vscode.postMessage({ type: 'saveLoad', payload: changes, silent: !('speculativeMode' in changes) });
   }, 280);
 }
 
@@ -3928,6 +3932,7 @@ function applyState(payload) {
   $('modelsDirMeta').title = 'Downloads go to ' + (modelsDir || '—') + '. The library also scans LM Studio, Unsloth, the Hugging Face cache and extra model folders.';
   bindFolderLinks($('modelsDirMeta'));
   lib.payload = payload.library || { groups: [], hiddenGroups: [], partials: [], partialSizeLabel: '', serverStarting: false };
+  refreshDraftPanel(payload.state?.loadSettings || {});
   if (lib.selected && !findLibraryQuant(lib.selected)) lib.selected = '';
   if (!lib.selected) {
     const groups = allLibraryGroups();
@@ -4931,7 +4936,10 @@ document.addEventListener('keydown', function (e) {
   if (e.key === 'Escape' && placeMenuOpener) closePlaceMenus(true);
 });
 $('attachMmprojBtn').addEventListener('click', () => vscode.postMessage({ type: 'pickMmproj' }));
-$('libraryList').addEventListener('click', onLibraryClick);
+$('libraryList').addEventListener('click', e => {
+  if (e.target.closest?.('[data-act="draft-use"]')) flushEdits();
+  onLibraryClick(e);
+});
 $('libraryJobs').addEventListener('click', onLibraryClick);
 for (const id of ['modelUpdateNotice', 'libraryUpdates']) {
   $(id).addEventListener('click', function (e) {
@@ -5037,7 +5045,10 @@ function renderChatThinking(control: Extract<ToWebviewMessage, { type: 'chatThin
 window.addEventListener('message', (event: MessageEvent<ToWebviewMessage>) => {
   const msg = event.data;
   if (msg.type === 'chatThinking') renderChatThinking(msg.control);
-  if (msg.type === 'libraryRefreshComplete') $('libraryRefreshBtn').disabled = false;
+  if (msg.type === 'libraryRefreshComplete') {
+    $('libraryRefreshBtn').disabled = false;
+    recheckDraftPanel();
+  }
   if (msg.type === 'testResult' && !testDismissed) {
     testState = { ...msg };
     if (msg.status === 'done') sawCompletedReply = true;
@@ -5068,6 +5079,7 @@ window.addEventListener('message', (event: MessageEvent<ToWebviewMessage>) => {
     else renderLibraryFilters();
     renderModelStatus();
   }
+  if (msg.type === 'libraryDraft') applyLibraryDraft(msg);
   if (msg.type === 'libraryDownloads') {
     lib.downloads = msg.jobs || [];
     renderLibraryJobs();

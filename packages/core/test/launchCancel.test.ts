@@ -15,6 +15,7 @@ process.env.USERPROFILE = home;
 // The module object itself (not a namespace copy), so spawn can be wrapped.
 import childProcess from "node:child_process";
 import { ConfigFile } from "../src/config";
+import { miniGguf } from "./helpers";
 import { getLockPath } from "../src/paths";
 import { isPidAlive } from "../src/processIdentity";
 import { LaunchCancelledError, ProcessManager, readLogTail } from "../src/processManager";
@@ -235,6 +236,17 @@ describe("ProcessManager stop during start", { skip: process.platform === "win32
       assert.match(pm.getStatus().failure || "", /Model file not found/);
       await store.setState({ selectedModelPath: model });
       assert.equal(pm.getStatus().failure, undefined, "says nothing about another model");
+      const draft = path.join(home, "draft.gguf");
+      fs.writeFileSync(draft, miniGguf({ "general.architecture": { type: "string", value: "dflash" },
+        "dflash.target_layers": { type: "u32[]", value: [1] } }));
+      await store.setState({ selectedModelPath: draft });
+      await assert.rejects(pm.start(), /DFlash draft.*cannot run on its own/);
+      const running = pm as unknown as { stopServer: () => Promise<unknown> };
+      const stop = running.stopServer;
+      running.stopServer = async () => assert.fail("Reload should preserve the running server");
+      await assert.rejects(pm.reload(), /DFlash draft.*cannot run on its own/);
+      running.stopServer = stop;
+      assert.throws(() => pm.describeCommandLine(), /DFlash draft.*cannot run on its own/);
       await store.setState({ selectedModelPath: missing });
       const again = pm.reserveLaunch();
       pm.releaseReservation(again);

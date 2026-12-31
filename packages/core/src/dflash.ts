@@ -1,4 +1,16 @@
-import type { ModelCapabilities } from "./ggufMetadata";
+import { isDflashDraftArchitecture, readModelCapabilities, type ModelCapabilities } from "./ggufMetadata";
+
+export const DFLASH_NEEDS_MODEL =
+  "This is a DFlash draft. It cannot run on its own. Select the model it was made for, then add it as the drafter.";
+
+/** By its header: the file name decides nothing. */
+export function isDflashDraftFile(filePath: string): boolean {
+  try {
+    return isDflashDraftArchitecture(readModelCapabilities(filePath).architecture);
+  } catch {
+    return false;
+  }
+}
 
 // Common GGUF names include dflash-<target>, <target>-DFlash2 and DFlash/<target>.
 const MARKER = /(?:^|[-_. ])dflash(?:[-_]?2)?(?=$|[-_. ])/i;

@@ -9,6 +9,25 @@ import { resetHardwareDetectionCache } from "../src/llamaInstaller";
 import type { GpuMemoryInfo } from "../src/gpuInfo";
 import { miniGguf } from "./helpers";
 
+it("refuses a DFlash draft as the model, whatever its name, and keeps the selection", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "llama-select-draft-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const store = new SettingsStore(new ConfigFile(path.join(dir, "config.json")));
+  const write = (name: string, arch: string) => {
+    const file = path.join(dir, name);
+    fs.writeFileSync(file, miniGguf({ "general.architecture": { type: "string", value: arch },
+      ...(arch === "dflash" ? { "dflash.target_layers": { type: "u32[]" as const, value: [1] } } : {}) }));
+    return file;
+  };
+  const model = write("model.gguf", "llama");
+  const draft = write("small.gguf", "dflash");
+  // A refused file does not cancel the selection that is still being worked on.
+  const selecting = store.applySelectedModel(model, { cpuOnly: true });
+  await assert.rejects(store.applySelectedModel(draft, { cpuOnly: true }), /cannot run on its own/);
+  await selecting;
+  assert.equal(store.getState().selectedModelPath, model);
+});
+
 describe("asynchronous model selection", () => {
   it("keeps auto backend detection asynchronous with a cold hardware cache", async (t) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "llama-select-auto-"));

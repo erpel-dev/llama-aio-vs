@@ -46,6 +46,12 @@ export const lib = {
   filterMode: 'all',
   sort: 'recent',
   menuPath: '',
+  /** DFlash draft whose panel is open, and what the host said about it. */
+  draftPath: '',
+  draftInfo: null as Extract<ToWebviewMessage, { type: 'libraryDraft' }> | null,
+  draftRequest: 0,
+  /** Model and drafter the answer was for. */
+  draftKey: '',
 };
 
 /** Invalidates outstanding HF replies, including when returning to local results. */
@@ -307,7 +313,7 @@ export function renderLibraryQuick() {
   if (!root) return;
   const picks = (lib.payload.recent || [])
     .map(function (p) { return findLibraryQuant(p); })
-    .filter(function (f) { return f && !f.group.hidden; })
+    .filter(function (f) { return f && !f.group.hidden && !lib.drafts[f.quant.path]; })
     .slice(0, 3);
   if (picks.length < 2) {
     root.classList.add('hidden');
@@ -526,17 +532,18 @@ export function renderLibraryList() {
           const draft = !!lib.drafts[quant.path];
           const fit = lib.fits[quant.path] || '';
           const tip = quant.path + (quant.shardCount > 1 ? '\n' + quant.shardCount + ' shards' : '') + (fit ? '\n' + fitText(fit) : '');
-          html += '<div class="lib-quant' + (sel ? ' selected' : '') + (fit === 'wont-fit' ? ' nofit' : '') + '" role="button" tabindex="0" title="' + escAttr(tip) + '" data-path="' + escAttr(quant.path) + '" data-current="' + (quant.current ? '1' : '0') + '">';
+          html += '<div class="lib-quant' + (sel ? ' selected' : '') + (fit === 'wont-fit' ? ' nofit' : '') + '" role="button" tabindex="0" title="' + escAttr(tip) + '" data-path="' + escAttr(quant.path) + '" data-current="' + (quant.current ? '1' : '0') + '"' + (draft ? ' aria-expanded="' + (lib.draftPath === quant.path) + '"' : '') + '>';
           html += '<span class="lib-dot' + (quant.loaded ? ' live' : '') + '"' + (quant.loaded ? ' title="Running on the server"' : '') + '></span>';
-          html += '<span class="lib-cell"><span class="lib-label">' + escText(quant.label);
+          html += '<span class="lib-cell"><span class="lib-label">' + escText(quant.label) + '</span>';
           if (draft) html += '<span class="lib-tag draft" title="DFlash draft model: use it for speculative decoding, not as the main model">draft</span>';
-          html += '</span>' + updateTag(quant.path) + '</span>';
+          if (quant.drafter) html += '<span class="lib-tag in-use" title="The drafter of the selected model">in use</span>';
+          html += updateTag(quant.path) + '</span>';
           html += '<span class="lib-meta">' + escText(quant.sizeLabel || '') + '</span>';
           html += fitBarHtml(quant.path);
           html += '<button type="button" class="lib-more" data-menu-path="' + escAttr(quant.path) + '" title="More actions" aria-haspopup="menu">⋯</button>';
           if (lib.menuPath === quant.path) {
             html += '<div class="lib-menu" role="menu">';
-            if (draft) html += '<button type="button" role="menuitem" data-act="use-draft" data-path="' + escAttr(quant.path) + '">Use as draft for current model</button><div class="menu-sep"></div>';
+            if (draft) html += '<button type="button" role="menuitem" data-act="use-draft" data-path="' + escAttr(quant.path) + '">Use as drafter…</button><div class="menu-sep"></div>';
             html += '<button type="button" role="menuitem" data-act="reveal" data-path="' + escAttr(quant.path) + '">Reveal in file manager</button>';
             html += '<button type="button" role="menuitem" data-act="copy-path" data-path="' + escAttr(quant.path) + '">Copy path</button>';
             if (quant.hubUrl) html += '<button type="button" role="menuitem" class="lib-ext" data-act="hf-open" data-url="' + escAttr(quant.hubUrl) + '">Open on Hugging Face' + EXTERNAL_ICON + '</button>';
@@ -547,6 +554,7 @@ export function renderLibraryList() {
             html += '</div>';
           }
           html += '</div>';
+          if (draft && lib.draftPath === quant.path) html += draftPanelHtml(quant.path);
         });
       });
       html += '</div>';
@@ -647,6 +655,82 @@ function showMoreResults() {
   vscode.postMessage({ type: 'searchLibraryHf', query: raw, requestId: lib.hfRequest, sort: lib.hfSort, offset: lib.hfOffset });
 }
 
+function requestDraftInfo() {
+  vscode.postMessage({ type: 'inspectLibraryDraft', path: lib.draftPath, requestId: ++lib.draftRequest });
+}
+
+/** A draft cannot be the model: a click explains what it can be used for. */
+function toggleDraftPanel(filePath: string, show?: boolean) {
+  const open = show ?? lib.draftPath !== filePath;
+  if (open && lib.draftPath === filePath) return;
+  lib.draftPath = open ? filePath : '';
+  lib.draftInfo = null;
+  if (open) requestDraftInfo();
+  else lib.draftRequest++;
+}
+
+export function applyLibraryDraft(msg: Extract<ToWebviewMessage, { type: 'libraryDraft' }>) {
+  lib.drafts = { ...lib.drafts, [msg.path]: true };
+  // Clicked before the headers were read, so the row was taken for a model.
+  if (lib.selected === msg.path) lib.selected = currentLibraryPath();
+  if (msg.requestId === undefined || msg.requestId === lib.draftRequest) {
+    lib.draftPath = msg.path;
+    lib.draftInfo = msg;
+    // The model changed while a download was looked at.
+    if (msg.requestId === undefined) requestDraftInfo();
+  }
+  if (lib.hfMode === 'local') renderLibraryList();
+}
+
+/** After Refresh: the file may be another one under the same name. */
+export function recheckDraftPanel() {
+  if (lib.draftPath) requestDraftInfo();
+}
+
+/** Ask again when the selected model, its drafter or the library changed. The old answer stays until then. */
+export function refreshDraftPanel(load: { draftModelPath?: string; speculativeMode?: string }) {
+  const paths = allLibraryGroups().flatMap(g => g.quants.map(q => q.path));
+  const key = JSON.stringify([currentLibraryPath(), load.draftModelPath, load.speculativeMode, paths]);
+  const changed = key !== lib.draftKey;
+  lib.draftKey = key;
+  if (!lib.draftPath) return;
+  if (!paths.includes(lib.draftPath)) toggleDraftPanel(lib.draftPath, false);
+  else if (changed) requestDraftInfo();
+}
+
+function currentLibraryPath(): string {
+  for (const g of allLibraryGroups()) for (const q of g.quants) if (q.current) return q.path;
+  return '';
+}
+
+function draftPanelHtml(filePath: string): string {
+  const info = lib.draftInfo;
+  const label = (path: string) => {
+    const found = findLibraryQuant(path);
+    return '<b>' + escText(found ? shortModelLabel(found) : path.split(/[/\\]/).pop() || path) + '</b>';
+  };
+  let text = 'Checking which model it fits…';
+  let use = '';
+  if (info?.fit === 'attached') {
+    text = 'In use as the drafter of ' + label(info.model) + '. ' + (info.reason ? 'It looks made for another model, so it may not work. ' : '') +
+      'To change that, open Speculative decoding.';
+  } else if (info?.fit === 'match') {
+    text = 'Made for the selected model, ' + label(info.model) + '. As its drafter it can speed up replies.' +
+      (info.replaces ? ' Replaces ' + escText(info.replaces) + '.' : '');
+    use = '<button type="button" class="primary small" data-act="draft-use" data-path="' + escAttr(filePath) + '">Use as drafter</button>';
+  } else if (info?.fit === 'unreadable') {
+    text = 'This file cannot be read. Download it again.';
+  } else if (info) {
+    const hosts = info.hosts || [];
+    text = 'A draft cannot run on its own. ' +
+      (info.fit === 'other' ? 'It does not fit the selected model, ' + label(info.model) + '. ' : '') +
+      (hosts.length ? 'Select a model it fits first: ' + hosts.slice(0, 3).map(label).join(', ') + (hosts.length > 3 ? ' and ' + (hosts.length - 3) + ' more' : '') + '.'
+        : 'No model in your library matches it.');
+  }
+  return '<div class="lib-draft"><div role="status"' + (info?.reason ? ' title="' + escAttr(info.reason) + '"' : '') + '>' + text + '</div>' +
+    '<div class="lib-actions">' + use + '<button type="button" class="secondary small" data-act="draft-close" data-path="' + escAttr(filePath) + '">Close</button></div></div>';
+}
+
 export function openLibraryMenu(filePath) {
   lib.menuPath = lib.menuPath === filePath ? '' : filePath;
   renderLibraryList();
@@ -685,7 +769,17 @@ export function onLibraryClick(e) {
       pagerButton?.focus();
     }
     else if (act === 'copy-path') vscode.postMessage({ type: 'copyPath', path: filePath });
-    else if (act === 'use-draft') vscode.postMessage({ type: 'useLibraryDraft', path: filePath });
+    else if (act === 'use-draft' || act === 'draft-use' || act === 'draft-close') {
+      // The button goes away; its row stays.
+      [...document.querySelectorAll<HTMLElement>('#libraryList .lib-quant')]
+        .find(el => el.getAttribute('data-path') === filePath)?.focus({ preventScroll: true });
+      if (act === 'use-draft') toggleDraftPanel(filePath, true);
+      else if (act === 'draft-use') vscode.postMessage({ type: 'useLibraryDraft', path: filePath, model: lib.draftInfo?.model || '', drafter: lib.draftInfo?.drafter });
+      else {
+        toggleDraftPanel(filePath, false);
+        renderLibraryList();
+      }
+    }
     else if (act === 'hide') vscode.postMessage({ type: 'hideLibraryModel', path: filePath });
     else if (act === 'unhide') vscode.postMessage({ type: 'unhideLibraryModel', path: filePath });
     else if (act === 'remove') {
@@ -755,8 +849,15 @@ export function onLibraryClick(e) {
 export function selectLibraryPath(filePath) {
   if (!filePath) return;
   const found = findLibraryQuant(filePath);
-  lib.selected = filePath;
   lib.menuPath = '';
+  if (lib.drafts[filePath]) {
+    toggleDraftPanel(filePath);
+    renderLibraryList();
+    return;
+  }
+  lib.selected = filePath;
+  // An answer to an earlier click must not open a panel now.
+  const requestId = ++lib.draftRequest;
   renderLibraryList();
-  if (!(found && found.quant.current)) vscode.postMessage({ type: 'useLibraryModel', path: filePath });
+  if (!(found && found.quant.current)) vscode.postMessage({ type: 'useLibraryModel', path: filePath, requestId });
 }

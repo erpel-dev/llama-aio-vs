@@ -19,6 +19,7 @@ import {
   TerminalLaunchError,
   type LaunchMode,
 } from "./externalTerminal";
+import { DFLASH_NEEDS_MODEL, isDflashDraftFile } from "./dflash";
 import { clampLoadSettingsToModel, readEffectiveModelCapabilities, readModelCapabilities } from "./ggufMetadata";
 import { detectGpus, detectGpusAsync, type GpuMemoryInfo } from "./gpuInfo";
 import { remapLegacyGpuOrder } from "./gpuSplit";
@@ -956,6 +957,7 @@ export class ProcessManager {
     if (!model) {
       throw new Error("No model selected. Choose a GGUF before copying the command line.");
     }
+    if (isDflashDraftFile(model)) throw new Error(DFLASH_NEEDS_MODEL);
     let loadSettings = state.loadSettings;
     const caps = state.loadSettings.plePath
       ? readEffectiveModelCapabilities(model, state.loadSettings.plePath) : state.modelCapabilities;
@@ -1072,6 +1074,8 @@ export class ProcessManager {
     if (!fs.existsSync(model)) {
       throw new Error(`Model file not found: ${model}`);
     }
+    // Older versions let one be selected as the model.
+    if (isDflashDraftFile(model)) throw new Error(DFLASH_NEEDS_MODEL);
     const attachedCaps = await validatePleSelection(model, state, () => this.getServerFeatures());
     await validateLoraSelection(model, state, () => this.getServerFeatures());
     const templateProblem = chatTemplateFileProblem(state.loadSettings);
@@ -1683,6 +1687,7 @@ export class ProcessManager {
     try {
       fileLock = acquireLaunchLock("reload");
       const desired = this.store.getState();
+      if (isDflashDraftFile(desired.selectedModelPath)) throw new Error(DFLASH_NEEDS_MODEL);
       await validatePleSelection(desired.selectedModelPath, desired, () => this.getServerFeatures());
       await validateLoraSelection(desired.selectedModelPath, desired, () => this.getServerFeatures());
       this.throwIfCancelled();

@@ -536,7 +536,7 @@ describe("DFlash draft download", () => {
     const error = t.mock.method(window, "showErrorMessage", async () => undefined);
     await ui.provider.runLibraryDownload("fixture/Test-27B-GGUF", "Test-27B-Q4_0.gguf", { path: "dflash-Test-27B-Q4_0.gguf", size: 4 });
     assert.deepEqual(selected, [["/m/Test-27B-Q4_0.gguf", true]]);
-    assert.match(info.mock.calls[0].arguments[0], /Downloaded DFlash draft dflash-Test-27B-Q4_0\.gguf.*Find matching drafts/);
+    assert.match(info.mock.calls[0].arguments[0], /Downloaded DFlash draft dflash-Test-27B-Q4_0\.gguf\. Click it in the library/);
     await ui.provider.runLibraryDownload("fixture/Test-27B-GGUF", "Test-27B-Q4_0.gguf", { path: 5, size: "x" });
     assert.equal(download.mock.callCount(), 1);
     assert.match(error.mock.calls[0].arguments[0], /draft choice was invalid/);
@@ -652,6 +652,196 @@ async function page(t, load, features = devices, modelCaps = caps, cards = gpus,
     hidden: id => el(id).classList.contains("hidden"),
   };
 }
+
+describe("DFlash drafts in the library", () => {
+  /** Header-only GGUF, large enough for the library to list it. */
+  function writeModel(file, arch, width) {
+    const u32 = n => { const b = Buffer.alloc(4); b.writeUInt32LE(n); return b; };
+    const u64 = n => { const b = Buffer.alloc(8); b.writeBigUInt64LE(BigInt(n)); return b; };
+    const str = v => Buffer.concat([u64(Buffer.byteLength(v)), Buffer.from(v)]);
+    const text = v => [u32(8), str(v)], num = v => [u32(4), u32(v)];
+    const kv = [["general.architecture", text(arch)], ["general.name", text(path.basename(file, ".gguf"))], [arch + ".block_count", num(arch === "dflash" ? 2 : 32)],
+      [arch + ".context_length", num(8192)], [arch + ".embedding_length", num(width)],
+      ...(arch === "dflash" ? [["dflash.target_layers", [u32(9), u32(4), u64(2), u32(2), u32(30)]]] : [])];
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, Buffer.concat([u32(0x46554747), u32(3), u64(0), u64(kv.length), ...kv.flatMap(([k, v]) => [str(k), ...v]), Buffer.alloc(64)]));
+    fs.truncateSync(file, 200 * 1024 * 1024);
+    return file;
+  }
+  async function draftPage(t) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "llama-draft-page-"));
+    const config = new core.ConfigFile(path.join(dir, "config.json"));
+    t.after(() => { config.dispose(); fs.rmSync(dir, { recursive: true, force: true }); core.invalidateModelLibraryCache(); });
+    await config.setPreferences({ modelsDir: path.join(dir, "models"), installDir: path.join(dir, "install"), launchMode: "background" });
+    const file = (repo, name, arch, width) => writeModel(path.join(dir, "models", repo, name), arch, width);
+    const files = {
+      host: file("acme__Example", "Example-8B-Q4_K_M.gguf", "llama", 4096),
+      other: file("acme__Other", "Other-7B-Q4_K_M.gguf", "llama", 4096),
+      draft: file("acme__Drafts", "dflash-Example-8B-Q4_K.gguf", "dflash", 4096),
+      stray: file("acme__Stray", "dflash-Unknown-9B-Q4_K.gguf", "dflash", 4096),
+    };
+    core.invalidateModelLibraryCache();
+    const store = new core.SettingsStore(config);
+    store.detectCards = async () => ({ cpuOnly: false, gpus });
+    await store.applySelectedModel(files.host, { cpuOnly: false });
+    let p;
+    const selected = [];
+    p = await page(t, undefined, devices, caps, gpus, { store, actions: { selectModel: async f => {
+      selected.push(f);
+      await store.applySelectedModel(f, { cpuOnly: false });
+      await p.ui.provider.pushState();
+    } } });
+    await p.host({ type: "ready" });
+    const list = p.el("libraryList");
+    const row = f => [...list.querySelectorAll(".lib-quant")].find(r => r.dataset.path === f);
+    // The header pass that finds out which files are drafts runs after the state is shown.
+    for (let i = 0; i < 40 && !row(files.stray).querySelector(".draft"); i++) await p.host({ type: "ready" });
+    const window = list.ownerDocument.defaultView;
+    return { ...p, store, files, selected, list, row, window,
+      message: data => window.dispatchEvent(new window.MessageEvent("message", { data: JSON.parse(JSON.stringify(data)) })),
+      click: async f => { row(f).click(); await p.settle(); },
+      panel: () => list.querySelector(".lib-draft")?.textContent,
+      act: async name => { list.querySelector(`[data-act="${name}"]`).click(); await p.settle(); } };
+  }
+
+  it("offers a matching draft as the drafter of the selected model and never selects it", async t => {
+    const p = await draftPage(t);
+    const { host, draft } = p.files;
+    await p.click(draft);
+    assert.match(p.panel(), /^Made for the selected model, .*Example.*Use as drafterClose$/);
+    assert.equal(p.row(draft).getAttribute("aria-expanded"), "true");
+    assert.ok(p.row(host).classList.contains("selected"), "the model stays highlighted");
+    await p.act("draft-use");
+    assert.equal(p.store.getState().selectedModelPath, host);
+    assert.deepEqual([p.store.getState().loadSettings.draftModelPath, p.store.getState().loadSettings.speculativeMode], [draft, "dflash"]);
+    assert.match(p.panel(), /^In use as the drafter of .*Example/);
+    assert.ok(p.row(draft).querySelector(".in-use"));
+    assert.equal(p.list.ownerDocument.activeElement, p.row(draft));
+    await p.act("draft-close");
+    assert.equal(p.panel(), undefined);
+    assert.deepEqual(p.selected, []);
+  });
+
+  it("names the models a draft fits when the selected one is another, and follows the selection", async t => {
+    const p = await draftPage(t);
+    await p.click(p.files.other);
+    assert.deepEqual(p.selected, [p.files.other]);
+    await p.click(p.files.draft);
+    assert.match(p.panel(), /cannot run on its own\. It does not fit the selected model, .*Other.*Select a model it fits first: .*Example/);
+    assert.equal(p.list.querySelector('[data-act="draft-use"]'), null);
+    await p.click(p.files.host);
+    assert.match(p.panel(), /Use as drafter/);
+    await p.click(p.files.stray);
+    assert.match(p.panel(), /No model in your library matches it/);
+    assert.equal(p.list.querySelectorAll(".lib-draft").length, 1);
+    await p.click(p.files.stray);
+    assert.equal(p.panel(), undefined, "a second click closes it");
+  });
+
+  it("warns about an attached drafter that is made for another model, and names the one a match replaces", async t => {
+    const p = await draftPage(t);
+    await p.store.updateLoadSettings({ draftModelPath: p.files.stray, speculativeMode: "dflash" });
+    await p.host({ type: "ready" });
+    await p.click(p.files.stray);
+    assert.match(p.panel(), /^In use as the drafter of .*Example.*made for another model/);
+    await p.click(p.files.draft);
+    assert.match(p.panel(), /Replaces dflash-Unknown-9B-Q4_K\.gguf\./);
+  });
+
+  it("attaches nothing when the model changed since the offer, and explains a click that came before the headers were read", async t => {
+    const p = await draftPage(t);
+    const { host, other, draft } = p.files;
+    const drafter = { draftModelPath: "", speculativeMode: p.store.getState().loadSettings.speculativeMode };
+    await p.host({ type: "useLibraryDraft", path: draft, model: other, drafter });
+    assert.equal(p.store.getState().loadSettings.draftModelPath, "");
+    p.message({ type: "libraryFits", fits: {}, drafts: {} });
+    await p.click(draft);
+    assert.equal(p.sent.at(-1).type, "useLibraryModel");
+    assert.deepEqual(p.selected, []);
+    assert.equal(p.store.getState().selectedModelPath, host);
+    assert.match(p.panel(), /Use as drafter/);
+    assert.ok(p.row(host).classList.contains("selected"));
+  });
+
+  it("ignores an answer that comes after another click", async t => {
+    const p = await draftPage(t);
+    const { host, draft, stray } = p.files;
+    await p.click(draft);
+    const late = p.ui.posted.findLast(m => m.type === "libraryDraft");
+    await p.act("draft-close");
+    p.message(late);
+    assert.equal(p.panel(), undefined, "stays closed");
+    await p.click(stray);
+    p.message(late);
+    assert.equal(p.row(stray).getAttribute("aria-expanded"), "true");
+    assert.equal(p.row(draft).getAttribute("aria-expanded"), "false");
+    await p.act("draft-close");
+    await p.click(draft);
+    const open = p.ui.posted.findLast(m => m.type === "libraryDraft");
+    await p.act("draft-close");
+    p.row(host).click();
+    p.message(open);
+    assert.equal(p.panel(), undefined, "a click on a model counts too");
+  });
+
+  it("keeps a drafter chosen after the offer was made", async t => {
+    const p = await draftPage(t);
+    await p.click(p.files.draft);
+    await p.store.updateLoadSettings({ draftModelPath: p.files.stray, speculativeMode: "dflash" });
+    await p.act("draft-use");
+    assert.equal(p.store.getState().loadSettings.draftModelPath, p.files.stray);
+    assert.match(p.panel(), /Replaces dflash-Unknown-9B-Q4_K\.gguf\./, "and offers again");
+    await p.act("draft-use");
+    assert.equal(p.store.getState().loadSettings.draftModelPath, p.files.draft);
+  });
+
+  it("follows the drafting method, and a draft does not replace itself", async t => {
+    const p = await draftPage(t);
+    await p.click(p.files.draft);
+    await p.act("draft-use");
+    assert.match(p.panel(), /^In use/);
+    for (const mode of ["off", "ngram"]) {
+      const select = p.el("speculativeMode");
+      select.value = mode;
+      select.dispatchEvent(new p.window.Event("change", { bubbles: true }));
+      await p.settle();
+      assert.equal(p.store.getState().loadSettings.speculativeMode, mode);
+      assert.match(p.panel(), /Use as drafter/);
+      assert.doesNotMatch(p.panel(), /Replaces/);
+      assert.equal(p.row(p.files.draft).querySelector(".in-use"), null);
+    }
+  });
+
+  it("checks the file again after Refresh, and says when it cannot be read", async t => {
+    const p = await draftPage(t);
+    await p.click(p.files.draft);
+    assert.match(p.panel(), /Use as drafter/);
+    writeModel(p.files.draft, "dflash", 2048);
+    p.el("libraryRefreshBtn").click();
+    await p.settle();
+    assert.match(p.panel(), /does not fit the selected model/);
+    fs.writeFileSync(p.files.draft, Buffer.alloc(200 * 1024 * 1024));
+    p.el("libraryRefreshBtn").click();
+    await p.settle();
+    assert.match(p.panel(), /cannot be read/);
+  });
+
+  it("returns the focus to the row after the menu entry", async t => {
+    const p = await draftPage(t);
+    p.row(p.files.draft).querySelector(".lib-more").click();
+    await p.act("use-draft");
+    assert.match(p.panel(), /Use as drafter/);
+    assert.equal(p.list.ownerDocument.activeElement, p.row(p.files.draft));
+  });
+
+  it("asks for a model when none is selected", async t => {
+    const p = await draftPage(t);
+    await p.store.setState({ selectedModelPath: "", modelCapabilities: undefined });
+    await p.host({ type: "ready" });
+    await p.click(p.files.draft);
+    assert.match(p.panel(), /^A draft cannot run on its own\. Select a model it fits first: .*Example/);
+  });
+});
 
 describe("Model card placement rows", () => {
   it("moves the projector between Auto, a card and RAM, and keeps Advanced in step", async t => {

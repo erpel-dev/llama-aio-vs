@@ -1177,10 +1177,14 @@ button.link-btn:hover { color: var(--link); }
 .lib-dot { width: 7px; height: 7px; border-radius: 50%; justify-self: center; }
 .lib-dot.live { background: var(--ok); box-shadow: 0 0 0 2px color-mix(in srgb, var(--ok) 25%, transparent); }
 .lib-cell { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.lib-cell > .lib-tag { flex: none; margin-left: 0; }
 .lib-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .lib-label .sub { color: var(--muted); font-size: 10.5px; margin-left: 4px; }
 .lib-tag { font-size: 9.5px; padding: 0 4px; border-radius: 3px; margin-left: 4px; border: 1px solid var(--border); color: var(--muted); vertical-align: 1px; }
 .lib-tag.draft { color: #b180d7; border-color: color-mix(in srgb, #b180d7 50%, transparent); }
+.lib-tag.in-use { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 50%, transparent); }
+.lib-draft { margin: 2px 8px 6px 24px; padding: 6px 8px; border-left: 2px solid #b180d7; background: color-mix(in srgb, #b180d7 8%, transparent); font-size: 11.5px; overflow-wrap: anywhere; }
+.lib-draft .lib-actions { padding: 6px 0 0; }
 .lib-tag.vision { color: var(--link); border-color: color-mix(in srgb, var(--link) 50%, transparent); }
 .lib-meta { color: var(--muted); font-size: 11px; white-space: nowrap; font-variant-numeric: tabular-nums; text-align: right; }
 .fit-bar { position: relative; height: 5px; border-radius: 3px; background: color-mix(in srgb, var(--fg) 14%, transparent); }
