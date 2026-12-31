@@ -9,6 +9,9 @@
 
 type SettingsPatch = Record<string, unknown>;
 
+/** `HfModelSort` in core. */
+export type HfSearchSort = "downloads" | "likes" | "lastModified";
+
 export type ChatThinkingControl = {
   requestId: number;
   model: string;
@@ -182,7 +185,7 @@ export type ToHostMessage =
   | { type: "cancelTest" }
   | { type: "dismissSetup" }
   // Hugging Face search and downloads
-  | { type: "searchLibraryHf"; query: string; requestId: number }
+  | { type: "searchLibraryHf"; query: string; requestId: number; sort: HfSearchSort; offset: number }
   | { type: "listLibraryHfFiles"; modelId: string; requestId: number }
   | { type: "downloadLibraryHf"; modelId: string; filePath: string; includeDraft?: { path: string; size: number } }
   | { type: "pauseDownload"; id: string }
@@ -294,9 +297,17 @@ export type ToWebviewMessage =
       type: "libraryHfResults";
       requestId: number;
       query: string;
+      /** Results before this page; 0 for a new search. */
+      offset: number;
+      more: boolean;
+      /** The same search on the Hugging Face website. */
+      pageUrl: string;
       repos: Array<{
         id: string;
+        url: string;
         downloads?: number;
+        likes?: number;
+        updated?: string;
         badge: string;
         needsConfirm: boolean;
         summary: string;

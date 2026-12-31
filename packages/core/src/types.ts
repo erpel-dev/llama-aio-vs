@@ -876,7 +876,12 @@ export interface HfModelHit {
   likes: number;
   pipeline_tag?: string;
   tags?: string[];
+  /** ISO date of the last commit. */
+  lastModified?: string;
 }
+
+/** Orders the Hub search API and the website both offer. */
+export type HfModelSort = "downloads" | "likes" | "lastModified";
 
 export interface HfFileHit {
   path: string;

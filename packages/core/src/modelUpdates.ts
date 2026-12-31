@@ -351,6 +351,16 @@ export class ModelUpdates {
     return data.models[modelKey(modelPath)]?.linked ?? hubSourceFromPath(modelPath, this.place());
   }
 
+  /** Sources of many files, reading the saved data and the folders once. */
+  sourcesFor(modelPaths: readonly string[]): Map<string, HubSource> {
+    const { models } = this.read();
+    const place = this.place();
+    return new Map(modelPaths.flatMap((file) => {
+      const source = models[modelKey(file)]?.linked ?? hubSourceFromPath(file, place);
+      return source ? [[file, source] as const] : [];
+    }));
+  }
+
   /** The result of the last check, unless the file changed since. */
   resultFor(modelPath: string, data = this.read()): ModelUpdateResult | undefined {
     const result = data.models[modelKey(modelPath)]?.result;

@@ -4,7 +4,7 @@ import * as http from "node:http";
 import https = require("node:https");
 import { Readable } from "node:stream";
 import { describe, it, type TestContext } from "node:test";
-import { HuggingFaceClient } from "../src/huggingFace";
+import { HuggingFaceClient, huggingfaceSearchPage } from "../src/huggingFace";
 import type { SettingsStore } from "../src/settings";
 
 const origin = "https://huggingface.co";
@@ -28,6 +28,21 @@ function intercept(t: TestContext, reply: (url: URL, headers: http.OutgoingHttpH
     return req;
   });
 }
+
+it("sorts a search on the Hub and links to the same list on the website", async (t) => {
+  let asked: URL | undefined;
+  intercept(t, (url) => { asked = url; return { body: [{ id: "a/b", downloads: 1, likes: 2, lastModified: "2026-12-30T00:00:00.000Z" }] }; });
+  const [hit] = await client().searchGgufModels("glimmer & co", 9, "lastModified");
+  assert.equal(hit!.lastModified, "2026-12-30T00:00:00.000Z");
+  assert.equal(asked!.searchParams.get("search"), "glimmer & co");
+  assert.equal(asked!.searchParams.get("sort"), "lastModified");
+  assert.equal(asked!.searchParams.get("limit"), "9");
+  // Naming one field drops all others from the answer, so every used one is asked for.
+  assert.deepEqual(asked!.searchParams.getAll("expand[]").sort(), ["downloads", "lastModified", "likes", "pipeline_tag", "tags"]);
+  const page = new URL(huggingfaceSearchPage(" glimmer & co ", "lastModified"));
+  assert.equal(page.pathname, "/models");
+  assert.deepEqual([...page.searchParams], [["library", "gguf"], ["search", "glimmer & co"], ["sort", "modified"]]);
+});
 
 describe("Hugging Face metadata transport", { timeout: 5000 }, () => {
   for (const kind of ["search", "tree"] as const) {

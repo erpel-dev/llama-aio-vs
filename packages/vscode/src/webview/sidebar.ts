@@ -3114,7 +3114,7 @@ function saveUiState() {
   const open = folds.filter((d) => d.open).map((d) => d.id);
   // Folds that start open are remembered by being closed instead.
   const closed = folds.filter((d) => !d.open && d.hasAttribute('data-default-open')).map((d) => d.id);
-  vscode.setState({ open: open, closed: closed, scrollY: window.scrollY, librarySort: lib.sort, draftMode: { ...draftModeUsed } });
+  vscode.setState({ open: open, closed: closed, scrollY: window.scrollY, librarySort: lib.sort, hfSort: lib.hfSort, draftMode: { ...draftModeUsed } });
 }
 if (savedUi.draftMode) Object.assign(draftModeUsed, savedUi.draftMode);
 for (const id of Array.isArray(savedUi.open) ? savedUi.open : []) {
@@ -3128,6 +3128,7 @@ for (const id of Array.isArray(savedUi.closed) ? savedUi.closed : []) {
 if (savedUi.librarySort === 'name' || savedUi.librarySort === 'size' || savedUi.librarySort === 'recent') {
   lib.sort = savedUi.librarySort;
 }
+if (savedUi.hfSort === 'likes' || savedUi.hfSort === 'lastModified') lib.hfSort = savedUi.hfSort;
 document.querySelectorAll<HTMLDetailsElement>('details[id]').forEach((d) => d.addEventListener('toggle', saveUiState));
 let scrollSaveTimer = null;
 window.addEventListener('scroll', () => {
@@ -4856,6 +4857,12 @@ $('libraryFilters').addEventListener('click', function (e) {
   renderLibraryList();
   renderLibraryDialog();
 });
+$('hfSort').value = lib.hfSort;
+$('hfSort').addEventListener('change', function () {
+  lib.hfSort = $('hfSort').value;
+  saveUiState();
+  startLibrarySearch();
+});
 $('librarySort').value = lib.sort;
 $('librarySort').addEventListener('change', function () {
   lib.sort = $('librarySort').value || 'recent';
@@ -5053,9 +5060,11 @@ window.addEventListener('message', (event: MessageEvent<ToWebviewMessage>) => {
   if (msg.type === 'libraryFits') {
     lib.fits = msg.fits || {};
     lib.ratios = msg.ratios || {};
+    const draftsChanged = JSON.stringify(lib.drafts) !== JSON.stringify(msg.drafts || {});
     lib.drafts = msg.drafts || {};
     lib.budgetLabel = msg.budgetLabel || '';
-    if (lib.hfMode === 'local') renderLibraryList();
+    // Search results name the drafts among the files that are in the library.
+    if (lib.hfMode === 'local' || (lib.hfMode === 'search' && draftsChanged)) renderLibraryList();
     else renderLibraryFilters();
     renderModelStatus();
   }

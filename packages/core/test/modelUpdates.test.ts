@@ -85,6 +85,16 @@ describe("where a GGUF came from", () => {
   });
 });
 
+it("lists the sources of many files, a linked one before its folder", async (t) => {
+  const { updates, model, modelsDir } = setup(t, new FakeHub({}));
+  const loose = path.join(modelsDir, "loose.gguf");
+  fs.writeFileSync(loose, "x");
+  assert.deepEqual([...updates.sourcesFor([model, loose])], [[model, { modelId: REPO, filePath: FILE }]]);
+  await updates.link(model, { modelId: "other/Repo", filePath: "Other.gguf" });
+  await updates.link(loose, { modelId: "loose/Repo", filePath: "Loose.gguf" });
+  assert.deepEqual([...updates.sourcesFor([model, loose]).values()].map((s) => s.modelId), ["other/Repo", "loose/Repo"]);
+});
+
 describe("checking for a newer version", () => {
   let hub: FakeHub;
   beforeEach(() => { hub = new FakeHub({ [REPO]: [{ [FILE]: "CCCCCC" }, { [FILE]: "BBBB" }, { [FILE]: "AAAA" }, { "README.md": "x" }] }); });

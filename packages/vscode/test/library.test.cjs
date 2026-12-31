@@ -18,7 +18,7 @@ function setup() {
   const messages = [];
   const context = vm.createContext({ module: { exports: {} },
     acquireVsCodeApi: () => ({ postMessage: m => messages.push(m) }),
-    document: { getElementById: element, querySelector: () => null, activeElement: null } });
+    document: { getElementById: element, querySelector: () => null, querySelectorAll: () => [], activeElement: null } });
   vm.runInContext(source, context);
   const api = context.module.exports;
   const click = (act, attrs = {}) => {
@@ -266,4 +266,111 @@ it('groups the results of a check, and links an unknown file', () => {
   assert.match(t.box(), /value="acme\/B"/, 'a refresh keeps what was typed');
   t.click('upd-link', { 'data-path': '/models/b.gguf' });
   assert.deepEqual({ ...t.messages.at(-1) }, { type: 'modelUpdate', action: 'link', path: '/models/b.gguf', repo: 'acme/B' });
+});
+
+const hit = (id, over = {}) => ({ id, url: 'https://huggingface.co/' + id, downloads: 57000, likes: 5, updated: '2020-12-30T12:00:00.000Z',
+  badge: 'apache-2.0', needsConfirm: false, summary: '', licenseUrl: '', ...over });
+function search(repos, over = {}) {
+  const { JSDOM } = require('jsdom');
+  const t = setup();
+  t.element('libraryFilter').value = 'glimmer';
+  t.startLibrarySearch();
+  const reply = (page, extra = {}) => t.applyLibraryHfMessage({ type: 'libraryHfResults', requestId: t.lib.hfRequest, query: 'glimmer',
+    offset: 0, more: false, pageUrl: 'https://huggingface.co/models?search=glimmer', repos: page, ...extra });
+  reply(repos, over);
+  const doc = () => new JSDOM(t.element('libraryList').innerHTML).window.document;
+  const press = selector => t.onLibraryClick({ target: doc().querySelector(selector) });
+  return { ...t, reply, doc, press, last: () => JSON.parse(JSON.stringify(t.messages.at(-1))) };
+}
+
+it('opens a result, the whole search and a repository on Hugging Face', () => {
+  const t = search([hit('acme/Glimmer-GGUF')]);
+  const sent = t.messages.length;
+  t.press('.lib-hit-open');
+  assert.deepEqual(t.last(), { type: 'openExternal', url: 'https://huggingface.co/acme/Glimmer-GGUF' });
+  assert.equal(t.lib.hfMode, 'search', 'the icon does not open the file list');
+  t.press('.lib-nav .lib-ext');
+  assert.deepEqual(t.last(), { type: 'openExternal', url: 'https://huggingface.co/models?search=glimmer' });
+  assert.equal(t.messages.length, sent + 2);
+  t.press('.lib-hit-main');
+  assert.equal(t.last().type, 'listLibraryHfFiles');
+  assert.match(t.doc().querySelector('.lib-repo').textContent, /Glimmer-GGUF.*acme.*57k\sdownloads.*♥\s5.*2020.*apache-2\.0/);
+  t.press('.lib-repo .lib-ext');
+  assert.deepEqual(t.last(), { type: 'openExternal', url: 'https://huggingface.co/acme/Glimmer-GGUF' });
+  t.press('[data-act="hf-back"]');
+  assert.equal(t.doc().querySelectorAll('.lib-hit').length, 1);
+});
+
+it('names a license in the results only when it needs a decision, and tags drafts by name', () => {
+  const t = search([hit('acme/Glimmer-GGUF'), hit('acme/Glimmer-DFlash2-GGUF', { needsConfirm: true, badge: 'llama3.1' }), hit('dflash/Glimmer-GGUF')]);
+  const rows = [...t.doc().querySelectorAll('.lib-hit')].map(row => row.textContent);
+  assert.doesNotMatch(rows[0], /apache/);
+  assert.match(rows[1], /^Glimmer-DFlash2-GGUFdraft acme.*llama3\.1/);
+  assert.doesNotMatch(rows[2], /draft/);
+});
+
+it('loads further results after the shown ones, without repeats', () => {
+  const t = search([hit('a/1'), hit('a/2')], { more: true });
+  t.lib.hfSort = 'likes';
+  t.press('[data-act="hf-more"]');
+  assert.deepEqual(t.last(), { type: 'searchLibraryHf', query: 'glimmer', requestId: t.lib.hfRequest, sort: 'likes', offset: 2 });
+  assert.equal(t.doc().querySelector('[data-act="hf-more"]').getAttribute('aria-disabled'), 'true');
+  const sent = t.messages.length;
+  t.press('[data-act="hf-more"]');
+  assert.equal(t.messages.length, sent, 'one page at a time');
+  t.applyLibraryHfMessage({ type: 'libraryHfError', requestId: t.lib.hfRequest, query: 'glimmer', message: 'HF HTTP 500' });
+  assert.equal(t.doc().querySelectorAll('.lib-hit').length, 2, 'a failed page keeps the results');
+  assert.ok(t.doc().querySelector('.lib-list ~ .error-hint'));
+  t.press('[data-act="hf-more"]');
+  t.reply([hit('a/2'), hit('a/3')], { offset: 2, more: true });
+  assert.deepEqual(t.lib.hfRepos.map(r => r.id).join(), 'a/1,a/2,a/3');
+  t.press('[data-act="hf-more"]');
+  assert.equal(t.last().offset, 4, 'a repeat still counts towards the position');
+  t.reply([], { offset: 4 });
+  assert.equal(t.doc().querySelector('[data-act="hf-more"]'), null);
+});
+
+it('marks what is in the library, and offers no second download of it', () => {
+  const t = search([hit('acme/Glimmer-GGUF'), hit('acme/Other-GGUF')]);
+  t.lib.payload.hubFiles = [['Glimmer-Q4.gguf', 'Q4'], ['mmproj.gguf', 'mmproj'], ['d.gguf', 'Q8']]
+    .map(([file, label]) => ({ repo: 'Acme/Glimmer-GGUF', file, path: '/m/' + file, label }));
+  t.lib.drafts = { '/m/d.gguf': true };
+  t.renderLibraryList();
+  assert.deepEqual([...t.doc().querySelectorAll('.lib-hit')].map(row => row.querySelector('.lib-own')?.textContent),
+    ['✓ In library · Q4, mmproj, draft', undefined]);
+  t.press('.lib-hit-main');
+  t.applyLibraryHfMessage({ type: 'libraryHfFiles', requestId: t.lib.hfRequest, modelId: 'acme/Glimmer-GGUF', files: [
+    { path: 'Glimmer-Q4.gguf', label: 'Glimmer-Q4.gguf', drafts: [{ path: 'd.gguf', size: 1 }, { path: 'e.gguf', size: 2 }] },
+    { path: 'Glimmer-Q8.gguf', label: 'Glimmer-Q8.gguf' }] });
+  const files = [...t.doc().querySelectorAll('.lib-file')];
+  assert.match(files[0].textContent, /✓ In library$/);
+  assert.match(files[1].textContent, /Download$/);
+  assert.deepEqual([...t.doc().querySelectorAll('.lib-dflash .lib-actions')].map(el => el.textContent), ['✓ In library', 'Draft only']);
+});
+
+it('links a local model to its repository only when that is known', () => {
+  const { JSDOM } = require('jsdom');
+  const t = setup();
+  const url = 'https://huggingface.co/acme/A-GGUF';
+  t.lib.payload.groups = [{ title: 'A', detail: '', source: 'Llama AIO', companions: [], quants: [
+    { path: '/m/a.gguf', label: 'Q4', hubUrl: url }, { path: '/m/b.gguf', label: 'Q8' }] }];
+  const link = path => {
+    t.lib.menuPath = path;
+    t.renderLibraryList();
+    return new JSDOM(t.element('libraryList').innerHTML).window.document.querySelector('.lib-menu [data-act="hf-open"]');
+  };
+  assert.equal(link('/m/b.gguf'), null);
+  t.onLibraryClick({ target: link('/m/a.gguf') });
+  assert.deepEqual({ ...t.messages.at(-1) }, { type: 'openExternal', url });
+  assert.equal(t.lib.menuPath, '');
+});
+
+it('drops a pending page when a result asks to confirm its license', () => {
+  const t = search([hit('acme/Llama-GGUF', { needsConfirm: true, badge: 'llama3.1', summary: 'Terms apply.' })], { more: true });
+  t.press('[data-act="hf-more"]');
+  const requestId = t.lib.hfRequest;
+  t.press('.lib-hit-main');
+  assert.equal(t.applyLibraryHfMessage({ type: 'libraryHfError', requestId, query: 'glimmer', message: 'HF HTTP 500' }), false);
+  assert.match(t.element('libraryList').innerHTML, /Terms apply/);
+  assert.doesNotMatch(t.element('libraryList').innerHTML, /error-hint/);
 });

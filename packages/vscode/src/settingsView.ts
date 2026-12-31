@@ -48,6 +48,8 @@ import {
   isOwnedModelPath,
   listActiveModelSourceDirs,
   listLocalModelEntries,
+  listMmprojEntries,
+  listMtpDraftEntries,
   listPartialDownloads,
   hfSourceForPartial,
   withRecentExternalModels,
@@ -80,12 +82,18 @@ import {
   downloadManager,
   downloadPickerFiles,
   GatedDownloadError,
+  huggingfaceModelPage,
+  huggingfaceSearchPage,
   licenseFromTags,
   listingBaseName,
+  remoteShardPaths,
   resolveLicenseUrl,
   type DownloadJobSnapshot,
 } from "@llama-aio/core";
 import { repoDflashDrafts, estimateDraftChoices, discoverDflashDrafts, fetchDflashDraft, type DflashChoice, downloadGgufSelection, HuggingFaceClient, STARTER_MODEL } from "./huggingFace";
+
+/** Repositories the library search shows at a time. */
+const HF_SEARCH_PAGE = 8;
 
 /** Secret Storage keyed by server origin, with a sync cache for request headers. */
 /** globalState: the Get started checklist finished (first reply or dismissed). */
@@ -727,7 +735,9 @@ export class SettingsViewProvider implements vscode.WebviewViewProvider {
           case "openExternal": {
             const url = typeof msg.url === "string" ? msg.url : "";
             if (/^https?:\/\//i.test(url)) {
-              await vscode.env.openExternal(vscode.Uri.parse(url));
+              // As a string: a Uri decodes "%26" in a query and VS Code then opens it
+              // as "&". openExternal accepts strings, only its types do not say so.
+              await vscode.env.openExternal(url as unknown as vscode.Uri);
             }
             break;
           }
@@ -824,7 +834,7 @@ export class SettingsViewProvider implements vscode.WebviewViewProvider {
             await this.pushState();
             break;
           case "searchLibraryHf":
-            await this.searchLibraryHf(typeof msg.query === "string" ? msg.query : "", msg.requestId);
+            await this.searchLibraryHf(typeof msg.query === "string" ? msg.query : "", msg.requestId, msg.sort, msg.offset);
             break;
           case "listLibraryHfFiles":
             await this.listLibraryHfFiles(typeof msg.modelId === "string" ? msg.modelId : "", msg.requestId);
@@ -2201,6 +2211,30 @@ export class SettingsViewProvider implements vscode.WebviewViewProvider {
     ]);
     const visible = withoutHiddenModels(all, present);
     const hiddenEntries = all.filter((entry) => hiddenSet.has(canonicalModelPath(entry.path)));
+    const [groups, hiddenGroups] = await Promise.all([
+      buildLibraryGroupsAsync(visible, modelsDir),
+      buildLibraryGroupsAsync(hiddenEntries, modelsDir),
+    ]);
+    // Projectors and MTP drafters count wherever they are: a group lists only the
+    // ones it uses, a folder without a model has no group at all, and the scans do
+    // not see the files beside a model opened from another folder.
+    const files = [
+      ...[...groups, ...hiddenGroups].flatMap((group) => [
+        ...group.quants.map(({ path, label }) => ({ path, label })),
+        ...group.companions.map(({ path, role }) => ({ path, label: role === "mtp" ? "MTP" : role })),
+      ]),
+      ...listMmprojEntries(config).map(({ path }) => ({ path, label: "mmproj" })),
+      ...listMtpDraftEntries(config).map(({ path }) => ({ path, label: "MTP" })),
+    ];
+    const sources = this.modelUpdates.updates.sourcesFor(files.map((file) => file.path));
+    const complete = (filePath: string) => {
+      const parts = remoteShardPaths(path.basename(filePath)).length;
+      return parts === 1 || listShardPaths(filePath).length === parts;
+    };
+    const hubFiles = files.flatMap((file) => {
+      const source = sources.get(file.path);
+      return source && complete(file.path) ? [[file.path, { ...file, repo: source.modelId, file: source.filePath }] as const] : [];
+    });
     const decorate = (groups: LibraryGroup[]) =>
       groups.map((group) => ({
         id: group.id,
@@ -2227,6 +2261,7 @@ export class SettingsViewProvider implements vscode.WebviewViewProvider {
           shardPaths: quant.shardPaths,
           source: quant.source,
           owned: quant.owned,
+          hubUrl: sources.has(quant.path) ? huggingfaceModelPage(sources.get(quant.path)!.modelId) : undefined,
           current: sameModelFile(quant.path, selectedPath),
           loaded: !!(
             status.running &&
@@ -2235,16 +2270,13 @@ export class SettingsViewProvider implements vscode.WebviewViewProvider {
           ),
         })),
       }));
-    const [groups, hiddenGroups] = await Promise.all([
-      buildLibraryGroupsAsync(visible, modelsDir),
-      buildLibraryGroupsAsync(hiddenEntries, modelsDir),
-    ]);
     // A partial that a live job is writing is shown as that job, not as leftover.
     const partials = listPartialDownloads(modelsDir).filter((file) => !downloadManager.isPartialInUse(file.path));
     const partialBytes = partials.reduce((sum, file) => sum + file.sizeBytes, 0);
     return {
       groups: decorate(groups),
       hiddenGroups: decorate(hiddenGroups),
+      hubFiles: [...new Map(hubFiles).values()],
       partials: partials.map((file) => ({
         path: file.path,
         sizeBytes: file.sizeBytes,
@@ -2441,26 +2473,38 @@ export class SettingsViewProvider implements vscode.WebviewViewProvider {
     this.modelUpdateController?.downloadsChanged();
   }
 
-  private async searchLibraryHf(query: string, requestId: number): Promise<void> {
+  private async searchLibraryHf(query: string, requestId: number, sortArg?: unknown, offsetArg?: unknown): Promise<void> {
     const q = query.trim();
     if (q.length < 2 || !this.view) {
       return;
     }
+    const sort = sortArg === "likes" || sortArg === "lastModified" ? sortArg : "downloads";
+    const offset = Number.isSafeInteger(offsetArg) && Number(offsetArg) > 0 ? Number(offsetArg) : 0;
     try {
-      const models = await this.hf().searchGgufModels(q, 8);
+      // The search API has no offset: ask for everything up to the end of this
+      // page, plus one result that tells whether there are more.
+      const end = offset + HF_SEARCH_PAGE;
+      const found = await this.hf().searchGgufModels(q, end + 1, sort);
+      const models = found.slice(offset, end);
       const licenses = await this.hf().enrichLicenses(models);
       const repos = models.map((model) => {
         const license = licenses.get(model.id) || licenseFromTags(model.tags);
         return {
           id: model.id,
+          url: huggingfaceModelPage(model.id),
           downloads: model.downloads,
+          likes: model.likes,
+          updated: model.lastModified,
           badge: license.badge,
           needsConfirm: license.needsConfirm,
           summary: license.summary,
           licenseUrl: resolveLicenseUrl(model.id, license) || "",
         };
       });
-      this.post({ type: "libraryHfResults", requestId, query: q, repos });
+      this.post({
+        type: "libraryHfResults", requestId, query: q, offset, more: found.length > end,
+        pageUrl: huggingfaceSearchPage(q, sort), repos,
+      });
     } catch (e) {
       this.post({
         type: "libraryHfError",

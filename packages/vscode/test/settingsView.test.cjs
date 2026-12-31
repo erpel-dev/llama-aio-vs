@@ -1587,6 +1587,158 @@ describe("more ports to look on", () => {
   });
 });
 
+it("knows which complete files of a repository are in the library, with or without a model beside them", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "llama-hub-files-"));
+  t.after(() => { fs.rmSync(dir, { recursive: true, force: true }); core.invalidateModelLibraryCache(); });
+  const add = (repo, ...names) => names.forEach((name) => {
+    fs.mkdirSync(path.join(dir, repo), { recursive: true });
+    fs.writeFileSync(path.join(dir, repo, name), "GGUF");
+    fs.truncateSync(path.join(dir, repo, name), 200 * 1024 * 1024);
+  });
+  add("acme__Whole", "Foo-Q4_K_M-00001-of-00002.gguf", "Foo-Q4_K_M-00002-of-00002.gguf");
+  add("acme__Broken", "Bar-Q4_K_M-00001-of-00002.gguf");
+  add("acme__Parts", "mmproj-F16.gguf");
+  const ui = setup();
+  await ui.provider.store.getConfig().update("modelsDir", dir);
+  core.invalidateModelLibraryCache();
+  const library = await ui.provider.libraryPayload("", { running: false });
+  const mine = library.hubFiles.filter((f) => f.path.startsWith(dir)).map((f) => [f.repo, f.file, f.label]);
+  assert.deepEqual(mine.sort(), [
+    ["acme/Parts", "mmproj-F16.gguf", "mmproj"],
+    ["acme/Whole", "Foo-Q4_K_M-00001-of-00002.gguf", "Foo-Q4_K_M"],
+  ]);
+  // A cache that is not scanned: only the opened model leads to the projector beside it.
+  const cache = path.join(dir, "..", path.basename(dir) + "-cache");
+  t.after(() => fs.rmSync(cache, { recursive: true, force: true }));
+  const snapshot = path.join(cache, "models--acme--Opened", "snapshots", "0123abc");
+  fs.mkdirSync(snapshot, { recursive: true });
+  for (const name of ["Baz-Q4_K_M.gguf", "mmproj-F16.gguf"]) {
+    fs.writeFileSync(path.join(snapshot, name), "GGUF");
+    fs.truncateSync(path.join(snapshot, name), 200 * 1024 * 1024);
+  }
+  const opened = await ui.provider.libraryPayload(path.join(snapshot, "Baz-Q4_K_M.gguf"), { running: false });
+  assert.deepEqual(opened.hubFiles.filter((f) => f.repo === "acme/Opened").map((f) => f.file).sort(), ["Baz-Q4_K_M.gguf", "mmproj-F16.gguf"]);
+  const broken = library.groups.flatMap((g) => g.quants).find((q) => q.path.includes("Broken"));
+  assert.match(broken.hubUrl, /\/acme\/Broken$/, "an incomplete model still links to its repository");
+});
+
+it("opens a link with its query still encoded", async (t) => {
+  const env = require("vscode").env;
+  const opened = [];
+  env.openExternal = async (target) => { opened.push(target); return true; };
+  t.after(() => { delete env.openExternal; });
+  const ui = setup();
+  const url = "https://huggingface.co/models?library=gguf&search=c%2B%2B+%26+co";
+  await ui.send({ type: "openExternal", url });
+  await ui.send({ type: "openExternal", url: "file:///etc/passwd" });
+  assert.deepEqual(opened, [url]);
+});
+
+/** The built sidebar page, with a search for "glimmer" answered. */
+async function searchPage(t, repos) {
+  const { JSDOM } = require("jsdom");
+  const html = fs.readFileSync(path.join(__dirname, "../src/webview/sidebar.html"), "utf8").replace(/\{\{\w+\}\}/g, "");
+  const dom = new JSDOM(html, { runScripts: "outside-only" });
+  t.after(() => dom.window.close());
+  const sent = [];
+  dom.window.acquireVsCodeApi = () => ({ postMessage: m => sent.push(m), getState: () => null, setState() {} });
+  dom.window.eval(fs.readFileSync(path.join(__dirname, "../out/webview/sidebar.js"), "utf8"));
+  const doc = dom.window.document;
+  const post = data => dom.window.dispatchEvent(new dom.window.MessageEvent("message", { data }));
+  const ui = setup();
+  await ui.provider.pushState();
+  const state = structuredClone(ui.posted.findLast(m => m.type === "state"));
+  state.payload.library.groups = [{ id: "g", title: "Local", detail: "", source: "Llama AIO", owned: true, companions: [],
+    quants: [{ path: "/m/local.gguf", label: "Q4", sizeBytes: 1, sizeLabel: "1 B", shardCount: 1, shardPaths: ["/m/local.gguf"], owned: true }] }];
+  state.payload.library.hubFiles = [{ repo: "acme/m0", file: "d.gguf", path: "/m/d.gguf", label: "Q4" }];
+  post(state);
+  const filter = doc.getElementById("libraryFilter");
+  filter.value = "glimmer";
+  filter.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Enter" }));
+  const hit = id => ({ id, url: `https://huggingface.co/${id}`, badge: "mit", needsConfirm: false, summary: "", licenseUrl: "" });
+  const reply = (ids, extra) => post({ type: "libraryHfResults", requestId: sent.findLast(m => m.type === "searchLibraryHf").requestId,
+    query: "glimmer", offset: 0, more: true, pageUrl: "", repos: ids.map(hit), ...extra });
+  reply(repos);
+  return { doc, post, reply, sent, more: () => doc.querySelector('[data-act="hf-more"]') };
+}
+
+it("keeps the keyboard focus while further search results load", async (t) => {
+  const page = await searchPage(t, ["acme/m0", "acme/m1"]);
+  const focus = () => [page.doc.activeElement.getAttribute("data-act"), page.doc.activeElement.getAttribute("data-repo") || page.doc.activeElement.getAttribute("data-url")];
+  page.more().focus(); page.more().click();
+  assert.deepEqual(focus(), ["hf-more", null], "still there while loading");
+  page.reply(["acme/m2"], { offset: 2 });
+  assert.deepEqual(focus(), ["hf-repo", "acme/m2"]);
+  page.more().focus(); page.more().click();
+  page.doc.querySelectorAll(".lib-hit-open")[1].focus();
+  page.reply(["acme/m3"], { offset: 3 });
+  assert.deepEqual(focus(), ["hf-open", "https://huggingface.co/acme/m1"], "the user moved on");
+  page.more().focus(); page.more().click();
+  page.post({ type: "libraryHfError", requestId: page.sent.findLast(m => m.type === "searchLibraryHf").requestId, query: "glimmer", message: "HF HTTP 500" });
+  assert.deepEqual(focus(), ["hf-more", null], "ready to try again");
+});
+
+it("keeps the focus and an open draft list when the library is refreshed", async (t) => {
+  const page = await searchPage(t, ["acme/m0"]);
+  const refresh = drafts => page.post({ type: "libraryFits", fits: {}, ratios: {}, drafts, budgetLabel: "" });
+  page.doc.querySelector(".lib-hit-main").click();
+  const files = { type: "libraryHfFiles", requestId: page.sent.findLast(m => m.type === "listLibraryHfFiles").requestId, modelId: "acme/m0",
+    companionOnly: false, companionHint: "", files: [{ path: "a.gguf", label: "a.gguf", detail: "", drafts: [{ path: "d2.gguf", size: 1 }] }] };
+  page.post(files);
+  page.doc.querySelector(".lib-dflash").open = true;
+  page.doc.querySelector(".lib-dflash summary").focus();
+  page.post(files); // The second pass, with measured sizes.
+  assert.equal(page.doc.querySelector(".lib-dflash").open, true);
+  assert.equal(page.doc.activeElement, page.doc.querySelector(".lib-dflash summary"));
+
+  page.doc.querySelector('[data-act="hf-back"]').click();
+  page.doc.querySelector('[data-act="hf-back"]').click();
+  const filter = page.doc.getElementById("libraryFilter");
+  filter.value = "";
+  refresh({});
+  const more = page.doc.querySelector(".lib-more");
+  assert.ok(more, "a local model is listed");
+  more.focus();
+  refresh({ "/m/other.gguf": true });
+  assert.notEqual(page.doc.querySelector(".lib-more"), more, "the list was rendered again");
+  assert.equal(page.doc.activeElement, page.doc.querySelector(".lib-more"), "not the row around it");
+});
+
+it("renames an owned file to draft when that is found out during a search", async (t) => {
+  const page = await searchPage(t, ["acme/m0"]);
+  const mark = () => page.doc.querySelector(".lib-own").textContent;
+  assert.equal(mark(), "✓ In library · Q4");
+  page.post({ type: "libraryFits", fits: {}, ratios: {}, drafts: { "/m/d.gguf": true }, budgetLabel: "" });
+  assert.equal(mark(), "✓ In library · draft");
+});
+
+it("pages a sorted Hugging Face search and links each result", async () => {
+  const ui = setup();
+  const all = Array.from({ length: 10 }, (_, i) => ({ id: `acme/m${i}`, downloads: 1, likes: i, tags: ["license:mit"], lastModified: "2026-12-30T00:00:00.000Z" }));
+  const asked = [];
+  ui.provider.hf = () => ({
+    searchGgufModels: async (...args) => { asked.push(args); return all.slice(0, args[1]); },
+    enrichLicenses: async (models) => { asked.push(models.length); return new Map(); },
+  });
+  const search = async (extra) => {
+    await ui.send({ type: "searchLibraryHf", query: " glimmer ", requestId: 1, ...extra });
+    return ui.posted.findLast(m => m.type === "libraryHfResults");
+  };
+  const first = await search({ sort: "likes", offset: 0 });
+  assert.equal(first.repos.length, 8);
+  assert.equal(first.more, true);
+  assert.match(first.pageUrl, /\/models\?library=gguf&search=glimmer&sort=likes$/);
+  assert.equal(first.repos[0].url, core.huggingfaceModelPage("acme/m0"));
+  assert.equal(first.repos[3].likes, 3);
+  assert.equal(first.repos[0].updated, "2026-12-30T00:00:00.000Z");
+  const second = await search({ sort: "likes", offset: 8 });
+  assert.deepEqual(second.repos.map(r => r.id), ["acme/m8", "acme/m9"]);
+  assert.equal(second.offset, 8);
+  assert.equal(second.more, false);
+  await search({ sort: "name&x=1", offset: -3 });
+  assert.deepEqual(asked, [["glimmer", 9, "likes"], 8, ["glimmer", 17, "likes"], 2, ["glimmer", 9, "downloads"], 8]);
+});
+
 it("falls back to labeled total RAM when free GPU memory is unavailable", async t => {
   const ui = setup();
   t.mock.method(os, "totalmem", () => 16 * 1024 ** 3);
