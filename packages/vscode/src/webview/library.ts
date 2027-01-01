@@ -4,11 +4,16 @@
  * can update it; rendering and clicks live here.
  */
 import { $, vscode } from "./api";
-import { escAttr, escText, fmtBytes, fmtCount, fmtEta, friendlyNetworkError } from "./format";
-import type { ToWebviewMessage } from "./protocol";
+import { escAttr, escText, fmtBytes, fmtCount, fmtDay, fmtEta, friendlyNetworkError } from "./format";
+import type { HfSearchSort, ToWebviewMessage } from "./protocol";
 import { onUpdateClick, updatePaths, updateTag } from "./updates";
 
 const LIBRARY_PAGE_SIZE = 50;
+
+type HfResults = Extract<ToWebviewMessage, { type: 'libraryHfResults' }>;
+type HfRepo = HfResults['repos'][number];
+
+const EXTERNAL_ICON = '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><path d="M9 2.5h4.5V7M13.5 2.5l-6 6M12 9.5v3.2a.8.8 0 0 1-.8.8H3.3a.8.8 0 0 1-.8-.8V4.8a.8.8 0 0 1 .8-.8h3.2"/></svg>';
 
 /** Library card state. Assigned by the state / libraryX messages in sidebar.ts. */
 export const lib = {
@@ -20,7 +25,15 @@ export const lib = {
   hfMode: 'local',
   hfBusy: false,
   hfError: '',
-  hfRepos: [] as any,
+  hfRepos: [] as HfRepo[],
+  hfSort: 'downloads' as HfSearchSort,
+  /** The search has results after the ones in hfRepos. */
+  hfMore: false,
+  hfMoreBusy: false,
+  /** Results received so far, including repeats that are not shown twice. */
+  hfOffset: 0,
+  /** The current search on the Hugging Face website. */
+  hfPageUrl: '',
   hfFiles: null as any,
   hfRequest: 0,
   hfFitFilter: "all",
@@ -33,6 +46,12 @@ export const lib = {
   filterMode: 'all',
   sort: 'recent',
   menuPath: '',
+  /** DFlash draft whose panel is open, and what the host said about it. */
+  draftPath: '',
+  draftInfo: null as Extract<ToWebviewMessage, { type: 'libraryDraft' }> | null,
+  draftRequest: 0,
+  /** Model and drafter the answer was for. */
+  draftKey: '',
 };
 
 /** Invalidates outstanding HF replies, including when returning to local results. */
@@ -40,6 +59,7 @@ export function resetLibraryNavigation(mode = 'local') {
   lib.hfRequest++;
   lib.hfMode = mode;
   lib.hfBusy = false;
+  lib.hfMoreBusy = false;
   lib.hfError = '';
   lib.hfFiles = null;
   lib.hfFitFilter = 'all';
@@ -58,6 +78,7 @@ function requestLibraryFiles(modelId: string) {
  * user repeats the same query or visits the same repo again. */
 export function applyLibraryHfMessage(msg: Extract<ToWebviewMessage, { type: 'libraryHfResults' | 'libraryHfFiles' | 'libraryHfError' }>): boolean {
   if (msg.requestId !== lib.hfRequest) return false;
+  let firstNew = '';
   if (msg.type === 'libraryHfFiles') {
     if (lib.hfMode !== 'files' || msg.modelId !== lib.hfFiles?.modelId) return false;
     lib.hfFiles = msg;
@@ -66,13 +87,74 @@ export function applyLibraryHfMessage(msg: Extract<ToWebviewMessage, { type: 'li
     if (msg.query && msg.query.toLowerCase() !== raw) return false;
     if (msg.type === 'libraryHfResults') {
       if (lib.hfMode !== 'search') return false;
-      lib.hfRepos = msg.repos || [];
+      // The order can shift between two requests, so a later page may repeat a repo.
+      const shown = msg.offset ? lib.hfRepos : [];
+      const added = msg.repos.filter(repo => !shown.some(other => other.id === repo.id));
+      lib.hfRepos = shown.concat(added);
+      lib.hfOffset = msg.offset + msg.repos.length;
+      lib.hfMore = msg.more;
+      lib.hfPageUrl = msg.pageUrl;
+      if (msg.offset) firstNew = added[0]?.id || '';
     }
   }
   lib.hfBusy = false;
+  lib.hfMoreBusy = false;
   lib.hfError = msg.type === 'libraryHfError' ? msg.message || 'Search failed.' : '';
+  // Continue at the first new row, unless the user has moved on from "Show more".
+  const onShowMore = document.activeElement?.getAttribute('data-act') === 'hf-more';
   renderLibraryList();
+  if (firstNew && onShowMore) {
+    [...document.querySelectorAll<HTMLElement>('[data-act="hf-repo"]')]
+      .find(row => row.getAttribute('data-repo') === firstNew)?.focus({ preventScroll: true });
+  }
   return true;
+}
+
+type HubFile = { repo: string; file: string; path: string; label: string };
+
+/** Complete local files by the repository they came from (lower case). */
+function hubFilesByRepo(): Map<string, HubFile[]> {
+  const out = new Map<string, HubFile[]>();
+  for (const file of (lib.payload.hubFiles || []) as HubFile[]) {
+    const id = file.repo.toLowerCase();
+    const list = out.get(id);
+    if (list) list.push(file);
+    else out.set(id, [file]);
+  }
+  return out;
+}
+
+/** Names what is there: a repo of which only the projector is here is not a downloaded model. */
+function inLibraryHtml(files: HubFile[] | undefined): string {
+  if (!files) return '';
+  const labels = [...new Set(files.map(f => lib.drafts[f.path] ? 'draft' : f.label))];
+  const text = labels.slice(0, 3).join(', ') + (labels.length > 3 ? ' +' + (labels.length - 3) : '');
+  return '<span class="lib-own" title="' + escAttr([...new Set(files.map(f => f.file))].join('\n')) + '">✓ In library · ' + escText(text) + '</span>';
+}
+
+/** Hub tags name DFlash on full models too, so only the repository's own name counts. */
+export function isDraftRepoName(repoId: string): boolean {
+  return /(^|[-_.])dflash\d*([-_.]|$)/i.test(repoId.slice(repoId.indexOf('/') + 1));
+}
+
+function repoFacts(repo: HfRepo, license: boolean): string {
+  // A narrow sidebar breaks the line between facts, not inside "30 Dec".
+  const whole = (text: string) => text.replace(/\s/g, '\u00a0');
+  return escText([
+    repo.id.slice(0, Math.max(0, repo.id.indexOf('/'))),
+    repo.downloads ? whole(fmtCount(repo.downloads)) : '',
+    repo.likes ? whole('♥ ' + repo.likes.toLocaleString()) : '',
+    whole(fmtDay(repo.updated)),
+    license ? repo.badge : '',
+  ].filter(Boolean).join(' · '));
+}
+
+function hfNavHtml(back: string, right = ''): string {
+  return '<div class="lib-nav"><button type="button" class="link-btn" data-act="hf-back">‹ ' + back + '</button>' + right + '</div>';
+}
+
+function hfLinkHtml(url: string, text: string): string {
+  return '<button type="button" class="link-btn lib-ext" data-act="hf-open" data-url="' + escAttr(url) + '">' + text + EXTERNAL_ICON + '</button>';
 }
 
 export function libraryStats() {
@@ -199,6 +281,7 @@ export function renderLibraryFilters() {
   const browsingHf = lib.hfMode !== 'local';
   root.hidden = browsingHf;
   $('librarySort').hidden = browsingHf;
+  $('hfSort').hidden = lib.hfMode !== 'search';
   $('libraryRefreshBtn').hidden = browsingHf;
   if (browsingHf) return;
   const st = libraryStats();
@@ -230,7 +313,7 @@ export function renderLibraryQuick() {
   if (!root) return;
   const picks = (lib.payload.recent || [])
     .map(function (p) { return findLibraryQuant(p); })
-    .filter(function (f) { return f && !f.group.hidden; })
+    .filter(function (f) { return f && !f.group.hidden && !lib.drafts[f.quant.path]; })
     .slice(0, 3);
   if (picks.length < 2) {
     root.classList.add('hidden');
@@ -297,6 +380,12 @@ export function renderLibraryJobs() {
   refreshLibrarySum();
 }
 
+/** Tells one control of the list from the others, across renders. */
+function focusKey(el: Element): string {
+  return ['data-act', 'data-path', 'data-menu-path', 'data-fold', 'data-repo', 'data-url', 'data-file', 'data-draft', 'data-fit']
+    .flatMap(name => el.hasAttribute(name) ? [name + '=' + el.getAttribute(name)] : []).join('\n');
+}
+
 export function renderLibraryList() {
   const root = $('libraryList');
   if (!root) return;
@@ -307,11 +396,17 @@ export function renderLibraryList() {
   // immediately instead of briefly rendering an empty Hidden view.
   if (lib.filterMode === 'hidden' && !libraryStats().hidden) lib.filterMode = 'all';
   if (lib.filterMode === 'updates' && !updatePaths().some(p => findLibraryQuant(p))) lib.filterMode = 'all';
+  const openFolds = new Set([...document.querySelectorAll('#libraryList details[open] > [data-fold]')].map(el => el.getAttribute('data-fold')));
   let html = '';
   if (lib.hfBusy) {
     html += '<div class="hint">' + (lib.hfMode === 'files' ? 'Listing GGUF files…' : 'Searching Hugging Face…') + '</div>';
   }
-  if (lib.hfError) html += '<div class="hint error-hint" title="' + escAttr(lib.hfError) + '">' + escText(friendlyNetworkError(lib.hfError, 'huggingface')) + '</div>';
+  const errorHtml = !lib.hfError ? '' : '<div class="hint error-hint" title="' + escAttr(lib.hfError) + '">' + escText(friendlyNetworkError(lib.hfError, 'huggingface')) + '</div>';
+  // A failed "Show more" is reported beside that button instead.
+  const moreFailed = lib.hfMode === 'search' && lib.hfRepos.length > 0;
+  if (lib.hfMode === 'files') html = hfNavHtml('Search results') + html;
+  else if (lib.hfMode === 'search') html = hfNavHtml('Local models', lib.hfPageUrl ? hfLinkHtml(lib.hfPageUrl, 'All results on Hugging Face') : '') + html;
+  if (!moreFailed) html += errorHtml;
   if (lib.hfMode === 'license' && lib.hfFiles && lib.hfFiles.license) {
     const lic = lib.hfFiles.license;
     html += '<div class="lib-job"><div class="lib-job-top"><span>' + escText(lic.id) + '</span></div>';
@@ -322,7 +417,12 @@ export function renderLibraryList() {
     html += '<button type="button" class="secondary small" data-act="hf-license-ok" data-repo="' + escAttr(lic.id) + '">Download anyway</button>';
     html += '</div></div>';
   } else if (lib.hfMode === 'files' && lib.hfFiles) {
-    html += '<div class="lib-detail" style="padding:0 2px 6px">' + escText(lib.hfFiles.modelId) + '</div>';
+    const repo = lib.hfRepos.find(item => item.id === lib.hfFiles.modelId);
+    html += '<div class="lib-repo"><b>' + escText(lib.hfFiles.modelId.split('/').pop()) + '</b>';
+    if (repo) html += '<span class="lib-detail">' + repoFacts(repo, true) + '</span>' + hfLinkHtml(repo.url, 'Open on Hugging Face');
+    html += '</div>';
+    const owned = new Set((hubFilesByRepo().get(lib.hfFiles.modelId.toLowerCase()) || []).map(f => f.file));
+    const ownedMark = '<span class="lib-own">✓ In library</span>';
     if (lib.hfFiles.companionHint) {
       html += '<div class="hint">Also fetches ' + escText(lib.hfFiles.companionHint) + '</div>';
     }
@@ -363,28 +463,41 @@ export function renderLibraryList() {
         '<button type="button" class="secondary small" data-act="hf-download" data-model="' + escAttr(lib.hfFiles.modelId) +
         '" data-file="' + escAttr(path) + '"' + (draft ? ' data-draft="' + escAttr(draft.path) + '" data-size="' + draft.size + '"' : '') +
         '>' + label + '</button>';
-      html += '</span>' + download(file.path, 'Download') + '</div>';
+      html += '</span>' + (owned.has(file.path) ? ownedMark : download(file.path, 'Download')) + '</div>';
       if (file.drafts?.length) {
         const first = file.drafts[0];
-        html += '<details class="lib-dflash"><summary>Optional DFlash draft · ' +
+        const fold = lib.hfFiles.modelId + '/' + file.path;
+        html += '<details class="lib-dflash"' + (openFolds.has(fold) ? ' open' : '') + '><summary data-fold="' + escAttr(fold) + '">Optional DFlash draft · ' +
           (file.drafts.length > 1 ? file.drafts.length + ' choices from ' : '') + fmtBytes(first.size) + '</summary>' +
           '<div class="hint">Both choices download only. To use a draft, choose DFlash under Speculative decoding. The benchmarked Glimmer 1.5 setup turns it on by itself.</div>';
         for (const draft of file.drafts) {
           html += '<div class="lib-detail">' + escText(draft.path) + ' · ' + fmtBytes(draft.size) + '</div>' +
-            '<div class="lib-actions">' + download(file.path, 'Model + draft', draft) +
-            download(draft.path, 'Draft only') + '</div>';
+            '<div class="lib-actions">' + (owned.has(draft.path) ? ownedMark :
+            (owned.has(file.path) ? '' : download(file.path, 'Model + draft', draft)) +
+            download(draft.path, 'Draft only')) + '</div>';
         }
         html += '</details>';
       }
     });
-    html += '<button type="button" class="secondary lib-wide" data-act="hf-back">Back to search</button>';
   } else if (lib.hfMode === 'search') {
     if (!lib.hfRepos.length && !lib.hfBusy && !lib.hfError) html += '<div class="hint">No GGUF repos for “' + escText(raw) + '”.</div>';
+    const inLibrary = hubFilesByRepo();
+    if (lib.hfRepos.length) html += '<div class="lib-list">';
     lib.hfRepos.forEach(function (repo) {
-      html += '<button type="button" class="secondary lib-wide" data-act="hf-repo" data-repo="' + escAttr(repo.id) + '">';
-      html += '<b>' + escText(repo.id) + '</b><br><span class="lib-detail">' + escText((repo.badge || '') + (repo.downloads ? ' · ' + fmtCount(repo.downloads) : '')) + '</span></button>';
+      const open = 'Open ' + repo.id + ' on Hugging Face';
+      html += '<div class="lib-hit"><button type="button" class="lib-hit-main" data-act="hf-repo" data-repo="' + escAttr(repo.id) + '" title="' + escAttr(repo.id) + '">';
+      html += '<b>' + escText(repo.id.slice(repo.id.indexOf('/') + 1)) + '</b><span class="lib-detail">';
+      if (isDraftRepoName(repo.id)) html += '<span class="lib-tag draft" title="Named as a DFlash draft: it speeds up a matching main model and does not run on its own">draft</span> ';
+      // A permissive license needs no decision; the repository page still names it.
+      html += repoFacts(repo, repo.needsConfirm) + '</span>' + inLibraryHtml(inLibrary.get(repo.id.toLowerCase())) + '</button>';
+      html += '<button type="button" class="lib-hit-open" data-act="hf-open" data-url="' + escAttr(repo.url) + '" title="' + escAttr(open) + '" aria-label="' + escAttr(open) + '">' + EXTERNAL_ICON + '</button></div>';
     });
-    html += '<button type="button" class="secondary lib-wide" data-act="hf-back">Back to local models</button>';
+    if (lib.hfRepos.length) html += '</div>';
+    if (moreFailed) html += errorHtml;
+    if (lib.hfMore) {
+      html += '<button type="button" class="secondary lib-show-more" data-act="hf-more"' + (lib.hfMoreBusy ? ' aria-disabled="true"' : '') + '>' +
+        (lib.hfMoreBusy ? 'Loading…' : 'Show more') + '</button>';
+    }
   } else {
     const groups = sortLibraryGroups(allLibraryGroups()).map(function (g) {
       const blob = (g.title + ' ' + g.detail + ' ' + g.source).toLowerCase();
@@ -419,19 +532,21 @@ export function renderLibraryList() {
           const draft = !!lib.drafts[quant.path];
           const fit = lib.fits[quant.path] || '';
           const tip = quant.path + (quant.shardCount > 1 ? '\n' + quant.shardCount + ' shards' : '') + (fit ? '\n' + fitText(fit) : '');
-          html += '<div class="lib-quant' + (sel ? ' selected' : '') + (fit === 'wont-fit' ? ' nofit' : '') + '" role="button" tabindex="0" title="' + escAttr(tip) + '" data-path="' + escAttr(quant.path) + '" data-current="' + (quant.current ? '1' : '0') + '">';
+          html += '<div class="lib-quant' + (sel ? ' selected' : '') + (fit === 'wont-fit' ? ' nofit' : '') + '" role="button" tabindex="0" title="' + escAttr(tip) + '" data-path="' + escAttr(quant.path) + '" data-current="' + (quant.current ? '1' : '0') + '"' + (draft ? ' aria-expanded="' + (lib.draftPath === quant.path) + '"' : '') + '>';
           html += '<span class="lib-dot' + (quant.loaded ? ' live' : '') + '"' + (quant.loaded ? ' title="Running on the server"' : '') + '></span>';
-          html += '<span class="lib-cell"><span class="lib-label">' + escText(quant.label);
+          html += '<span class="lib-cell"><span class="lib-label">' + escText(quant.label) + '</span>';
           if (draft) html += '<span class="lib-tag draft" title="DFlash draft model: use it for speculative decoding, not as the main model">draft</span>';
-          html += '</span>' + updateTag(quant.path) + '</span>';
+          if (quant.drafter) html += '<span class="lib-tag in-use" title="The drafter of the selected model">in use</span>';
+          html += updateTag(quant.path) + '</span>';
           html += '<span class="lib-meta">' + escText(quant.sizeLabel || '') + '</span>';
           html += fitBarHtml(quant.path);
           html += '<button type="button" class="lib-more" data-menu-path="' + escAttr(quant.path) + '" title="More actions" aria-haspopup="menu">⋯</button>';
           if (lib.menuPath === quant.path) {
             html += '<div class="lib-menu" role="menu">';
-            if (draft) html += '<button type="button" role="menuitem" data-act="use-draft" data-path="' + escAttr(quant.path) + '">Use as draft for current model</button><div class="menu-sep"></div>';
+            if (draft) html += '<button type="button" role="menuitem" data-act="use-draft" data-path="' + escAttr(quant.path) + '">Use as drafter…</button><div class="menu-sep"></div>';
             html += '<button type="button" role="menuitem" data-act="reveal" data-path="' + escAttr(quant.path) + '">Reveal in file manager</button>';
             html += '<button type="button" role="menuitem" data-act="copy-path" data-path="' + escAttr(quant.path) + '">Copy path</button>';
+            if (quant.hubUrl) html += '<button type="button" role="menuitem" class="lib-ext" data-act="hf-open" data-url="' + escAttr(quant.hubUrl) + '">Open on Hugging Face' + EXTERNAL_ICON + '</button>';
             html += '<button type="button" role="menuitem" data-act="' + (g.hidden ? 'unhide' : 'hide') + '" data-path="' + escAttr(quant.path) + '">' + (g.hidden ? 'Unhide' : 'Hide from library') + '</button>';
             if (quant.owned) {
               html += '<div class="menu-sep"></div><button type="button" role="menuitem" class="danger-item" data-act="remove" data-path="' + escAttr(quant.path) + '">Delete from disk…</button>';
@@ -439,6 +554,7 @@ export function renderLibraryList() {
             html += '</div>';
           }
           html += '</div>';
+          if (draft && lib.draftPath === quant.path) html += draftPanelHtml(quant.path);
         });
       });
       html += '</div>';
@@ -453,7 +569,14 @@ export function renderLibraryList() {
       html += '<button type="button" class="secondary lib-wide" data-act="hf-search">Search Hugging Face for “' + escText(raw) + '”</button>';
     }
   }
+  // A reply or a state update must not take the keyboard focus from the control it re-renders.
+  const active = document.activeElement;
+  const focused = active && active.closest('#libraryList') ? focusKey(active) : '';
   root.innerHTML = html;
+  if (focused) {
+    [...document.querySelectorAll<HTMLElement>('#libraryList :is([data-act], [data-path], [data-menu-path], [data-fold])')]
+      .find(el => focusKey(el) === focused)?.focus({ preventScroll: true });
+  }
   renderLibraryFilters();
   renderLibraryQuick();
   refreshLibrarySum();
@@ -517,8 +640,95 @@ export function startLibrarySearch() {
   lib.hfBusy = true;
   lib.hfError = '';
   lib.hfRepos = [];
+  lib.hfMore = false;
+  lib.hfPageUrl = '';
   renderLibraryList();
-  vscode.postMessage({ type: 'searchLibraryHf', query: raw, requestId: lib.hfRequest });
+  vscode.postMessage({ type: 'searchLibraryHf', query: raw, requestId: lib.hfRequest, sort: lib.hfSort, offset: 0 });
+}
+
+function showMoreResults() {
+  const raw = (($('libraryFilter') && $('libraryFilter').value) || '').trim();
+  if (lib.hfMoreBusy || raw.length < 2) return;
+  resetLibraryNavigation('search');
+  lib.hfMoreBusy = true;
+  renderLibraryList();
+  vscode.postMessage({ type: 'searchLibraryHf', query: raw, requestId: lib.hfRequest, sort: lib.hfSort, offset: lib.hfOffset });
+}
+
+function requestDraftInfo() {
+  vscode.postMessage({ type: 'inspectLibraryDraft', path: lib.draftPath, requestId: ++lib.draftRequest });
+}
+
+/** A draft cannot be the model: a click explains what it can be used for. */
+function toggleDraftPanel(filePath: string, show?: boolean) {
+  const open = show ?? lib.draftPath !== filePath;
+  if (open && lib.draftPath === filePath) return;
+  lib.draftPath = open ? filePath : '';
+  lib.draftInfo = null;
+  if (open) requestDraftInfo();
+  else lib.draftRequest++;
+}
+
+export function applyLibraryDraft(msg: Extract<ToWebviewMessage, { type: 'libraryDraft' }>) {
+  lib.drafts = { ...lib.drafts, [msg.path]: true };
+  // Clicked before the headers were read, so the row was taken for a model.
+  if (lib.selected === msg.path) lib.selected = currentLibraryPath();
+  if (msg.requestId === undefined || msg.requestId === lib.draftRequest) {
+    lib.draftPath = msg.path;
+    lib.draftInfo = msg;
+    // The model changed while a download was looked at.
+    if (msg.requestId === undefined) requestDraftInfo();
+  }
+  if (lib.hfMode === 'local') renderLibraryList();
+}
+
+/** After Refresh: the file may be another one under the same name. */
+export function recheckDraftPanel() {
+  if (lib.draftPath) requestDraftInfo();
+}
+
+/** Ask again when the selected model, its drafter or the library changed. The old answer stays until then. */
+export function refreshDraftPanel(load: { draftModelPath?: string; speculativeMode?: string }) {
+  const paths = allLibraryGroups().flatMap(g => g.quants.map(q => q.path));
+  const key = JSON.stringify([currentLibraryPath(), load.draftModelPath, load.speculativeMode, paths]);
+  const changed = key !== lib.draftKey;
+  lib.draftKey = key;
+  if (!lib.draftPath) return;
+  if (!paths.includes(lib.draftPath)) toggleDraftPanel(lib.draftPath, false);
+  else if (changed) requestDraftInfo();
+}
+
+function currentLibraryPath(): string {
+  for (const g of allLibraryGroups()) for (const q of g.quants) if (q.current) return q.path;
+  return '';
+}
+
+function draftPanelHtml(filePath: string): string {
+  const info = lib.draftInfo;
+  const label = (path: string) => {
+    const found = findLibraryQuant(path);
+    return '<b>' + escText(found ? shortModelLabel(found) : path.split(/[/\\]/).pop() || path) + '</b>';
+  };
+  let text = 'Checking which model it fits…';
+  let use = '';
+  if (info?.fit === 'attached') {
+    text = 'In use as the drafter of ' + label(info.model) + '. ' + (info.reason ? 'It looks made for another model, so it may not work. ' : '') +
+      'To change that, open Speculative decoding.';
+  } else if (info?.fit === 'match') {
+    text = 'Made for the selected model, ' + label(info.model) + '. As its drafter it can speed up replies.' +
+      (info.replaces ? ' Replaces ' + escText(info.replaces) + '.' : '');
+    use = '<button type="button" class="primary small" data-act="draft-use" data-path="' + escAttr(filePath) + '">Use as drafter</button>';
+  } else if (info?.fit === 'unreadable') {
+    text = 'This file cannot be read. Download it again.';
+  } else if (info) {
+    const hosts = info.hosts || [];
+    text = 'A draft cannot run on its own. ' +
+      (info.fit === 'other' ? 'It does not fit the selected model, ' + label(info.model) + '. ' : '') +
+      (hosts.length ? 'Select a model it fits first: ' + hosts.slice(0, 3).map(label).join(', ') + (hosts.length > 3 ? ' and ' + (hosts.length - 3) + ' more' : '') + '.'
+        : 'No model in your library matches it.');
+  }
+  return '<div class="lib-draft"><div role="status"' + (info?.reason ? ' title="' + escAttr(info.reason) + '"' : '') + '>' + text + '</div>' +
+    '<div class="lib-actions">' + use + '<button type="button" class="secondary small" data-act="draft-close" data-path="' + escAttr(filePath) + '">Close</button></div></div>';
 }
 
 export function openLibraryMenu(filePath) {
@@ -559,7 +769,17 @@ export function onLibraryClick(e) {
       pagerButton?.focus();
     }
     else if (act === 'copy-path') vscode.postMessage({ type: 'copyPath', path: filePath });
-    else if (act === 'use-draft') vscode.postMessage({ type: 'useLibraryDraft', path: filePath });
+    else if (act === 'use-draft' || act === 'draft-use' || act === 'draft-close') {
+      // The button goes away; its row stays.
+      [...document.querySelectorAll<HTMLElement>('#libraryList .lib-quant')]
+        .find(el => el.getAttribute('data-path') === filePath)?.focus({ preventScroll: true });
+      if (act === 'use-draft') toggleDraftPanel(filePath, true);
+      else if (act === 'draft-use') vscode.postMessage({ type: 'useLibraryDraft', path: filePath, model: lib.draftInfo?.model || '', drafter: lib.draftInfo?.drafter });
+      else {
+        toggleDraftPanel(filePath, false);
+        renderLibraryList();
+      }
+    }
     else if (act === 'hide') vscode.postMessage({ type: 'hideLibraryModel', path: filePath });
     else if (act === 'unhide') vscode.postMessage({ type: 'unhideLibraryModel', path: filePath });
     else if (act === 'remove') {
@@ -584,13 +804,15 @@ export function onLibraryClick(e) {
       const id = btn.getAttribute('data-repo') || '';
       const repo = lib.hfRepos.find(function (item) { return item.id === id; });
       if (repo && repo.needsConfirm) {
+        resetLibraryNavigation('license');
         lib.hfFiles = { license: repo };
-        lib.hfMode = 'license';
         renderLibraryList();
       } else if (id) {
         requestLibraryFiles(id);
       }
-    } else if (act === 'hf-license-view') {
+    } else if (act === 'hf-more') {
+      showMoreResults();
+    } else if (act === 'hf-license-view' || act === 'hf-open') {
       const url = btn.getAttribute('data-url') || '';
       if (url) vscode.postMessage({ type: 'openExternal', url: url });
     } else if (act === 'hf-license-ok') {
@@ -627,8 +849,15 @@ export function onLibraryClick(e) {
 export function selectLibraryPath(filePath) {
   if (!filePath) return;
   const found = findLibraryQuant(filePath);
-  lib.selected = filePath;
   lib.menuPath = '';
+  if (lib.drafts[filePath]) {
+    toggleDraftPanel(filePath);
+    renderLibraryList();
+    return;
+  }
+  lib.selected = filePath;
+  // An answer to an earlier click must not open a panel now.
+  const requestId = ++lib.draftRequest;
   renderLibraryList();
-  if (!(found && found.quant.current)) vscode.postMessage({ type: 'useLibraryModel', path: filePath });
+  if (!(found && found.quant.current)) vscode.postMessage({ type: 'useLibraryModel', path: filePath, requestId });
 }

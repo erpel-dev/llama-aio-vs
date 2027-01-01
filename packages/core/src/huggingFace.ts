@@ -35,6 +35,7 @@ import {
   speculativeUsesNgram,
   type HfFileHit,
   type HfModelHit,
+  type HfModelSort,
 } from "./types";
 
 /**
@@ -202,6 +203,14 @@ export function huggingfaceUrl(pathname: string): string {
 
 export function huggingfaceModelPage(modelId: string): string {
   return huggingfaceUrl(`/${modelId}`);
+}
+
+/** The website's own list for a GGUF search, in the same order. */
+export function huggingfaceSearchPage(query: string, sort: HfModelSort = "downloads"): string {
+  const params = new URLSearchParams({
+    library: "gguf", search: query.trim(), sort: sort === "lastModified" ? "modified" : sort,
+  });
+  return huggingfaceUrl(`/models?${params}`);
 }
 
 function lfsSha256(oid: string | undefined): string | undefined {
@@ -540,9 +549,11 @@ export class HuggingFaceClient {
     return resolveHfToken(this.store);
   }
 
-  async searchGgufModels(query: string, limit = 25): Promise<HfModelHit[]> {
+  async searchGgufModels(query: string, limit = 25, sort: HfModelSort = "downloads"): Promise<HfModelHit[]> {
     const q = encodeURIComponent(query.trim() || "gguf");
-    const url = huggingfaceUrl(`/api/models?search=${q}&filter=gguf&sort=downloads&direction=-1&limit=${limit}`);
+    // The default answer has no lastModified, and asking for it means naming every field.
+    const fields = ["downloads", "likes", "tags", "pipeline_tag", "lastModified"].map((f) => `&expand[]=${f}`).join("");
+    const url = huggingfaceUrl(`/api/models?search=${q}&filter=gguf&sort=${sort}&direction=-1&limit=${limit}${fields}`);
     return requestJson<HfModelHit[]>(url, this.token());
   }
 

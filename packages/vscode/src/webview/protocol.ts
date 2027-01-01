@@ -9,6 +9,9 @@
 
 type SettingsPatch = Record<string, unknown>;
 
+/** `HfModelSort` in core. */
+export type HfSearchSort = "downloads" | "likes" | "lastModified";
+
 export type ChatThinkingControl = {
   requestId: number;
   model: string;
@@ -95,6 +98,9 @@ export type ModelUpdateAction = { type: "modelUpdate" } & (
   | { action: "restore" | "deleteKept"; path: string; id: string }
 );
 
+/** The drafter settings of the selected model. */
+export type LibraryDrafter = { draftModelPath: string; speculativeMode: string };
+
 /** Webview → extension host. */
 export type ToHostMessage =
   // Lifecycle
@@ -162,8 +168,10 @@ export type ToHostMessage =
   | { type: "copyDiagnostics" }
   // Model library
   | { type: "refreshLibrary" }
-  | { type: "useLibraryModel"; path: string }
-  | { type: "useLibraryDraft"; path: string }
+  | { type: "useLibraryModel"; path: string; requestId: number }
+  | { type: "inspectLibraryDraft"; path: string; requestId: number }
+  /** `model` and `drafter` are what the offer was made for. */
+  | { type: "useLibraryDraft"; path: string; model: string; drafter?: LibraryDrafter }
   | { type: "copyPath"; path: string }
   | { type: "revealInOs"; path: string }
   | { type: "hideLibraryModel"; path: string }
@@ -182,7 +190,7 @@ export type ToHostMessage =
   | { type: "cancelTest" }
   | { type: "dismissSetup" }
   // Hugging Face search and downloads
-  | { type: "searchLibraryHf"; query: string; requestId: number }
+  | { type: "searchLibraryHf"; query: string; requestId: number; sort: HfSearchSort; offset: number }
   | { type: "listLibraryHfFiles"; modelId: string; requestId: number }
   | { type: "downloadLibraryHf"; modelId: string; filePath: string; includeDraft?: { path: string; size: number } }
   | { type: "pauseDownload"; id: string }
@@ -235,6 +243,23 @@ export type ToWebviewMessage =
     }
   | { type: "updateCheck"; payload: ViewModel }
   | { type: "draftModelSelected"; path: string }
+  | {
+      /** What a DFlash draft in the library can be used for. */
+      type: "libraryDraft";
+      /** Absent when a download turned out to be a draft: nobody clicked it. */
+      requestId?: number;
+      path: string;
+      /** The selected model, or "". */
+      model: string;
+      fit: "attached" | "match" | "other" | "no-model" | "unreadable";
+      /** Why it does not fit the selected model. */
+      reason?: string;
+      drafter: LibraryDrafter;
+      /** File name of the drafter this one would replace. */
+      replaces?: string;
+      /** Library models it was made for, when the selected one is not. */
+      hosts?: string[];
+    }
   | { type: "dflashChoices"; requestId: number; model: string; choices: { name: string; source: string; size: number; local: boolean; folder?: string; madeFor?: string }[]; note: string }
   | { type: "dflashDone"; requestId: number; note: string }
   | { type: "mmprojSelected"; path: string }
@@ -294,9 +319,17 @@ export type ToWebviewMessage =
       type: "libraryHfResults";
       requestId: number;
       query: string;
+      /** Results before this page; 0 for a new search. */
+      offset: number;
+      more: boolean;
+      /** The same search on the Hugging Face website. */
+      pageUrl: string;
       repos: Array<{
         id: string;
+        url: string;
         downloads?: number;
+        likes?: number;
+        updated?: string;
         badge: string;
         needsConfirm: boolean;
         summary: string;

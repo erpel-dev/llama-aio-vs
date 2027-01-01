@@ -13,7 +13,7 @@ import { isLoopbackHost, isWildcardHost, urlHostname } from "./serverHttp";
 import { Event } from "./events";
 import { checkLoraAdapter } from "./loraAdapter";
 import { pickCpuIgnoredFields } from "./serverArgs";
-import { dflashMatches, dflashShapeProblem, dflashTargets, validateDflashDraft } from "./dflash";
+import { DFLASH_NEEDS_MODEL, dflashMatches, dflashShapeProblem, dflashTargets, validateDflashDraft } from "./dflash";
 import { clampLoadSettingsToModel, isDflashDraftArchitecture, isLoraAdapterGguf, isPleOnlyGguf, isQwen4expArchitecture, readEffectiveModelCapabilities, readModelCapabilities, totalModelBytes, type ModelCapabilities } from "./ggufMetadata";
 import { detectGpusAsync, preferredMainGpu, type GpuMemoryInfo } from "./gpuInfo";
 import { normalizeTensorSplit, parseTensorSplit, remapLegacyGpuOrder } from "./gpuSplit";
@@ -294,7 +294,6 @@ export class SettingsStore {
     modelPath: string,
     options?: { recommendDefaults?: boolean; cpuOnly?: boolean; attachMmproj?: boolean; downloadedDraft?: boolean }
   ): Promise<ExtensionState> {
-    const generation = ++this.selectionGeneration;
     const prev = this.getState();
     if (isLoraAdapterGguf(modelPath)) {
       throw new Error("This is a LoRA adapter. Select the main model, then add it under LoRA adapters.");
@@ -306,6 +305,9 @@ export class SettingsStore {
       }
     }
     const caps = readModelCapabilities(modelPath);
+    if (isDflashDraftArchitecture(caps.architecture)) throw new Error(DFLASH_NEEDS_MODEL);
+    // Only a file that can be selected replaces a selection still being worked on.
+    const generation = ++this.selectionGeneration;
     const pathChanged = !!modelPath && modelPath !== prev.selectedModelPath;
     const key = modelMemoryKey(modelPath);
     const known = pathChanged ? this.config.getProfiles().models[key] : undefined;

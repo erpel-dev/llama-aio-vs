@@ -338,7 +338,7 @@ export async function downloadGgufSelection(
     if (role === "dflash") {
       // A library download names no target model, so nothing was attached.
       void vscode.window.showInformationMessage(
-        `Downloaded DFlash draft ${listingBaseName(dest)}. Select its target model, choose DFlash under Speculative decoding, then Find matching drafts to attach it.`
+        `Downloaded DFlash draft ${listingBaseName(dest)}. Select the model it was made for, then click the draft in the library to use it.`
       );
     }
   }

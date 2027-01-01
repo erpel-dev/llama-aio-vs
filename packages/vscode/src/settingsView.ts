@@ -13,7 +13,7 @@ import * as path from "path";
 import * as vscode from "vscode";
 import { isCopilotChatAvailable, promptUseInCopilotChat } from "./copilotChatPrompt";
 import { copyServerCommandLine, openServerLog, reportLaunchFailure } from "./serverDiagnostics";
-import type { ProfileAction, ToHostMessage, ToWebviewMessage } from "./webview/protocol";
+import type { LibraryDrafter, ProfileAction, ToHostMessage, ToWebviewMessage } from "./webview/protocol";
 import type { LaunchedProfile, ProfileNotice, ProfileSnapshot } from "@llama-aio/core";
 import {
   applyProfileLora,
@@ -48,6 +48,8 @@ import {
   isOwnedModelPath,
   listActiveModelSourceDirs,
   listLocalModelEntries,
+  listMmprojEntries,
+  listMtpDraftEntries,
   listPartialDownloads,
   hfSourceForPartial,
   withRecentExternalModels,
@@ -72,7 +74,7 @@ import { resolveLaunchMode } from "@llama-aio/core";
 import { parseServerPortList } from "@llama-aio/core";
 import { checkLoraAdapter, findLoraCandidates, findPleCandidates, modelLineage, type AttachmentCandidate, type LoraAdapterSetting } from "@llama-aio/core";
 import { BUILTIN_CHAT_TEMPLATES, capsMissDefaultSwaPattern, chatTemplateFileProblem, COMMON_CHAT_TEMPLATES, DEFAULT_LOAD_SETTINGS, DEFAULT_REQUEST_SETTINGS, effectiveServerUiState, isQwen4expArchitecture, LlamaLoadSettings, normalizeSpeculativeMode, RequestSettings } from "@llama-aio/core";
-import { isDflashDraftArchitecture, recommendedMaxDraftTokens, speculativeUsesMtp, speculativeUsesNgram } from "@llama-aio/core";
+import { dflashMatches, isDflashDraftArchitecture, isDflashDraftFile, speculativeUsesDflash, speculativeUsesMtp, validateDflashDraft } from "@llama-aio/core";
 import {
   companionDownloadHint,
   describeLanguageGgufFile,
@@ -80,12 +82,18 @@ import {
   downloadManager,
   downloadPickerFiles,
   GatedDownloadError,
+  huggingfaceModelPage,
+  huggingfaceSearchPage,
   licenseFromTags,
   listingBaseName,
+  remoteShardPaths,
   resolveLicenseUrl,
   type DownloadJobSnapshot,
 } from "@llama-aio/core";
 import { repoDflashDrafts, estimateDraftChoices, discoverDflashDrafts, fetchDflashDraft, type DflashChoice, downloadGgufSelection, HuggingFaceClient, STARTER_MODEL } from "./huggingFace";
+
+/** Repositories the library search shows at a time. */
+const HF_SEARCH_PAGE = 8;
 
 /** Secret Storage keyed by server origin, with a sync cache for request headers. */
 /** globalState: the Get started checklist finished (first reply or dismissed). */
@@ -727,21 +735,28 @@ export class SettingsViewProvider implements vscode.WebviewViewProvider {
           case "openExternal": {
             const url = typeof msg.url === "string" ? msg.url : "";
             if (/^https?:\/\//i.test(url)) {
-              await vscode.env.openExternal(vscode.Uri.parse(url));
+              // As a string: a Uri decodes "%26" in a query and VS Code then opens it
+              // as "&". openExternal accepts strings, only its types do not say so.
+              await vscode.env.openExternal(url as unknown as vscode.Uri);
             }
             break;
           }
           case "useLibraryModel": {
             const filePath = typeof msg.path === "string" ? msg.path : "";
-            if (filePath) {
+            if (filePath && isDflashDraftFile(filePath)) {
+              await this.inspectLibraryDraft(filePath, msg.requestId);
+            } else if (filePath) {
               await this.modelActions.selectModel(filePath);
             }
             break;
           }
+          case "inspectLibraryDraft":
+            if (typeof msg.path === "string" && msg.path) await this.inspectLibraryDraft(msg.path, msg.requestId);
+            break;
           case "useLibraryDraft": {
             const filePath = typeof msg.path === "string" ? msg.path : "";
             if (filePath) {
-              await this.useDflashDraft(filePath);
+              await this.useDflashDraft(filePath, msg.model, msg.drafter);
             }
             break;
           }
@@ -824,7 +839,7 @@ export class SettingsViewProvider implements vscode.WebviewViewProvider {
             await this.pushState();
             break;
           case "searchLibraryHf":
-            await this.searchLibraryHf(typeof msg.query === "string" ? msg.query : "", msg.requestId);
+            await this.searchLibraryHf(typeof msg.query === "string" ? msg.query : "", msg.requestId, msg.sort, msg.offset);
             break;
           case "listLibraryHfFiles":
             await this.listLibraryHfFiles(typeof msg.modelId === "string" ? msg.modelId : "", msg.requestId);
@@ -2167,23 +2182,67 @@ export class SettingsViewProvider implements vscode.WebviewViewProvider {
     }
   }
 
-  /** Attach a library DFlash GGUF as the draft for the current model instead of replacing it. */
-  private async useDflashDraft(filePath: string): Promise<void> {
-    const cur = this.store.getState().loadSettings;
-    const mode = speculativeUsesNgram(cur.speculativeMode)
-      ? "ngram-dflash"
-      : cur.speculativeMode === "off" || speculativeUsesMtp(cur.speculativeMode)
-        ? "dflash"
-        : cur.speculativeMode;
-    await this.store.updateLoadSettings({
-      draftModelPath: filePath,
-      speculativeMode: mode,
-      maxDraftTokens: recommendedMaxDraftTokens(mode, cur.maxDraftTokens),
-    });
+  /** A DFlash draft is never the model itself: tell what it can be used for. */
+  private async inspectLibraryDraft(filePath: string, requestId?: number): Promise<void> {
+    if (this.store.isRemote()) return;
+    const { selectedModelPath, modelCapabilities, loadSettings: load } = this.store.getState();
+    const caps = modelCapabilities?.path === selectedModelPath ? modelCapabilities : undefined;
+    const model = caps && !isDflashDraftArchitecture(caps.architecture) ? caps : undefined;
+    const reply = (answer: Pick<Extract<ToWebviewMessage, { type: "libraryDraft" }>, "fit" | "reason" | "replaces" | "hosts">) =>
+      this.post({
+        type: "libraryDraft", requestId, path: filePath, model: model?.path ?? "",
+        drafter: { draftModelPath: load.draftModelPath, speculativeMode: load.speculativeMode }, ...answer,
+      });
+    const attached = this.isDrafter(filePath);
+    const draft = readPickerCapabilities(filePath);
+    if (!draft) return reply({ fit: "unreadable" });
+    let reason = "";
+    if (model) {
+      try {
+        validateDflashDraft(model, draft);
+        if (attached) return reply({ fit: "attached" });
+        const drafting = speculativeUsesDflash(load.speculativeMode) || speculativeUsesMtp(load.speculativeMode);
+        const replaces = drafting && load.draftModelPath && !sameModelFile(filePath, load.draftModelPath) ? path.basename(load.draftModelPath) : undefined;
+        return reply({ fit: "match", replaces });
+      } catch (e) {
+        reason = e instanceof Error ? e.message : String(e);
+      }
+    }
+    // The draft picker lets a user attach one that does not match.
+    if (model && attached) return reply({ fit: "attached", reason });
+    const hosts: string[] = [];
+    const config = this.store.getConfig();
+    const entries = withoutHiddenModels(
+      withRecentExternalModels(listLocalModelEntries(config), config.get<string[]>("recentModels") || []), hiddenModelPaths(config));
+    for (const entry of entries) {
+      const host = readPickerCapabilities(entry.path);
+      if (host && !isDflashDraftArchitecture(host.architecture) && dflashMatches(host, draft)) hosts.push(entry.path);
+      // Headers that are not cached yet are read from disk.
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    reply({ fit: model ? "other" : "no-model", reason, hosts });
+  }
+
+  /** The file is the DFlash drafter the selected model starts with. */
+  private isDrafter(filePath: string): boolean {
+    const load = this.store.getState().loadSettings;
+    return speculativeUsesDflash(load.speculativeMode) && !!load.draftModelPath && sameModelFile(filePath, load.draftModelPath);
+  }
+
+  /** Attach a library DFlash GGUF as the drafter of the selected model, if model and drafter still are the ones the user saw. */
+  private async useDflashDraft(filePath: string, model: unknown, drafter?: LibraryDrafter): Promise<void> {
+    const before = this.store.getState();
+    const { draftModelPath, speculativeMode } = before.loadSettings;
+    const changed = model !== before.selectedModelPath ||
+      drafter?.draftModelPath !== draftModelPath || drafter.speculativeMode !== speculativeMode;
+    if (this.store.isRemote() || changed || !await this.store.attachMatchingDflash(filePath, before)) {
+      void vscode.window.showInformationMessage("The model or draft settings changed. Check the draft in the library again.");
+      await this.pushState();
+      return;
+    }
     this.postDraftModelSelected(filePath);
     this.syncSpeculativeMode();
     await this.pushState();
-    void vscode.window.showInformationMessage(`DFlash draft set to ${path.basename(filePath)}`);
   }
 
   private async libraryPayload(selectedPath: string, status: { running: boolean; starting?: boolean; modelPath?: string }) {
@@ -2201,6 +2260,30 @@ export class SettingsViewProvider implements vscode.WebviewViewProvider {
     ]);
     const visible = withoutHiddenModels(all, present);
     const hiddenEntries = all.filter((entry) => hiddenSet.has(canonicalModelPath(entry.path)));
+    const [groups, hiddenGroups] = await Promise.all([
+      buildLibraryGroupsAsync(visible, modelsDir),
+      buildLibraryGroupsAsync(hiddenEntries, modelsDir),
+    ]);
+    // Projectors and MTP drafters count wherever they are: a group lists only the
+    // ones it uses, a folder without a model has no group at all, and the scans do
+    // not see the files beside a model opened from another folder.
+    const files = [
+      ...[...groups, ...hiddenGroups].flatMap((group) => [
+        ...group.quants.map(({ path, label }) => ({ path, label })),
+        ...group.companions.map(({ path, role }) => ({ path, label: role === "mtp" ? "MTP" : role })),
+      ]),
+      ...listMmprojEntries(config).map(({ path }) => ({ path, label: "mmproj" })),
+      ...listMtpDraftEntries(config).map(({ path }) => ({ path, label: "MTP" })),
+    ];
+    const sources = this.modelUpdates.updates.sourcesFor(files.map((file) => file.path));
+    const complete = (filePath: string) => {
+      const parts = remoteShardPaths(path.basename(filePath)).length;
+      return parts === 1 || listShardPaths(filePath).length === parts;
+    };
+    const hubFiles = files.flatMap((file) => {
+      const source = sources.get(file.path);
+      return source && complete(file.path) ? [[file.path, { ...file, repo: source.modelId, file: source.filePath }] as const] : [];
+    });
     const decorate = (groups: LibraryGroup[]) =>
       groups.map((group) => ({
         id: group.id,
@@ -2227,7 +2310,9 @@ export class SettingsViewProvider implements vscode.WebviewViewProvider {
           shardPaths: quant.shardPaths,
           source: quant.source,
           owned: quant.owned,
+          hubUrl: sources.has(quant.path) ? huggingfaceModelPage(sources.get(quant.path)!.modelId) : undefined,
           current: sameModelFile(quant.path, selectedPath),
+          drafter: this.isDrafter(quant.path),
           loaded: !!(
             status.running &&
             (sameModelFile(quant.path, status.modelPath) ||
@@ -2235,16 +2320,13 @@ export class SettingsViewProvider implements vscode.WebviewViewProvider {
           ),
         })),
       }));
-    const [groups, hiddenGroups] = await Promise.all([
-      buildLibraryGroupsAsync(visible, modelsDir),
-      buildLibraryGroupsAsync(hiddenEntries, modelsDir),
-    ]);
     // A partial that a live job is writing is shown as that job, not as leftover.
     const partials = listPartialDownloads(modelsDir).filter((file) => !downloadManager.isPartialInUse(file.path));
     const partialBytes = partials.reduce((sum, file) => sum + file.sizeBytes, 0);
     return {
       groups: decorate(groups),
       hiddenGroups: decorate(hiddenGroups),
+      hubFiles: [...new Map(hubFiles).values()],
       partials: partials.map((file) => ({
         path: file.path,
         sizeBytes: file.sizeBytes,
@@ -2441,26 +2523,38 @@ export class SettingsViewProvider implements vscode.WebviewViewProvider {
     this.modelUpdateController?.downloadsChanged();
   }
 
-  private async searchLibraryHf(query: string, requestId: number): Promise<void> {
+  private async searchLibraryHf(query: string, requestId: number, sortArg?: unknown, offsetArg?: unknown): Promise<void> {
     const q = query.trim();
     if (q.length < 2 || !this.view) {
       return;
     }
+    const sort = sortArg === "likes" || sortArg === "lastModified" ? sortArg : "downloads";
+    const offset = Number.isSafeInteger(offsetArg) && Number(offsetArg) > 0 ? Number(offsetArg) : 0;
     try {
-      const models = await this.hf().searchGgufModels(q, 8);
+      // The search API has no offset: ask for everything up to the end of this
+      // page, plus one result that tells whether there are more.
+      const end = offset + HF_SEARCH_PAGE;
+      const found = await this.hf().searchGgufModels(q, end + 1, sort);
+      const models = found.slice(offset, end);
       const licenses = await this.hf().enrichLicenses(models);
       const repos = models.map((model) => {
         const license = licenses.get(model.id) || licenseFromTags(model.tags);
         return {
           id: model.id,
+          url: huggingfaceModelPage(model.id),
           downloads: model.downloads,
+          likes: model.likes,
+          updated: model.lastModified,
           badge: license.badge,
           needsConfirm: license.needsConfirm,
           summary: license.summary,
           licenseUrl: resolveLicenseUrl(model.id, license) || "",
         };
       });
-      this.post({ type: "libraryHfResults", requestId, query: q, repos });
+      this.post({
+        type: "libraryHfResults", requestId, query: q, offset, more: found.length > end,
+        pageUrl: huggingfaceSearchPage(q, sort), repos,
+      });
     } catch (e) {
       this.post({
         type: "libraryHfError",
@@ -2551,7 +2645,11 @@ export class SettingsViewProvider implements vscode.WebviewViewProvider {
     try {
       const dest = await downloadGgufSelection(this.hf(), this.store, modelId, filePath, includeDraft);
       invalidateModelLibraryCache();
-      if (dest) {
+      if (dest && isDflashDraftFile(dest)) {
+        // The listing did not name it as a draft.
+        await this.pushState();
+        await this.inspectLibraryDraft(dest);
+      } else if (dest) {
         if (includeDraft) await this.modelActions.selectModel(dest, true);
         else await this.modelActions.selectModel(dest);
         // Only a benchmarked profile attaches the draft by itself. Drafting stays
@@ -2559,7 +2657,7 @@ export class SettingsViewProvider implements vscode.WebviewViewProvider {
         const draftDest = includeDraft ? this.hf().localDestFor(modelId, includeDraft.path) : "";
         if (draftDest && fs.existsSync(draftDest) && this.store.getState().loadSettings.draftModelPath !== draftDest) {
           void vscode.window.showInformationMessage(
-            `Downloaded DFlash draft ${listingBaseName(draftDest)}. To use it, choose DFlash under Speculative decoding, then Find matching drafts.`
+            `Downloaded DFlash draft ${listingBaseName(draftDest)}. Click it in the library to use it.`
           );
         }
       } else {

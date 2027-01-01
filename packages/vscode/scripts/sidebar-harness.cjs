@@ -208,6 +208,11 @@ const store = {
     config.set("recentModels", [...new Set([p, prev, ...(config.get("recentModels") || [])].filter(Boolean))].slice(0, 8));
     return state;
   },
+  attachMatchingDflash: async (file) => {
+    core.validateDflashDraft(state.modelCapabilities, core.readModelCapabilities(file));
+    await store.updateLoadSettings({ draftModelPath: file, speculativeMode: "dflash" });
+    return true;
+  },
   // Without saved profiles: the profile tests use a real SettingsStore.
   getProfilesView: () => undefined,
   getActiveProfile: () => undefined,

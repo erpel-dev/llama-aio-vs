@@ -413,6 +413,8 @@ export class ModelUpdateController {
     await this.updates.link(model, { modelId: repo, filePath: file.path });
     await this.updates.check([model]);
     await this.postView();
+    // The library's Hugging Face link and "In library" marks follow the source.
+    await this.host.refresh();
   }
 
   private async deleteKept(model: string, id: string): Promise<void> {

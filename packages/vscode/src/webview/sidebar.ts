@@ -35,6 +35,7 @@ import {
 import { sparklineSvg } from "./perfChart";
 import {
   lib,
+  applyLibraryDraft,
   applyLibraryHfMessage,
   allLibraryGroups,
   closeLibraryMenu,
@@ -44,6 +45,8 @@ import {
   onLibraryClick,
   openLibraryMenu,
   refreshLibrarySum,
+  recheckDraftPanel,
+  refreshDraftPanel,
   resetLibraryNavigation,
   renderLibraryDialog,
   renderLibraryFilters,
@@ -1337,7 +1340,8 @@ function scheduleSaveLoad() {
   refreshAdvancedMarks();
   saveLoadTimer = setTimeout(() => {
     const changes = loadChanges();
-    if (Object.keys(changes).length) vscode.postMessage({ type: 'saveLoad', payload: changes, silent: true });
+    // The library shows which draft is in use, so it needs the answer to a changed method.
+    if (Object.keys(changes).length) vscode.postMessage({ type: 'saveLoad', payload: changes, silent: !('speculativeMode' in changes) });
   }, 280);
 }
 
@@ -3114,7 +3118,7 @@ function saveUiState() {
   const open = folds.filter((d) => d.open).map((d) => d.id);
   // Folds that start open are remembered by being closed instead.
   const closed = folds.filter((d) => !d.open && d.hasAttribute('data-default-open')).map((d) => d.id);
-  vscode.setState({ open: open, closed: closed, scrollY: window.scrollY, librarySort: lib.sort, draftMode: { ...draftModeUsed } });
+  vscode.setState({ open: open, closed: closed, scrollY: window.scrollY, librarySort: lib.sort, hfSort: lib.hfSort, draftMode: { ...draftModeUsed } });
 }
 if (savedUi.draftMode) Object.assign(draftModeUsed, savedUi.draftMode);
 for (const id of Array.isArray(savedUi.open) ? savedUi.open : []) {
@@ -3128,6 +3132,7 @@ for (const id of Array.isArray(savedUi.closed) ? savedUi.closed : []) {
 if (savedUi.librarySort === 'name' || savedUi.librarySort === 'size' || savedUi.librarySort === 'recent') {
   lib.sort = savedUi.librarySort;
 }
+if (savedUi.hfSort === 'likes' || savedUi.hfSort === 'lastModified') lib.hfSort = savedUi.hfSort;
 document.querySelectorAll<HTMLDetailsElement>('details[id]').forEach((d) => d.addEventListener('toggle', saveUiState));
 let scrollSaveTimer = null;
 window.addEventListener('scroll', () => {
@@ -3927,6 +3932,7 @@ function applyState(payload) {
   $('modelsDirMeta').title = 'Downloads go to ' + (modelsDir || '—') + '. The library also scans LM Studio, Unsloth, the Hugging Face cache and extra model folders.';
   bindFolderLinks($('modelsDirMeta'));
   lib.payload = payload.library || { groups: [], hiddenGroups: [], partials: [], partialSizeLabel: '', serverStarting: false };
+  refreshDraftPanel(payload.state?.loadSettings || {});
   if (lib.selected && !findLibraryQuant(lib.selected)) lib.selected = '';
   if (!lib.selected) {
     const groups = allLibraryGroups();
@@ -4856,6 +4862,12 @@ $('libraryFilters').addEventListener('click', function (e) {
   renderLibraryList();
   renderLibraryDialog();
 });
+$('hfSort').value = lib.hfSort;
+$('hfSort').addEventListener('change', function () {
+  lib.hfSort = $('hfSort').value;
+  saveUiState();
+  startLibrarySearch();
+});
 $('librarySort').value = lib.sort;
 $('librarySort').addEventListener('change', function () {
   lib.sort = $('librarySort').value || 'recent';
@@ -4924,7 +4936,10 @@ document.addEventListener('keydown', function (e) {
   if (e.key === 'Escape' && placeMenuOpener) closePlaceMenus(true);
 });
 $('attachMmprojBtn').addEventListener('click', () => vscode.postMessage({ type: 'pickMmproj' }));
-$('libraryList').addEventListener('click', onLibraryClick);
+$('libraryList').addEventListener('click', e => {
+  if (e.target.closest?.('[data-act="draft-use"]')) flushEdits();
+  onLibraryClick(e);
+});
 $('libraryJobs').addEventListener('click', onLibraryClick);
 for (const id of ['modelUpdateNotice', 'libraryUpdates']) {
   $(id).addEventListener('click', function (e) {
@@ -5030,7 +5045,10 @@ function renderChatThinking(control: Extract<ToWebviewMessage, { type: 'chatThin
 window.addEventListener('message', (event: MessageEvent<ToWebviewMessage>) => {
   const msg = event.data;
   if (msg.type === 'chatThinking') renderChatThinking(msg.control);
-  if (msg.type === 'libraryRefreshComplete') $('libraryRefreshBtn').disabled = false;
+  if (msg.type === 'libraryRefreshComplete') {
+    $('libraryRefreshBtn').disabled = false;
+    recheckDraftPanel();
+  }
   if (msg.type === 'testResult' && !testDismissed) {
     testState = { ...msg };
     if (msg.status === 'done') sawCompletedReply = true;
@@ -5053,12 +5071,15 @@ window.addEventListener('message', (event: MessageEvent<ToWebviewMessage>) => {
   if (msg.type === 'libraryFits') {
     lib.fits = msg.fits || {};
     lib.ratios = msg.ratios || {};
+    const draftsChanged = JSON.stringify(lib.drafts) !== JSON.stringify(msg.drafts || {});
     lib.drafts = msg.drafts || {};
     lib.budgetLabel = msg.budgetLabel || '';
-    if (lib.hfMode === 'local') renderLibraryList();
+    // Search results name the drafts among the files that are in the library.
+    if (lib.hfMode === 'local' || (lib.hfMode === 'search' && draftsChanged)) renderLibraryList();
     else renderLibraryFilters();
     renderModelStatus();
   }
+  if (msg.type === 'libraryDraft') applyLibraryDraft(msg);
   if (msg.type === 'libraryDownloads') {
     lib.downloads = msg.jobs || [];
     renderLibraryJobs();

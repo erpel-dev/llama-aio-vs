@@ -25,6 +25,15 @@ export function fmtCount(count: unknown): string {
   return n + ' downloads';
 }
 
+/** "Dec 30", with the year when it is not this one. Empty for a missing or invalid date. */
+export function fmtDay(iso: string | undefined): string {
+  const at = iso ? new Date(iso) : null;
+  if (!at || isNaN(at.getTime())) return '';
+  return at.toLocaleDateString(undefined, {
+    day: 'numeric', month: 'short', ...(at.getFullYear() === new Date().getFullYear() ? {} : { year: 'numeric' }),
+  });
+}
+
 /** One unit style everywhere: GiB with one decimal, MiB below 1 GiB. */
 export function fmtBytes(bytes: number | null | undefined): string {
   const GiB = 1024 ** 3, MiB = 1024 ** 2;
